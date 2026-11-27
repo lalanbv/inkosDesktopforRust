@@ -47,6 +47,17 @@ pub struct NewFact {
     pub source_chapter: i64,
 }
 
+impl NewFact {
+    /// 事实在 `chapter` 是否有效：未失效或失效章等于当前章仍有效（`>=`）。
+    ///
+    /// 与 [`crate::models::runtime_state::CurrentStateFact::is_active_at`]
+    /// 同语义（1699 号定线；类型不同无法共用一处实现，判定口径互指单源）。
+    pub fn is_active_at(&self, chapter: i64) -> bool {
+        self.valid_until_chapter
+            .is_none_or(|until| until >= chapter)
+    }
+}
+
 /// G3/337 号：质量债务账本一行（对齐 TS StoredQualityDebt）。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,12 +325,17 @@ impl MemoryDb {
         Ok(rows)
     }
 
-    /// 某角色在指定章节有效的 facts。对齐 `getFactsAt`。
+    /// 某角色在指定章节有效的 facts。
+    ///
+    /// 端点语义 R65 第二步对齐 1699 号权威口径（`is_active_at`：失效章等于
+    /// 当前章仍有效，`>=`）。考古：50c6d441 忠实移植自 TS 1.x `memory-db.ts`
+    /// 的 `getFactsAt`（当时为 `>`），上游 b399a8d3 整面退役该文件——本参考
+    /// 实现成为孤儿后与全仓权威口径的端点差按 rust→TS 收敛。
     pub fn get_facts_at(&self, subject: &str, chapter: i64) -> Result<Vec<Fact>> {
         let sql = format!(
             "SELECT {FACT_SELECT_COLUMNS} FROM facts
              WHERE subject = ? AND valid_from_chapter <= ?
-             AND (valid_until_chapter IS NULL OR valid_until_chapter > ?)
+             AND (valid_until_chapter IS NULL OR valid_until_chapter >= ?)
              ORDER BY predicate"
         );
         let rows = self
@@ -1063,7 +1079,8 @@ mod tests {
     #[test]
     fn get_facts_at_respects_temporal_window() {
         let db = db();
-        // alice.location: 第 1-5 章（valid_until=6 表示 >6 有效即 [1,6)）
+        // alice.location: 第 1-6 章（valid_until=6 表示 >=6 有效即 [1,6]，
+        // R65 第二步端点对齐 is_active_at：失效章等于当前章仍有效）
         let loc_id = db
             .add_fact(&fact("alice", "location", "forest", 1, 1))
             .unwrap();
@@ -1072,19 +1089,23 @@ mod tests {
         db.add_fact(&fact("alice", "weapon", "sword", 3, 3))
             .unwrap();
 
-        // 第 2 章：location 有效（1<=2 且 6>2），weapon 无效（3>2）
+        // 第 2 章：location 有效（1<=2 且 6>=2），weapon 无效（3>2）
         let at_2 = db.get_facts_at("alice", 2).unwrap();
         assert_eq!(at_2.len(), 1);
         assert_eq!(at_2[0].predicate, "location");
 
-        // 第 5 章：location 有效（6>5），weapon 有效
+        // 第 5 章：location 有效（6>=5），weapon 有效
         let at_5 = db.get_facts_at("alice", 5).unwrap();
         assert_eq!(at_5.len(), 2);
 
-        // 第 6 章：location 已失效（valid_until=6 不 >6），weapon 有效
+        // 第 6 章：location 仍有效（失效章等于当前章，`>=`），weapon 有效
         let at_6 = db.get_facts_at("alice", 6).unwrap();
-        assert_eq!(at_6.len(), 1);
-        assert_eq!(at_6[0].predicate, "weapon");
+        assert_eq!(at_6.len(), 2);
+
+        // 第 7 章：location 已失效（6<7），weapon 有效
+        let at_7 = db.get_facts_at("alice", 7).unwrap();
+        assert_eq!(at_7.len(), 1);
+        assert_eq!(at_7[0].predicate, "weapon");
     }
 
     #[test]

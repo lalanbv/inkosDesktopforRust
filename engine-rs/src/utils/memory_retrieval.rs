@@ -365,7 +365,7 @@ pub async fn retrieve_memory_selection(params: &RetrieveMemoryParams<'_>) -> Mem
         ),
         active_hooks: active_hooks.clone(),
         recyclable_hooks: compute_recyclable_hooks(&active_hooks, params.chapter_number),
-        facts: select_relevant_facts(&facts, &rank_scores),
+        facts: select_relevant_facts(&facts, &rank_scores, i64::from(params.chapter_number)),
         volume_summaries: select_relevant_volume_summaries(&volume_summaries, &rank_scores),
         db_path: disk_index_opened
             .then(|| format!("{}/story/memory.db", params.book_dir.display())),
@@ -948,6 +948,7 @@ fn select_relevant_hooks(
 fn select_relevant_facts(
     facts: &[NewFact],
     rank_scores: &std::collections::HashMap<String, i64>,
+    target_chapter: i64,
 ) -> Vec<NewFact> {
     let prioritized_predicates: [&[&str]; 6] = [
         &["当前冲突", "current conflict"],
@@ -958,9 +959,19 @@ fn select_relevant_facts(
         &["当前敌我", "current alliances", "current relationships"],
     ];
 
+    // R65 第二步：写作/修订第 N 章时只注入截至 N 章有效的事实——失效历史行
+    // 与未来事实不进上下文（Context Rot 干扰面；1699 号保留历史后同谓词失效
+    // 旧行与活跃行同优先级竞争 top-4，此过滤是必要补全）。判定语义同
+    // `facts_at`（models::runtime_state，golden state-facts-asof 锁定）；
+    // 过滤在 enumerate 之后保 `fact_document_id(index)` 与 rank_scores 键
+    // 位对齐。documents 保持全量喂磁盘索引——检索面板等人工检索面仍可
+    // 命中历史事实行。
     let mut ranked: Vec<(NewFact, i64, bool)> = facts
         .iter()
         .enumerate()
+        .filter(|(_, fact)| {
+            fact.valid_from_chapter <= target_chapter && fact.is_active_at(target_chapter)
+        })
         .map(|(index, fact)| {
             let normalized_predicate = fact.predicate.trim().to_lowercase();
             let priority = prioritized_predicates
@@ -1193,6 +1204,55 @@ mod tests {
                 .iter()
                 .all(|h| h.hook_id != "H02"),
             "deferred 不进回收压力集"
+        );
+    }
+
+    /// R65 第二步：装配按目标章 as-of 截断——失效历史行与未来事实不进
+    /// 写作上下文（golden state-facts-asof 锁纯函数语义，本测试锁装配接线；
+    /// 1699 号保留历史后同谓词失效旧行与活跃行同优先级竞争 top-4）。
+    #[tokio::test]
+    async fn retrieve_memory_selection_facts_stop_at_target_chapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("story").join("state");
+        tokio::fs::create_dir_all(&state_dir).await.unwrap();
+        let fact_row = |predicate: &str, object: &str, from: u32, until: Option<u32>| {
+            format!(
+                r#"{{"subject":"hero","predicate":"{predicate}","object":"{object}","validFromChapter":{from},"validUntilChapter":{},"sourceChapter":{from}}}"#,
+                until
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "null".into()),
+            )
+        };
+        tokio::fs::write(
+            state_dir.join("current_state.json"),
+            format!(
+                r#"{{"chapter":6,"facts":[{}, {}, {}]}}"#,
+                fact_row("当前冲突", "forest", 3, Some(5)),
+                fact_row("当前冲突", "mountain", 6, None),
+                fact_row("武器", "sword", 7, None),
+            ),
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(dir.path().join("story").join("chapter_summaries.md"), "")
+            .await
+            .unwrap();
+
+        let selection = retrieve_memory_selection(&RetrieveMemoryParams {
+            book_dir: dir.path(),
+            chapter_number: 6,
+            goal: "武器",
+            outline_node: None,
+            must_keep: &[],
+            semantic_selector: None,
+        })
+        .await;
+
+        let objects: Vec<&str> = selection.facts.iter().map(|f| f.object.as_str()).collect();
+        assert_eq!(
+            objects,
+            vec!["mountain"],
+            "截至第 6 章只应注入活跃事实（失效 forest 与未来 sword 均不得入选）: {objects:?}"
         );
     }
 

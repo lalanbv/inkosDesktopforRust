@@ -103,6 +103,22 @@ export function isFactActiveAt(
   return fact.validUntilChapter === null || fact.validUntilChapter >= chapter;
 }
 
+/**
+ * As-of 查询：`chapter` 章有效的事实（R65 第二步 `facts_at↔factsAt`）。
+ * 失效端沿用 `isFactActiveAt` 单源判定（失效章等于当前章仍有效），
+ * 生效端要求 `validFromChapter <= chapter`（未来事实未生效）。
+ * 语义由共享 golden `state-facts-asof.json` 两腿同读锁定；Rust 镜像
+ * `facts_at`（`engine-rs/src/models/runtime_state.rs`）。
+ */
+export function factsAt(
+  facts: readonly CurrentStateFact[],
+  chapter: number,
+): CurrentStateFact[] {
+  return facts.filter(
+    (fact) => fact.validFromChapter <= chapter && isFactActiveAt(fact, chapter),
+  );
+}
+
 export const CurrentStateStateSchema = z.object({
   chapter: z.number().int().min(0),
   facts: z.array(CurrentStateFactSchema),

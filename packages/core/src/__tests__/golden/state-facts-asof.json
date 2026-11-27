@@ -1,0 +1,53 @@
+{
+  "_comment": "R65 第二步 as-of 事实查询 facts_at↔factsAt 语义表（两腿同读）。端点语义以 TS isFactActiveAt 为准：validUntilChapter === null || validUntilChapter >= chapter（失效章等于当前章仍有效，1699 号定线），并要求 validFromChapter <= chapter（未来事实未生效）。inputFacts 五元组 [subject, predicate, object, validFromChapter, validUntilChapter(null=未失效)]；expected 为 [subject, predicate, object] 按码点序规范化比对（各腿自行排序后比对，不钉落盘序）。",
+  "cases": [
+    {
+      "name": "boundary-equal-still-active",
+      "queryChapter": 5,
+      "inputFacts": [["hero", "位置", "forest", 1, 5]],
+      "expected": [["hero", "位置", "forest"]]
+    },
+    {
+      "name": "just-expired",
+      "queryChapter": 6,
+      "inputFacts": [["hero", "位置", "forest", 1, 5]],
+      "expected": []
+    },
+    {
+      "name": "no-expiry-always-active",
+      "queryChapter": 99,
+      "inputFacts": [["hero", "武器", "sword", 3, null]],
+      "expected": [["hero", "武器", "sword"]]
+    },
+    {
+      "name": "future-fact-not-yet-effective",
+      "queryChapter": 6,
+      "inputFacts": [["hero", "位置", "mountain", 7, null]],
+      "expected": []
+    },
+    {
+      "name": "gap-chapter-between-windows",
+      "queryChapter": 4,
+      "inputFacts": [["hero", "位置", "forest", 1, 3], ["hero", "位置", "mountain", 5, null]],
+      "expected": []
+    },
+    {
+      "name": "later-window-active",
+      "queryChapter": 5,
+      "inputFacts": [["hero", "位置", "forest", 1, 3], ["hero", "位置", "mountain", 5, null]],
+      "expected": [["hero", "位置", "mountain"]]
+    },
+    {
+      "name": "same-chapter-rewrite-new-wins",
+      "queryChapter": 6,
+      "inputFacts": [["hero", "位置", "forest", 3, 5], ["hero", "位置", "mountain", 6, null]],
+      "expected": [["hero", "位置", "mountain"]]
+    },
+    {
+      "name": "rewrite-history-at-previous-chapter",
+      "queryChapter": 5,
+      "inputFacts": [["hero", "位置", "forest", 3, 5], ["hero", "位置", "mountain", 6, null]],
+      "expected": [["hero", "位置", "forest"]]
+    }
+  ]
+}

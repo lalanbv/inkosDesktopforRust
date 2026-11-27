@@ -271,6 +271,21 @@ impl CurrentStateFact {
     }
 }
 
+/// As-of 查询：`chapter` 章有效的事实（R65 第二步 `facts_at↔factsAt`）。
+///
+/// 失效端沿用 [`CurrentStateFact::is_active_at`] 单源判定（失效章等于当前章
+/// 仍有效），生效端要求 `valid_from_chapter <= chapter`（未来事实未生效）。
+/// 语义由共享 golden `golden/state-facts-asof.json` 两腿同读锁定；TS 镜像
+/// `factsAt`（`packages/core/src/models/runtime-state.ts`）。装配消费点：
+/// 修订与重写较早章节时的上下文装配按目标章截断（`memory_retrieval.rs`
+/// 的 `select_relevant_facts`——检索候选下标对齐约束下在同语义内联过滤）。
+pub fn facts_at(facts: &[CurrentStateFact], chapter: u32) -> Vec<&CurrentStateFact> {
+    facts
+        .iter()
+        .filter(|fact| fact.valid_from_chapter <= chapter && fact.is_active_at(chapter))
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]

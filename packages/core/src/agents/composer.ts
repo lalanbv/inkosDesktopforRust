@@ -32,6 +32,7 @@ import type {
 } from "../references/reference-context.js";
 import { Type } from "@sinclair/typebox";
 import { loadRuntimeStateSnapshot } from "../state/runtime-state-store.js";
+import { factsAt } from "../models/runtime-state.js";
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
 
 export interface ComposeChapterInput {
@@ -736,14 +737,17 @@ async function collectSelectedContext(
     };
 }
 
-async function selectCurrentStateEntries(params: {
+// 导出仅供装配测试直接咬合（R65 第二步：候选按目标章 as-of 截断，见 factsAt）。
+export async function selectCurrentStateEntries(params: {
   readonly storyDir: string;
   readonly plan: PlanChapterOutput;
   readonly language: "zh" | "en";
   readonly selector?: OutlineSectionSelector;
 }): Promise<ContextPackage["selectedContext"]> {
   const snapshot = await loadRuntimeStateSnapshot(dirname(params.storyDir));
-  const candidates = snapshot.currentState.facts.map((fact, index) => ({
+  // R65 第二步：写作/修订第 N 章时，候选只含截至 N 章有效的事实——
+  // 失效历史行与未来事实不再进入上下文装配（Context Rot 干扰面）。
+  const candidates = factsAt(snapshot.currentState.facts, params.plan.intent.chapter).map((fact, index) => ({
     source: `runtime/current_state#${index + 1}-${slugifyAnchor(`${fact.subject}-${fact.predicate}`)}`,
     heading: `${fact.subject} / ${fact.predicate}`,
     excerpt: [
