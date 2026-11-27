@@ -61,9 +61,18 @@ export async function migrateLegacyBookDocuments(root:string,names:readonly stri
     const rules=BookRulesSchema.parse({version:'2',
       ...(source.protagonist?{protagonist:{name:source.protagonist.name,personalityLock:source.protagonist.personalityLock??[],behavioralConstraints:source.protagonist.behavioralConstraints??[]}}:{}),
       ...(source.genreLock?{genreLock:{primary:source.genreLock.primary,forbidden:source.genreLock.forbidden??[]}}:{}),
-      ...(typeof source.narrativePerson==='string'&&source.narrativePerson.trim()?{narrativePerson:source.narrativePerson}:{}),
-      prohibitions:source.prohibitions??[],enableFullCastTracking:source.enableFullCastTracking??false,
+      ...(typeof source.narrativePerson==='string'&&source.narrativePerson.trim()?{narrativePerson:source.narrativePerson}:{})
+      // 1703 号：fork 增强字段透传——1700 批一给 BookRulesSchema 补了这六键，
+      // 却漏了本投影：books/<id> 迁 works/<id>/source 时被静默丢弃（1666 归一化
+      // 丢键族，duel 对跑实证 TS 腿 /check 读 works 树吃不到自定义敏感词）。
+      ,prohibitions:source.prohibitions??[],enableFullCastTracking:source.enableFullCastTracking??false,
       ...(source.fanficMode?{fanficMode:source.fanficMode}:{}),allowedDeviations:source.allowedDeviations??[],
+      ...(Array.isArray(source.chapterTypesOverride)?{chapterTypesOverride:source.chapterTypesOverride}:{}),
+      ...(Array.isArray(source.fatigueWordsOverride)?{fatigueWordsOverride:source.fatigueWordsOverride}:{}),
+      ...(Array.isArray(source.sensitiveWords)?{sensitiveWords:source.sensitiveWords}:{}),
+      ...(source.additionalAuditDimensions!==undefined?{additionalAuditDimensions:source.additionalAuditDimensions}:{}),
+      ...(source.eraConstraints!==undefined?{eraConstraints:source.eraConstraints}:{}),
+      ...(source.numericalSystemOverrides!==undefined?{numericalSystemOverrides:source.numericalSystemOverrides}:{}),
     });
     put('story/book_rules.json',rules);
     if(rulesMarkdown===undefined)overrides.set('story/book_rules.md','# Book rules\n\n```json\n'+JSON.stringify(source,null,2)+'\n```\n');

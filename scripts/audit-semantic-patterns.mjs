@@ -89,6 +89,12 @@ const ALLOWED_TOKEN_SITES = {
   "packages/core/src/models/chapter.ts": ["audit-failed", "lengthWarning"],
   "packages/core/src/models/book.ts": [".max(20)"],
   "packages/core/src/models/quality-governance.ts": ["repairScope", ".max(20)", "AuditIssue"],
+  // 1703 号：agents/sensitive-words.ts 敏感词分析 1.x 原版复活（上游 b399a8d3
+  // 整面退役 audit 链；engine-rs continuity.rs/sensitive_words.rs 是其逐字保留
+  // 面）——issues 形态镜像 Rust AuditIssue 序列化面（repairScope:null 恒产出，
+  // 共享 golden 双腿同读）。语义同 quality-governance.ts 那条：fork 保留的
+  // 修订面契约，非上游残留。
+  "packages/core/src/agents/sensitive-words.ts": ["repairScope", "AuditIssue"],
   "packages/core/src/agents/reviser.ts": ["reviewObservations"],
   "packages/core/src/harness/legacy-book-migration.ts": ["lengthWarning"],
   "packages/core/src/pipeline/runner.ts": ["lengthWarning", "hardMin"],

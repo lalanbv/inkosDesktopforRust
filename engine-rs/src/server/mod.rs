@@ -411,6 +411,12 @@ pub fn router_books(
             "/api/v1/books/:id/eval",
             get(books_routes::eval).with_state(books.clone()),
         )
+        // R64 批二/1703 号：独立检查端点（v1=sensitive 维度，纯规则分析
+        // 无 LLM——不挂 guarded_post 守卫，与 TS 腿同契约）。
+        .route(
+            "/api/v1/books/:id/check",
+            post(books_routes::check).with_state(books.clone()),
+        )
         .route(
             "/api/v1/books/:id/export",
             get(books_routes::export).with_state(books.clone()),

@@ -2368,6 +2368,79 @@ pub async fn eval(
     }
 }
 
+// ── POST /api/v1/books/:id/check（R64 批二/1703 号）───────────────
+// 独立内容检查端点：v1 = sensitive 维度（纯规则分析，无 LLM——不挂
+// guarded_post 守卫；validate_post_write 全量维度移植留批三）。
+// TS 契约镜像：packages/studio/src/api/server.ts 同路径同响应体
+// （packages/core 复活的 analyzeSensitiveWords 与 Rust 本模块逐字同构）。
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CheckBody {
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// 端点与 golden 差分共用装配：`SensitiveWordResult` → 响应 payload
+/// （ok=无 critical 命中；matches 为 found 全量明细）。两腿逐字段对齐。
+pub fn sensitive_check_payload(
+    result: &crate::agents::sensitive_words::SensitiveWordResult,
+) -> serde_json::Value {
+    let ok = !result
+        .issues
+        .iter()
+        .any(|issue| issue.severity == crate::agents::continuity::AuditSeverity::Critical);
+    serde_json::json!({
+        "ok": ok,
+        "issues": result.issues,
+        "matches": result.found,
+    })
+}
+
+pub async fn check(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    body: Option<Json<CheckBody>>,
+) -> impl IntoResponse {
+    if book_id_is_unsafe(&book_id) {
+        return invalid_book_id_response(&book_id).into_response();
+    }
+    let Json(body) = body.unwrap_or_default();
+    // 校验先于存在性判定（fork 惯例——workspace brief 1668 同序；TS 腿同序）。
+    let Some(content) = body.content else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "content is required" })),
+        )
+            .into_response();
+    };
+    let book = match runtime.state.load_book_config(&book_id).await {
+        Ok(book) => book,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": format!("Book \"{book_id}\" not found")
+                })),
+            )
+                .into_response();
+        }
+    };
+    // 语言：请求覆盖 > book.json language 字段（"en" → En，否则 Zh）。
+    let language = match body.language.as_deref().or(book.language.as_deref()) {
+        Some("en") => crate::utils::language::WritingLanguage::En,
+        _ => crate::utils::language::WritingLanguage::Zh,
+    };
+    let custom = read_sensitive_custom_words(&runtime.state.book_dir(&book_id)).await;
+    let result = crate::agents::sensitive_words::analyze_sensitive_words(
+        &content,
+        custom.as_deref(),
+        language,
+    );
+    (StatusCode::OK, Json(sensitive_check_payload(&result))).into_response()
+}
+
 // ── GET /api/v1/books/:id/export（47 号）──────────────────────────
 // 685 号：attachment_disposition 收敛到 task_store 共享实现（books/film 两份
 // 本地副本与 TS attachmentDisposition 三处同形），本模块经 use 引入。
@@ -2784,6 +2857,7 @@ mod tests {
             .route("/api/v1/books/:id/analytics", axum::routing::get(analytics))
             .route("/api/v1/books/:id/eval", axum::routing::get(eval))
             .route("/api/v1/books/:id/export", axum::routing::get(export))
+            .route("/api/v1/books/:id/check", axum::routing::post(check))
             .with_state(runtime)
     }
 
@@ -2830,6 +2904,221 @@ mod tests {
             .unwrap();
         let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(payload["error"]["code"], "INVALID_BOOK_ID");
+    }
+
+    // ── POST /api/v1/books/:id/check（R64 批二/1703 号）──────────────
+
+    async fn check_body(response: axum::response::Response) -> serde_json::Value {
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// 命中面+ok 语义：政治词 block→critical ⇒ ok=false；matches 全量明细
+    /// 带 severity 字面 block；issue 形态含恒 null repairScope（镜像 serde）。
+    #[tokio::test]
+    async fn check_reports_sensitive_hits_and_ok_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let runtime = runtime_for(dir.path());
+        let response = app(runtime)
+            .oneshot(post(
+                "/api/v1/books/b1/check",
+                r#"{"content":"他私下议论文革的旧事。"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = check_body(response).await;
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["issues"][0]["severity"], "critical");
+        assert_eq!(payload["issues"][0]["category"], "敏感词");
+        assert_eq!(payload["issues"][0]["repairScope"], serde_json::Value::Null);
+        assert_eq!(payload["matches"][0]["word"], "文革");
+        assert_eq!(payload["matches"][0]["count"], 1);
+        assert_eq!(payload["matches"][0]["severity"], "block");
+    }
+
+    /// warn 级命中（色情表）不置 ok=false。
+    #[tokio::test]
+    async fn check_warn_only_hits_keep_ok_true() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let runtime = runtime_for(dir.path());
+        let response = app(runtime)
+            .oneshot(post(
+                "/api/v1/books/b1/check",
+                r#"{"content":"墙上题着淫荡的诗句。"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = check_body(response).await;
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["issues"][0]["severity"], "warning");
+        assert_eq!(payload["matches"][0]["severity"], "warn");
+    }
+
+    /// 缺 content → 400；请求体整体缺失同样 400（TS 腿 catch({}) 同语义）；
+    /// 无书+缺 content 也 400（校验先于存在性，workspace brief 1668 同序）。
+    #[tokio::test]
+    async fn check_requires_content() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        for body in ["{}", "", r#"{"language":"zh"}"#] {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post("/api/v1/books/b1/check", body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let payload = check_body(response).await;
+            assert_eq!(payload["error"], "content is required");
+        }
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post("/api/v1/books/ghost/check", "{}"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let payload = check_body(response).await;
+            assert_eq!(payload["error"], "content is required");
+        }
+    }
+
+    /// 穿越 id → 400 INVALID_BOOK_ID（books 面统一守卫）。
+    #[tokio::test]
+    async fn check_rejects_path_traversal_book_id() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let runtime = runtime_for(dir.path());
+        let response = app(runtime)
+            .oneshot(post(
+                "/api/v1/books/..%2F..%2Fescape/check",
+                r#"{"content":"文革"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let payload = check_body(response).await;
+        assert_eq!(payload["error"]["code"], "INVALID_BOOK_ID");
+    }
+
+    /// 不存在的书 → 404 `Book "<id>" not found`（analytics 同码）。
+    #[tokio::test]
+    async fn check_missing_book_returns_404() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let runtime = runtime_for(dir.path());
+        let response = app(runtime)
+            .oneshot(post("/api/v1/books/ghost/check", r#"{"content":"正文"}"#))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let payload = check_body(response).await;
+        assert_eq!(payload["error"], "Book \"ghost\" not found");
+    }
+
+    /// book_rules.json 的 sensitiveWords（1700 号数据节）端点咬合：命中 →
+    /// 自定义词 issue（warning）+found 明细；无规则文件 → 不命中 ok=true。
+    #[tokio::test]
+    async fn check_uses_custom_words_from_book_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let book = dir.path().join("books").join("b1");
+        std::fs::create_dir_all(book.join("story")).unwrap();
+        std::fs::write(
+            book.join("story").join("book_rules.json"),
+            r#"{"sensitiveWords":["灵气紊乱"]}"#,
+        )
+        .unwrap();
+        let content = r#"{"content":"他的灵气紊乱了，随后离开。"}"#;
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post("/api/v1/books/b1/check", content))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let payload = check_body(response).await;
+            assert_eq!(
+                payload["issues"][0]["description"],
+                "检测到自定义敏感词：\"灵气紊乱\"×1"
+            );
+            assert_eq!(payload["issues"][0]["severity"], "warning");
+            assert_eq!(payload["matches"][0]["word"], "灵气紊乱");
+        }
+        {
+            // 摘规则文件 → 内置词表不含该词 ⇒ 不命中（1700 号 wired 测试同向量）。
+            std::fs::remove_file(book.join("story").join("book_rules.json")).unwrap();
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post("/api/v1/books/b1/check", content))
+                .await
+                .unwrap();
+            let payload = check_body(response).await;
+            assert_eq!(payload["ok"], true);
+            assert_eq!(payload["issues"], serde_json::json!([]));
+            assert_eq!(payload["matches"], serde_json::json!([]));
+        }
+    }
+
+    /// 语言判定三态：请求 "en" 覆盖 > book.json "en" > 缺省 zh。
+    #[tokio::test]
+    async fn check_language_request_override_then_book_json() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let book = dir.path().join("books").join("b1");
+        // (a) 请求 "en" 覆盖 book.json zh → 英文文案。
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post(
+                    "/api/v1/books/b1/check",
+                    r#"{"content":"他提到了文革。","language":"en"}"#,
+                ))
+                .await
+                .unwrap();
+            let payload = check_body(response).await;
+            assert_eq!(payload["issues"][0]["category"], "Sensitive terms");
+            assert!(payload["issues"][0]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Detected political sensitive terms"));
+        }
+        // (b) book.json language "en"、请求不带 language → 英文文案。
+        {
+            std::fs::write(
+                book.join("book.json"),
+                r#"{"id":"b1","title":"t","platform":"other","genre":"other","status":"active","targetChapters":10,"chapterWordCount":3000,"language":"en","createdAt":"","updatedAt":""}"#,
+            )
+            .unwrap();
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post(
+                    "/api/v1/books/b1/check",
+                    r#"{"content":"他提到了文革。"}"#,
+                ))
+                .await
+                .unwrap();
+            let payload = check_body(response).await;
+            assert_eq!(payload["issues"][0]["category"], "Sensitive terms");
+        }
+        // (c) 请求 "zh" 覆盖 book.json en → 中文文案（请求覆盖优先生效）。
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post(
+                    "/api/v1/books/b1/check",
+                    r#"{"content":"他提到了文革。","language":"zh"}"#,
+                ))
+                .await
+                .unwrap();
+            let payload = check_body(response).await;
+            assert_eq!(payload["issues"][0]["category"], "敏感词");
+        }
     }
 
     #[tokio::test]

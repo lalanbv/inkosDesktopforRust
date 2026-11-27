@@ -220,6 +220,7 @@ import { BranchTargetNotFoundError, branchBookSession, deriveSessionBranchPoints
   MAX_TRASH_RETENTION_DAYS, sweepExpiredTrash, trashRetentionDaysFromRaw, compareByCodePoint,
 } from "@actalk/inkos-core";
 import { normalizeTrashRetentionDays } from "@actalk/inkos-core";
+import { analyzeSensitiveWords } from "@actalk/inkos-core";
 import { BUILTIN_PROMPT_PACKS, BUILTIN_PROMPTS } from "@actalk/inkos-core/prompts/builtin-prompts-data";
 import { access, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
@@ -428,6 +429,29 @@ function normalizeApiBookId(value: unknown, fieldName: string): string | null {
     throw new ApiError(400, "INVALID_BOOK_ID", `Invalid ${fieldName}: "${bookId}"`);
   }
   return bookId;
+}
+
+/// R64 批二/1703 号：book_rules.json 的 sensitiveWords 容错点读（check 端点用）。
+/// 镜像 engine-rs `read_sensitive_custom_words`：缺文件/坏 JSON/缺键/非数组→
+/// undefined；非字符串项静默剔除；空表→undefined。
+async function readSensitiveCustomWords(bookDir: string): Promise<string[] | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(join(bookDir, "story", "book_rules.json"), "utf-8");
+  } catch {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const list = (parsed as { sensitiveWords?: unknown }).sensitiveWords;
+  if (!Array.isArray(list)) return undefined;
+  const words = list.filter((word): word is string => typeof word === "string");
+  return words.length > 0 ? words : undefined;
 }
 
 function nonTextModelMessage(modelId: string, lang: StudioLanguage = "zh"): string {
@@ -3949,6 +3973,34 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       broadcast("foundation:error", { bookId: id, error: String(e) });
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
     }
+  });
+
+  // R64 批二/1703 号：独立内容检查端点（v1=sensitive 维度，纯规则分析无
+  // LLM——不挂 llmConfigPrecheck；validate_post_write 全量维度移植留批三）。
+  // 契约镜像 engine-rs books_routes::check（穿越 id 由上方 BookId 校验中间件
+  // 统一拦 400 INVALID_BOOK_ID；packages/core 复活的 analyzeSensitiveWords 与
+  // Rust analyze_sensitive_words 逐字同构，共享 golden 双腿同读）。
+  app.post("/api/v1/books/:id/check", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json<{ content?: unknown; language?: unknown }>().catch(
+      () => ({}) as { content?: unknown; language?: unknown },
+    );
+    if (typeof body.content !== "string") {
+      return c.json({ error: "content is required" }, 400);
+    }
+    let book: { language?: string };
+    try {
+      book = await state.loadBookConfig(id);
+    } catch {
+      return c.json({ error: `Book "${id}" not found` }, 404);
+    }
+    // 语言：请求覆盖 > book.json language 字段（"en" → en，否则 zh）。
+    const requested = typeof body.language === "string" ? body.language : undefined;
+    const language = (requested ?? book.language) === "en" ? "en" : "zh";
+    const customWords = await readSensitiveCustomWords(state.bookDir(id));
+    const result = analyzeSensitiveWords(body.content, customWords, language);
+    const ok = !result.issues.some((issue) => issue.severity === "critical");
+    return c.json({ ok, issues: result.issues, matches: result.found });
   });
 
   // --- SSE ---

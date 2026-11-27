@@ -495,6 +495,8 @@ export { readBookRules } from "./agents/rules-reader.js";
 export { buildWriterSystemPrompt } from "./agents/writer-prompts.js";
 export { detectAIContent, type DetectionResult } from "./agents/detector.js";
 export { analyzeDetectionInsights } from "./agents/detection-insights.js";
+// 1703 号：敏感词分析 1.x 原版复活（上游 2.0 b399a8d3 退役；Rust sensitive_words.rs 是其逐字移植）。
+export { analyzeSensitiveWords, type SensitiveWordIssue, type SensitiveWordMatch, type SensitiveWordResult } from "./agents/sensitive-words.js";
 export { buildSettlerSystemPrompt, buildSettlerUserPrompt } from "./agents/settler-prompts.js";
 export { FanficCanonImporter, type FanficCanonOutput } from "./agents/fanfic-canon-importer.js";
 export * from "./prompts/short-fiction.js";

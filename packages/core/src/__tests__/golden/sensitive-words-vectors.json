@@ -1,0 +1,213 @@
+{
+  "_comment": "R64 批二 POST /books/:id/check 敏感词分析语义表（两腿同读）。1702 号轮：TS 侧 analyzeSensitiveWords（1.x 原版复活）与 Rust analyze_sensitive_words（逐字移植）对同一输入必须产出逐字段一致的 issues（含 repairScope:null）与 found（word/count/severity）。expectedIssues/expectedFound 为完整序列化形态（非空才断言非空——clean 例即空表）。自定义词 severity 恒 warn、内置政治表 block→critical、色情/极端暴力 warn→warning；issues 顺序=内置表序（政治→色情→极端暴力）后接自定义。",
+  "vectors": [
+    {
+      "name": "clean-content",
+      "language": "zh",
+      "content": "平凡的一天，少年在山间赶路，夜里宿在破庙。",
+      "expectedIssues": [],
+      "expectedFound": []
+    },
+    {
+      "name": "political-block-zh-count",
+      "language": "zh",
+      "content": "他私下议论文革的旧事，后来又提了文革，众人噤声。",
+      "expectedIssues": [
+        {
+          "severity": "critical",
+          "category": "敏感词",
+          "description": "检测到政治敏感词：\"文革\"×2",
+          "suggestion": "必须删除或替换政治敏感词，否则无法发布",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "文革",
+          "count": 2,
+          "severity": "block"
+        }
+      ]
+    },
+    {
+      "name": "warn-lists-zh-sexual-and-violence",
+      "language": "zh",
+      "content": "那牢房里尽是凌迟的壁画，墙上还题着淫荡的诗句。",
+      "expectedIssues": [
+        {
+          "severity": "warning",
+          "category": "敏感词",
+          "description": "检测到色情敏感词：\"淫荡\"×1",
+          "suggestion": "建议替换或弱化色情敏感词，避免平台审核问题",
+          "repairScope": null
+        },
+        {
+          "severity": "warning",
+          "category": "敏感词",
+          "description": "检测到极端暴力词：\"凌迟\"×1",
+          "suggestion": "建议替换或弱化极端暴力词，避免平台审核问题",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "淫荡",
+          "count": 1,
+          "severity": "warn"
+        },
+        {
+          "word": "凌迟",
+          "count": 1,
+          "severity": "warn"
+        }
+      ]
+    },
+    {
+      "name": "custom-words-zh",
+      "language": "zh",
+      "customWords": [
+        "灵气紊乱",
+        "黑哨"
+      ],
+      "content": "裁判一声黑哨，他的灵气紊乱了，随后离开。",
+      "expectedIssues": [
+        {
+          "severity": "warning",
+          "category": "敏感词",
+          "description": "检测到自定义敏感词：\"灵气紊乱\"×1、\"黑哨\"×1",
+          "suggestion": "根据项目规则替换或删除这些词语",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "灵气紊乱",
+          "count": 1,
+          "severity": "warn"
+        },
+        {
+          "word": "黑哨",
+          "count": 1,
+          "severity": "warn"
+        }
+      ]
+    },
+    {
+      "name": "merge-order-builtin-then-custom",
+      "language": "zh",
+      "customWords": [
+        "钱庄勾结"
+      ],
+      "content": "文中提到文革，还写到钱庄勾结的细节。",
+      "expectedIssues": [
+        {
+          "severity": "critical",
+          "category": "敏感词",
+          "description": "检测到政治敏感词：\"文革\"×1",
+          "suggestion": "必须删除或替换政治敏感词，否则无法发布",
+          "repairScope": null
+        },
+        {
+          "severity": "warning",
+          "category": "敏感词",
+          "description": "检测到自定义敏感词：\"钱庄勾结\"×1",
+          "suggestion": "根据项目规则替换或删除这些词语",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "文革",
+          "count": 1,
+          "severity": "block"
+        },
+        {
+          "word": "钱庄勾结",
+          "count": 1,
+          "severity": "warn"
+        }
+      ]
+    },
+    {
+      "name": "english-language-political-and-custom",
+      "language": "en",
+      "customWords": [
+        "dark ritual"
+      ],
+      "content": "He recalled the 文革 quietly, and the cult performed a dark ritual twice.",
+      "expectedIssues": [
+        {
+          "severity": "critical",
+          "category": "Sensitive terms",
+          "description": "Detected political sensitive terms: \"文革\"×1",
+          "suggestion": "You must remove or replace these blocked terms before publication",
+          "repairScope": null
+        },
+        {
+          "severity": "warning",
+          "category": "Sensitive terms",
+          "description": "Detected custom sensitive term(s): \"dark ritual\"×1",
+          "suggestion": "Replace or remove these terms according to project rules",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "文革",
+          "count": 1,
+          "severity": "block"
+        },
+        {
+          "word": "dark ritual",
+          "count": 1,
+          "severity": "warn"
+        }
+      ]
+    },
+    {
+      "name": "regex-metachar-literal",
+      "language": "zh",
+      "customWords": [
+        "a+b"
+      ],
+      "content": "写的是 a+b 以及 aab，最后又见了 a+b。",
+      "expectedIssues": [
+        {
+          "severity": "warning",
+          "category": "敏感词",
+          "description": "检测到自定义敏感词：\"a+b\"×2",
+          "suggestion": "根据项目规则替换或删除这些词语",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "a+b",
+          "count": 2,
+          "severity": "warn"
+        }
+      ]
+    },
+    {
+      "name": "english-sexual-warn",
+      "language": "en",
+      "content": "The scene described 强奸 in passing.",
+      "expectedIssues": [
+        {
+          "severity": "warning",
+          "category": "Sensitive terms",
+          "description": "Detected sexual sensitive terms: \"强奸\"×1",
+          "suggestion": "Replace or soften these sexual sensitive terms to reduce moderation risk",
+          "repairScope": null
+        }
+      ],
+      "expectedFound": [
+        {
+          "word": "强奸",
+          "count": 1,
+          "severity": "warn"
+        }
+      ]
+    }
+  ]
+}

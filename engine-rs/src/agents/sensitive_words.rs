@@ -7,7 +7,8 @@ use crate::agents::continuity::{AuditIssue, AuditSeverity};
 use crate::utils::language::WritingLanguage;
 
 /// 单个敏感词命中。对齐 TS `SensitiveWordMatch`。
-#[derive(Debug, Clone, PartialEq)]
+// 1703 号：Serialize 供 /books/:id/check 端点与 golden 差分共用。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SensitiveWordMatch {
     pub word: String,
     pub count: usize,
@@ -15,14 +16,15 @@ pub struct SensitiveWordMatch {
 }
 
 /// 敏感词严重度。对齐 TS `"block" | "warn"`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SensitiveWordSeverity {
     Block,
     Warn,
 }
 
 /// 检测结果。对齐 TS `SensitiveWordResult`。
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct SensitiveWordResult {
     pub issues: Vec<AuditIssue>,
     pub found: Vec<SensitiveWordMatch>,

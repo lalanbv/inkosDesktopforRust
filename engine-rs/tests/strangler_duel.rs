@@ -1931,6 +1931,105 @@ async fn post_json(base: &str, path: &str, body: &str) -> (u16, Value) {
     )
 }
 
+/// R64 批二/1703 号：独立检查端点 POST /api/v1/books/:id/check（v1=sensitive
+/// 维度）双腿契约对跑——同根共存书夹具 + book_rules.json 自定义敏感词表，
+/// 同 content 打两腿，断言状态码与响应体逐键一致；另覆盖缺 content 400 与
+/// 无书 404。响应面用字面期望钉死（防「两腿同错」回声室假绿——1671 号夹具
+/// 纪律：对跑还要独立字面断言，不全等就红也得红得对）。
+#[tokio::test]
+async fn sensitive_check_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_book(&root, &[]);
+    write_fixture_llm(&root, &llm);
+    // 自定义敏感词表（1700 号数据节）：**迁移前**落盘——追加盘上面须在迁移到
+    // works 布局之前落盘两棵树才同源（同 write_fixture_with_chapters 惯例）。
+    std::fs::write(
+        root.join("books")
+            .join("b1")
+            .join("story")
+            .join("book_rules.json"),
+        r#"{"sensitiveWords":["灵气紊乱"]}"#,
+    )
+    .unwrap();
+    migrate_fixture_to_works(&root);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    // ① 命中面：内置政治词（critical/block）+ 自定义词（warning/warn）。
+    let mut per_leg = Vec::new();
+    for base in [&rust, &ts.base] {
+        let (status, payload) = post_json(
+            base,
+            "/api/v1/books/b1/check",
+            r#"{"content":"他提到了文革，随后灵气紊乱。"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "base={base} body={payload}");
+        assert_eq!(payload["ok"], false, "base={base}");
+        assert_eq!(payload["issues"][0]["severity"], "critical", "base={base}");
+        assert_eq!(payload["issues"][0]["category"], "敏感词", "base={base}");
+        assert_eq!(
+            payload["issues"][0]["repairScope"],
+            serde_json::Value::Null,
+            "base={base}"
+        );
+        assert_eq!(payload["issues"][1]["severity"], "warning", "base={base}");
+        assert_eq!(
+            payload["issues"][1]["description"], "检测到自定义敏感词：\"灵气紊乱\"×1",
+            "base={base}"
+        );
+        assert_eq!(
+            payload["matches"][0],
+            serde_json::json!({"word":"文革","count":1,"severity":"block"}),
+            "base={base}"
+        );
+        assert_eq!(
+            payload["matches"][1],
+            serde_json::json!({"word":"灵气紊乱","count":1,"severity":"warn"}),
+            "base={base}"
+        );
+        per_leg.push(payload);
+    }
+    assert_eq!(per_leg[0], per_leg[1], "两腿 /check 命中响应逐键不一致");
+
+    // ② 请求 language 覆盖（en 文案面）。
+    let mut per_leg_en = Vec::new();
+    for base in [&rust, &ts.base] {
+        let (status, payload) = post_json(
+            base,
+            "/api/v1/books/b1/check",
+            r#"{"content":"他提到了文革。","language":"en"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "base={base} body={payload}");
+        assert_eq!(
+            payload["issues"][0]["category"], "Sensitive terms",
+            "base={base}"
+        );
+        per_leg_en.push(payload);
+    }
+    assert_eq!(per_leg_en[0], per_leg_en[1], "两腿 en 覆盖响应不一致");
+
+    // ③ 缺 content 400、④ 无书 404——错误面两腿同码同体。
+    for base in [&rust, &ts.base] {
+        let (status, payload) = post_json(base, "/api/v1/books/b1/check", "{}").await;
+        assert_eq!(status, 400, "base={base}");
+        assert_eq!(payload["error"], "content is required", "base={base}");
+        let (status, payload) =
+            post_json(base, "/api/v1/books/ghost/check", r#"{"content":"正文"}"#).await;
+        assert_eq!(status, 404, "base={base}");
+        assert_eq!(payload["error"], "Book \"ghost\" not found", "base={base}");
+    }
+}
+
 /// 121 号：全量灰度模拟（runbook 第五步终验收）——同根双进程**共存**下按
 /// 顺序串行执行前四步场景（只读对跑 → Rust 写 approve → TS 写 review-mode
 /// 与聊天回合 → 模型配置探测），每步后双端只读桶复跑等价——sidecar 保温

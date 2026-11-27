@@ -55,7 +55,7 @@ it("previews and migrates legacy works with readable chapters and translations w
   for(const [name,content] of Object.entries({
     'story/outline/story_frame.md':'# Story\nA witness keeps a promise.',
     'story/outline/volume_map.md':'# Volume\nThe next scene follows the first.',
-    'story/book_rules.md':"---\nversion: '1.0'\nprotagonist:\n  name: Ada\nprohibitions:\n  - Keep the established promise.\n---\nThe witness decides through action.\n",
+    'story/book_rules.md':"---\nversion: '1.0'\nprotagonist:\n  name: Ada\nprohibitions:\n  - Keep the established promise.\nsensitiveWords: [\"灵气紊乱\", \"黑哨\"]\nchapterTypesOverride: [\"推进章\"]\n---\nThe witness decides through action.\n",
     'story/current_state.md':'# Current state\n',
     'story/pending_hooks.md':'# Pending hooks\n',
     'story/state/manifest.json':JSON.stringify({schemaVersion:2,language:'en',lastAppliedChapter:1,projectionVersion:1,migrationWarnings:['old import note']}),
@@ -82,7 +82,9 @@ it("previews and migrates legacy works with readable chapters and translations w
   // strip() 不再剥已知键，迁移保留用户审核模式设置（此前 2.0 化会静默丢弃）。
   expect(config.writing).toMatchObject({reviewMode:'manual',revisionGate:'lenient'});
   const rules=await readBookRules(join(root,'works/novel/source'));
-  expect(rules.rules).toMatchObject({version:'2',protagonist:{name:'Ada',personalityLock:[],behavioralConstraints:[]},prohibitions:['Keep the established promise.']});
+  // 1703 号：fork 增强字段迁移投影透传（1700 批一只补 schema 漏投影——
+  // 丢键使 TS 腿 /check 在 works 树读不到自定义敏感词，duel 实证后修）。
+  expect(rules.rules).toMatchObject({version:'2',protagonist:{name:'Ada',personalityLock:[],behavioralConstraints:[]},prohibitions:['Keep the established promise.'],sensitiveWords:['灵气紊乱','黑哨'],chapterTypesOverride:['推进章']});
   const runtime=await loadRuntimeStateSnapshot(join(root,'works/novel/source'));
   expect(runtime.manifest.lastAppliedChapter).toBe(1);
   expect(runtime.hooks.hooks[0]).toMatchObject({hookId:'promise',expectedPayoff:'',notes:''});
