@@ -1,4 +1,10 @@
 import { z } from "zod";
+import { HOOK_KIND_IDS } from "../utils/hook-kind.js";
+
+// R23/393 规范分类（hook-kind.ts 单一事实源，7 值）。上游 2.0 runtime-state 不
+// 承载 HookKind——本 schema 仅作持久化键面接受（1703），展示/归一化仍走 hook-kind。
+const HookKindSchema = z.enum(HOOK_KIND_IDS);
+export type HookKindId = (typeof HOOK_KIND_IDS)[number];
 
 export const RuntimeStateLanguageSchema = z.enum(["zh", "en"]);
 export type RuntimeStateLanguage = z.infer<typeof RuntimeStateLanguageSchema>;
@@ -42,6 +48,18 @@ export const HookRecordSchema = z.object({
   notes: z.string(),
   dependsOn: z.array(z.string().min(1)).optional(),
   paysOffInArc: z.string().optional(),
+  // 1704：fork 伏笔运营域六键（StoredHook 全形 / Rust HookRecord Phase 7/8 面镜像）。
+  // 上游 7e60e13f 重铺为 strict 9 键时裁剪，Rust serde 照常产出（Option+skip_none
+  // 有值才写）→ strict 拒收 → readStateJsonTolerant 吞成 null → hooks.json 整件被
+  // 当缺失静默重建（1429/1699 strict 拒收同族；715 号补过 HookPayoffTiming 枚举却
+  // 没接进本 schema=补了类型没补接线）。消费端容错：optional 镜像 Rust 序列化形态，
+  // 枚举约束兜底 LLM 越权值。键面 parity 守卫：golden/runtime-state-key-parity.json。
+  kind: HookKindSchema.optional(),
+  payoffTiming: HookPayoffTimingSchema.optional(),
+  coreHook: z.boolean().optional(),
+  halfLifeChapters: z.number().int().min(0).optional(),
+  advancedCount: z.number().int().min(0).optional(),
+  promoted: z.boolean().optional(),
 }).strict();
 
 export type HookRecord = z.infer<typeof HookRecordSchema>;

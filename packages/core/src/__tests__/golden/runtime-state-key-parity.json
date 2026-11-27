@@ -1,0 +1,133 @@
+{
+  "_comment": [
+    "runtime-state 四件（story/state/）持久化键面两腿对照表。唯一事实源——",
+    "Node 腿：packages/core/src/__tests__/runtime-state-key-parity.test.ts（zod shape 逐格）+",
+    "runtime-state-store.test.ts（读链活体）；产品引擎：engine-rs/tests/golden_runtime_state_key_parity_diff.rs",
+    "（serde 序列化实跑逐格）+ state_bootstrap 直测（物化键面）。",
+    "rust 列：always=无 skip 恒产出（含空值）；conditional=Option+skip_serializing_if 有值才产出；",
+    "never=内存字段不落盘（skip_serializing）。ts 列：required=zod 必填；optional=zod optional；",
+    "absent=zod 不承载。交叉规则（两腿同表各自断）：ts.required ⊆ rust.always；",
+    "rust.conditional ⊆ ts.optional；rust.never ∩ ts 全列 = ∅。",
+    "新增 serde 字段或 zod 键必须先登记本表——两腿测试读表逐格断言，未登记即红。",
+    "背景（1699/1704）：上游 7e60e13f 重铺 HookRecordSchema 为 strict 9 键，fork 伏笔运营域六键",
+    "（kind/payoffTiming/coreHook/halfLifeChapters/advancedCount/promoted，StoredHook 全形+Rust Phase 7/8）",
+    "被上游裁剪——Rust serde 照常产出→TS strict 拒收→readStateJsonTolerant 吞成 null→hooks.json",
+    "整件被当缺失静默重建（1429/1699 strict 拒收同族）；TS bootstrap markdown 恢复面同步只投影 9 键",
+    "（parsePendingHooksMarkdown 已恢复六键，投影层洗掉）。1704 处置=消费端容错（TS schema 补六键",
+    "optional+bootstrap 投影透传），产品引擎写入面不动；legacy-book-migration 的 strip() 同步保留六键。",
+    "samples.rustShapedHook=产品引擎 serde 全键序列化形态活体样本（两腿读同一份）；",
+    "samples.upstreamShapedHook=上游原形（向后兼容锁：旧文件必须继续被接受）。"
+  ],
+  "files": {
+    "manifest": {
+      "rust": {
+        "always": ["schemaVersion", "language", "lastAppliedChapter", "projectionVersion", "migrationWarnings"],
+        "conditional": [],
+        "never": []
+      },
+      "ts": {
+        "required": ["schemaVersion", "language", "lastAppliedChapter", "projectionVersion"],
+        "optional": ["migrationWarnings"],
+        "absent": []
+      }
+    },
+    "hookRecord": {
+      "rust": {
+        "always": ["hookId", "startChapter", "type", "status", "lastAdvancedChapter", "expectedPayoff", "notes"],
+        "conditional": ["dependsOn", "paysOffInArc", "kind", "payoffTiming", "coreHook", "halfLifeChapters", "advancedCount", "promoted"],
+        "never": ["statusRaw"]
+      },
+      "ts": {
+        "required": ["hookId", "startChapter", "type", "status", "lastAdvancedChapter", "expectedPayoff", "notes"],
+        "optional": ["dependsOn", "paysOffInArc", "kind", "payoffTiming", "coreHook", "halfLifeChapters", "advancedCount", "promoted"],
+        "absent": ["statusRaw"]
+      }
+    },
+    "hooksState": {
+      "rust": {
+        "always": ["hooks"],
+        "conditional": [],
+        "never": []
+      },
+      "ts": {
+        "required": ["hooks"],
+        "optional": [],
+        "absent": []
+      }
+    },
+    "chapterSummaryRow": {
+      "rust": {
+        "always": ["chapter", "title", "characters", "events", "stateChanges", "hookActivity", "mood", "chapterType"],
+        "conditional": ["conflictLevel", "revealLevel"],
+        "never": []
+      },
+      "ts": {
+        "required": ["chapter", "title", "characters", "events", "stateChanges", "hookActivity", "mood", "chapterType"],
+        "optional": ["conflictLevel", "revealLevel"],
+        "absent": []
+      }
+    },
+    "chapterSummariesState": {
+      "rust": {
+        "always": ["rows"],
+        "conditional": [],
+        "never": []
+      },
+      "ts": {
+        "required": ["rows"],
+        "optional": [],
+        "absent": []
+      }
+    },
+    "currentStateFact": {
+      "rust": {
+        "always": ["subject", "predicate", "object", "validFromChapter", "validUntilChapter", "sourceChapter"],
+        "conditional": [],
+        "never": []
+      },
+      "ts": {
+        "required": ["subject", "predicate", "object", "validFromChapter", "validUntilChapter", "sourceChapter"],
+        "optional": [],
+        "absent": []
+      }
+    },
+    "currentStateState": {
+      "rust": {
+        "always": ["chapter", "facts"],
+        "conditional": [],
+        "never": []
+      },
+      "ts": {
+        "required": ["chapter", "facts"],
+        "optional": [],
+        "absent": []
+      }
+    }
+  },
+  "samples": {
+    "rustShapedHook": {
+      "hookId": "fk-1703",
+      "startChapter": 1,
+      "type": "promise",
+      "status": "open",
+      "kind": "crisis",
+      "lastAdvancedChapter": 3,
+      "expectedPayoff": "",
+      "payoffTiming": "mid-arc",
+      "notes": "",
+      "coreHook": true,
+      "halfLifeChapters": 30,
+      "advancedCount": 2,
+      "promoted": true
+    },
+    "upstreamShapedHook": {
+      "hookId": "fk-upstream",
+      "startChapter": 2,
+      "type": "suspense",
+      "status": "progressing",
+      "lastAdvancedChapter": 5,
+      "expectedPayoff": "第10章",
+      "notes": ""
+    }
+  }
+}

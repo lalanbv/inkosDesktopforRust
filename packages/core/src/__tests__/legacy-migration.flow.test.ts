@@ -87,8 +87,10 @@ it("previews and migrates legacy works with readable chapters and translations w
   expect(rules.rules).toMatchObject({version:'2',protagonist:{name:'Ada',personalityLock:[],behavioralConstraints:[]},prohibitions:['Keep the established promise.'],sensitiveWords:['灵气紊乱','黑哨'],chapterTypesOverride:['推进章']});
   const runtime=await loadRuntimeStateSnapshot(join(root,'works/novel/source'));
   expect(runtime.manifest.lastAppliedChapter).toBe(1);
-  expect(runtime.hooks.hooks[0]).toMatchObject({hookId:'promise',expectedPayoff:'',notes:''});
-  expect('promoted' in runtime.hooks.hooks[0]!).toBe(false);
+  // 1704 号：fork 伏笔运营域六键进 HookRecordSchema（上游 2.0 strict 裁剪面）——
+  // 旧断言钉的是「迁移剥键」漂移行为本身（709 号 writing 族同构：strip() 不再
+  // 剥已知键），迁移保留 legacy 形态的 payoffTiming/promoted=修复方向。
+  expect(runtime.hooks.hooks[0]).toMatchObject({hookId:'promise',expectedPayoff:'',notes:'',payoffTiming:'slow-burn',promoted:true});
   expect(NewHookCandidateSchema.safeParse({type:'promise',expectedPayoff:'',notes:''}).success).toBe(false);
   expect((await loadRuntimeStateSnapshotAtChapter({bookDir:join(root,'works/novel/source'),chapterNumber:0,language:'en'})).manifest.lastAppliedChapter).toBe(0);
   expect(await listWorkManifests(root)).toHaveLength(7);

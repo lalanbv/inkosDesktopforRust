@@ -159,6 +159,104 @@ describe("manifest cross-engine tolerance (R65 轮键面同族小修)", () => {
   });
 });
 
+// =============================================================================
+// 1704：hook fork 六键跨引擎读链（键面漂移族——strict 拒收→整件静默重建）。
+// =============================================================================
+describe("hook fork keys cross-engine (1704)", () => {
+  const roots: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  });
+
+  async function tempBook(prefix: string): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), prefix));
+    roots.push(root);
+    return root;
+  }
+
+  async function seedThreeStateFiles(bookDir: string): Promise<void> {
+    const stateDir = join(bookDir, "story", "state");
+    await mkdir(stateDir, { recursive: true });
+    // chapter/lastAppliedChapter 用 0：bootstrap 派生 manifest 会从章索引重算
+    // lastAppliedChapter（无章文件=0），existing currentState 章节大它一头会被
+    // 业务校验 current_state_ahead_of_manifest 拒——本域只咬键面不咬进度。
+    await writeFile(
+      join(stateDir, "manifest.json"),
+      JSON.stringify({ schemaVersion: 2, language: "zh", lastAppliedChapter: 0, projectionVersion: 1, migrationWarnings: [] }),
+    );
+    await writeFile(
+      join(stateDir, "current_state.json"),
+      JSON.stringify({ chapter: 0, facts: [] }),
+    );
+    await writeFile(
+      join(stateDir, "chapter_summaries.json"),
+      JSON.stringify({ rows: [] }),
+    );
+  }
+
+  it("loads a product-engine hooks.json carrying the six fork keys (no silent rebuild)", async () => {
+    // 修复前：strict 拒收六键 → readStateJsonTolerant 吞 ZodError → hooks.json
+    // 被当缺失 → bootstrap 全量重建（六键被旧投影洗掉）=静默丢 fork 运营域。
+    const bookDir = await tempBook("inkos-hook-fork-keys-load-");
+    await seedThreeStateFiles(bookDir);
+    await writeFile(
+      join(bookDir, "story", "state", "hooks.json"),
+      JSON.stringify({
+        hooks: [
+          {
+            hookId: "fk-1703", startChapter: 1, type: "promise", status: "open",
+            kind: "crisis", lastAdvancedChapter: 3, expectedPayoff: "", payoffTiming: "mid-arc",
+            notes: "", coreHook: true, halfLifeChapters: 30, advancedCount: 2, promoted: true,
+          },
+          {
+            // 上游原形（无 fork 键）同件共存。
+            hookId: "fk-upstream", startChapter: 2, type: "suspense", status: "progressing",
+            lastAdvancedChapter: 5, expectedPayoff: "第10章", notes: "",
+          },
+        ],
+      }),
+    );
+
+    const snapshot = await loadRuntimeStateSnapshot(bookDir);
+    expect(snapshot.hooks.hooks[0]).toMatchObject({
+      hookId: "fk-1703", kind: "crisis", payoffTiming: "mid-arc",
+      coreHook: true, halfLifeChapters: 30, advancedCount: 2, promoted: true,
+    });
+    expect(snapshot.hooks.hooks[1]).toMatchObject({ hookId: "fk-upstream" });
+    expect(snapshot.hooks.hooks[1]?.kind).toBeUndefined();
+  });
+
+  it("bootstraps fork hook columns from markdown and materializes them into hooks.json", async () => {
+    // Phase 7/8 台账形态（14 列，story-markdown 渲染契约）——此前 bootstrap 投影
+    // 只透传 9 键（markdown 恢复面有数据、JSON 面恒丢）。
+    const bookDir = await tempBook("inkos-hook-fork-keys-bootstrap-");
+    await seedThreeStateFiles(bookDir);
+    await mkdir(join(bookDir, "story"), { recursive: true });
+    const hooksMd = [
+      "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| FK01 | 1 | promise | open | 3 | 第10章 | mid-arc |  |  | 核心 | 30 | 已升级 | 主线钩子 | 危机 |",
+      "",
+    ].join("\n");
+    await writeFile(join(bookDir, "story", "pending_hooks.md"), hooksMd);
+
+    const snapshot = await loadRuntimeStateSnapshot(bookDir);
+    expect(snapshot.hooks.hooks[0]).toMatchObject({
+      hookId: "FK01", status: "open", kind: "crisis", payoffTiming: "mid-arc",
+      coreHook: true, halfLifeChapters: 30, promoted: true,
+    });
+
+    const materialized = JSON.parse(
+      await readFile(join(bookDir, "story", "state", "hooks.json"), "utf-8"),
+    ) as { hooks: Array<Record<string, unknown>> };
+    expect(materialized.hooks[0]).toMatchObject({
+      kind: "crisis", payoffTiming: "mid-arc", coreHook: true,
+      halfLifeChapters: 30, promoted: true,
+    });
+  });
+});
+
 describe("788 legacy bootstrap", () => {
   const roots: string[] = [];
 

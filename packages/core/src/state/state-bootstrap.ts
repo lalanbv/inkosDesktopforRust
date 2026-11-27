@@ -261,6 +261,15 @@ export async function bootstrapStructuredStateFromMarkdown(params: {
           notes: hook.notes,
           ...(hook.dependsOn ? { dependsOn: [...hook.dependsOn] } : {}),
           ...(hook.paysOffInArc !== undefined ? { paysOffInArc: hook.paysOffInArc } : {}),
+          // 1704：fork 伏笔运营域六键透传（parsePendingHooksMarkdown 已恢复，此前
+          // 投影层洗掉——hooks.json 物化恒 9 键、fork 键只在 markdown 面循环；
+          // 缺省不带=对齐 Rust Option+skip_none 丢键语义）。
+          ...(hook.kind !== undefined ? { kind: hook.kind } : {}),
+          ...(hook.payoffTiming !== undefined ? { payoffTiming: hook.payoffTiming } : {}),
+          ...(hook.coreHook !== undefined ? { coreHook: hook.coreHook } : {}),
+          ...(hook.halfLifeChapters !== undefined ? { halfLifeChapters: hook.halfLifeChapters } : {}),
+          ...(hook.advancedCount !== undefined ? { advancedCount: hook.advancedCount } : {}),
+          ...(hook.promoted !== undefined ? { promoted: hook.promoted } : {}),
         }),
       ),
     };

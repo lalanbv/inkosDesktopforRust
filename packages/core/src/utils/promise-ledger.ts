@@ -1,4 +1,5 @@
 import type { HookKind } from "./hook-kind.js";
+import type { HookPayoffTiming } from "../models/runtime-state.js";
 
 /** hooks 台账行形状（原 memory-db StoredHook；2.0 移除 SQLite 层后本模块自治）。 */
 export interface StoredHook {
@@ -10,7 +11,10 @@ export interface StoredHook {
   readonly kind?: HookKind;
   readonly lastAdvancedChapter: number;
   readonly expectedPayoff: string;
-  readonly payoffTiming?: string;
+  // 1704 号：值域收窄为 5 值枚举（写面=parsePendingHookRow 的 normalizeHookPayoffTiming
+  // 产物；sqlite 面经 as 断言不变）——与 HookRecordSchema.payoffTiming 枚举对齐，
+  // 否则 bootstrap 透传（state-bootstrap.ts）与持久化 schema 类型断开。
+  readonly payoffTiming?: HookPayoffTiming;
   readonly notes: string;
   readonly dependsOn?: ReadonlyArray<string>;
   readonly paysOffInArc?: string;

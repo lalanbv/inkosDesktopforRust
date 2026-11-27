@@ -1141,7 +1141,9 @@ pub async fn rewrite_structured_state_from_markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::runtime_state::{ChapterSummaryRow, StateManifest};
+    use crate::models::runtime_state::{
+        ChapterSummaryRow, HookKind, HookPayoffTiming, StateManifest,
+    };
     use crate::state::store::InMemoryStateStore;
     use crate::utils::language::WritingLanguage;
 
@@ -1783,6 +1785,39 @@ mod tests {
         assert_eq!(state.hooks[0].hook_type, "mystery");
         assert_eq!(state.hooks[1].hook_type, "unspecified");
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn parse_pending_hooks_state_markdown_restores_fork_keys() {
+        // 1704：Phase 7/8 台账形态（14 列）——fork 伏笔运营域六键恢复并随
+        // hooks.json 物化（serde conditional 键带值产出、statusRaw 永不落盘）。
+        // TS 镜像回归锁：runtime-state-store.test.ts「bootstraps fork hook
+        // columns from markdown」；键面守卫：golden_runtime_state_key_parity_diff。
+        let md = concat!(
+            "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |\n",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+            "| FK01 | 1 | promise | open | 3 | 第10章 | mid-arc |  |  | 核心 | 30 | 已升级 | 主线钩子 | 危机 |\n",
+        );
+        let mut warnings = Vec::new();
+        let state = parse_pending_hooks_state_markdown(md, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let hook = &state.hooks[0];
+        assert_eq!(hook.hook_id, "FK01");
+        assert_eq!(hook.kind, Some(HookKind::Crisis));
+        assert_eq!(hook.payoff_timing, Some(HookPayoffTiming::MidArc));
+        assert_eq!(hook.core_hook, Some(true));
+        assert_eq!(hook.half_life_chapters, Some(30));
+        assert_eq!(hook.promoted, Some(true));
+        // markdown 台账无 advanced_count 列（consolidator 写面），恢复为 None。
+        assert_eq!(hook.advanced_count, None);
+
+        let serialized = serde_json::to_value(hook).expect("hook serializes");
+        assert_eq!(serialized["kind"], "crisis");
+        assert_eq!(serialized["payoffTiming"], "mid-arc");
+        assert_eq!(serialized["coreHook"], true);
+        assert_eq!(serialized["halfLifeChapters"], 30);
+        assert_eq!(serialized["promoted"], true);
+        assert!(serialized.get("statusRaw").is_none(), "内存字段永不落盘");
     }
 
     #[test]
