@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   buildRuntimeStateArtifacts,
+  buildRuntimeStateArtifactsFromSnapshot,
   createInitialRuntimeState,
   loadRuntimeStateSnapshot,
   saveRuntimeStateSnapshot,
@@ -87,6 +88,36 @@ describe("runtime state mini-flow", () => {
       hooks: unknown[];
     };
     expect(healed.hooks).toEqual([]);
+  });
+
+  it("projects the document face with expired facts kept (R65 1b includeExpired wiring)", () => {
+    // 消费点②接线锁：store 层文档面必须走 includeExpired（失效行带失效章）——
+    // 传参丢失（恒 active-only）时本测红（恢复链丢历史的形态基础）。
+    const snapshot = {
+      manifest: { schemaVersion: 2 as const, language: "zh" as const, lastAppliedChapter: 5, projectionVersion: 1 },
+      currentState: {
+        chapter: 6,
+        facts: [
+          { subject: "protagonist", predicate: "当前位置", object: "旧位置", validFromChapter: 1, validUntilChapter: 3, sourceChapter: 1 },
+          { subject: "protagonist", predicate: "当前位置", object: "新位置", validFromChapter: 4, validUntilChapter: null, sourceChapter: 4 },
+        ],
+      },
+      hooks: { hooks: [] },
+      chapterSummaries: { rows: [] },
+    };
+    const artifacts = buildRuntimeStateArtifactsFromSnapshot({
+      snapshot,
+      delta: {
+        chapter: 6,
+        factOps: { upsert: [], expire: [] },
+        hookOps: { upsert: [], mention: [], resolve: [], defer: [] },
+        newHookCandidates: [],
+      },
+      language: "zh",
+    });
+    expect(artifacts.currentStateMarkdown).toContain("| 旧位置");
+    expect(artifacts.currentStateMarkdown).toContain("| 1 | 3 | 1 |");
+    expect(artifacts.currentStateMarkdown).toContain("| 新位置");
   });
 
   async function tempBook(): Promise<string> {

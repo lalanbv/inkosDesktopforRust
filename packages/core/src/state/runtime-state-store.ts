@@ -140,7 +140,12 @@ export function buildRuntimeStateArtifactsFromSnapshot(params: {
   return {
     snapshot: next,
     resolvedDelta,
-    currentStateMarkdown: renderCurrentStateProjection(next.currentState, params.language),
+    // 状态文档面全量（R65 1b 消费点②）：失效行带失效章，JSON 损坏走 bootstrap
+    // 从 md 重建时历史无损；LLM 上下文面（forecast/真相校验）各自渲染时仍默认
+    // active-only（上游 7e60e13f 语义）。
+    currentStateMarkdown: renderCurrentStateProjection(next.currentState, params.language, {
+      includeExpired: true,
+    }),
     hooksMarkdown: renderHooksProjection(next.hooks, params.language),
     chapterSummariesMarkdown: renderChapterSummariesProjection(next.chapterSummaries, params.language),
   };
@@ -179,7 +184,7 @@ export async function saveRuntimeStateSnapshot(
       { relativePath: join("story", "state", "current_state.json"), content: `${JSON.stringify(parsed.currentState, null, 2)}\n` },
       { relativePath: join("story", "state", "hooks.json"), content: `${JSON.stringify(parsed.hooks, null, 2)}\n` },
       { relativePath: join("story", "state", "chapter_summaries.json"), content: `${JSON.stringify(parsed.chapterSummaries, null, 2)}\n` },
-      { relativePath: join("story", "current_state.md"), content: renderCurrentStateProjection(parsed.currentState, language) },
+      { relativePath: join("story", "current_state.md"), content: renderCurrentStateProjection(parsed.currentState, language, { includeExpired: true }) },
       { relativePath: join("story", "pending_hooks.md"), content: renderHooksProjection(parsed.hooks, language) },
       { relativePath: join("story", "chapter_summaries.md"), content: renderChapterSummariesProjection(parsed.chapterSummaries, language) },
     ],

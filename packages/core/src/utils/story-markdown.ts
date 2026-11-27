@@ -167,6 +167,49 @@ export function parseCurrentStateFacts(
   fallbackChapter: number,
 ): Fact[] {
   const tableRows = parseMarkdownTableRows(markdown);
+
+  // R65 1b：SPO 事实表（TS 2.0 投影形态，上游 7e60e13f）优先识别——此前恢复面
+  // 只有 1.x 槽位解析器，读自家 2.0 md 会把表头当数据行、SPO 错位（fork 恢复
+  // 缺口：788 号 bootstrap 与跨腿恢复都走此面）。失效章节空单元格 → null（活跃）。
+  const spoHeaderIndex = tableRows.findIndex(isSpoStateTableHeaderRow);
+  if (spoHeaderIndex !== -1) {
+    // SPO 形态的章节行是 `> 当前章节: N` 引用行（非表格行）；宽容起见
+    // 引用行缺失时回落到表格行「当前章节」再到 fallback。
+    const chapterFromQuote = parseCurrentChapterFromQuoteLine(markdown);
+    const chapterFromTable = tableRows.find((row) => isCurrentChapterLabel(row[0] ?? ""));
+    const stateChapter =
+      chapterFromQuote
+      || parseInteger(chapterFromTable?.[1])
+      || fallbackChapter;
+
+    // 列布局按表头第 5 列判定：六列=失效章节在 index 4、来源章节在 index 5；
+    // 五列（上游 7e60e13f 原形态）无失效章列——index 4 是来源章节，失配的
+    // 布局会把来源章误读成失效章（golden SPO5 向量当场咬出过）。
+    const hasUntilColumn = isSpoValidUntilHeader(tableRows[spoHeaderIndex]?.[4] ?? "");
+
+    return tableRows
+      .slice(spoHeaderIndex + 1)
+      .filter((row) => !isSpoStateTableHeaderRow(row))
+      .flatMap((row): Fact[] => {
+        const subject = (row[0] ?? "").trim();
+        const predicate = (row[1] ?? "").trim();
+        const object = (row[2] ?? "").trim();
+        if (!subject || !predicate || !object) return [];
+        const validFromChapter = parseInteger(row[3]) || stateChapter;
+        const validUntilChapter = hasUntilColumn ? (parseInteger(row[4]) || null) : null;
+        const sourceCell = parseInteger(row[hasUntilColumn ? 5 : 4]);
+
+        return [{
+          subject,
+          predicate,
+          object,
+          validFromChapter,
+          validUntilChapter,
+          sourceChapter: sourceCell || validFromChapter,
+        }];
+      });
+  }
+
   const fieldValueRows = tableRows
     .filter((row) => row.length >= 2)
     .filter((row) => !isStateTableHeaderRow(row));
@@ -228,6 +271,31 @@ export function isStateTableHeaderRow(row: ReadonlyArray<string>): boolean {
   const first = (row[0] ?? "").trim().toLowerCase();
   const second = (row[1] ?? "").trim().toLowerCase();
   return (first === "字段" && second === "值") || (first === "field" && second === "value");
+}
+
+/** R65 1b：TS 2.0 SPO 事实表表头（上游 7e60e13f 形态，zh/en 两语，六列/五列
+ * 同首三键）。渲染器 `renderCurrentStateProjection` 逐字对齐。 */
+export function isSpoStateTableHeaderRow(row: ReadonlyArray<string>): boolean {
+  const first = (row[0] ?? "").trim().toLowerCase();
+  const second = (row[1] ?? "").trim().toLowerCase();
+  const third = (row[2] ?? "").trim().toLowerCase();
+  return (first === "主体" && second === "关系 / 属性" && third === "当前事实")
+    || (first === "subject" && second === "predicate" && third === "object");
+}
+
+/** SPO 表头第 5 列是否失效章节列（六列布局判定）。 */
+function isSpoValidUntilHeader(cell: string): boolean {
+  const normalized = cell.trim().toLowerCase();
+  return normalized === "失效章节" || normalized === "valid until";
+}
+
+/** SPO 投影的当前章节行：`> 当前章节: N` 引用行（非表格行）。缺失返回 0。 */
+export function parseCurrentChapterFromQuoteLine(markdown: string): number {
+  const match = markdown
+    .split("\n")
+    .map((line) => /^>\s*(?:当前章节|current chapter)\s*:\s*(\d+)\s*$/iu.exec(line.trim()))
+    .find(Boolean);
+  return match ? parseInt(match[1]!, 10) : 0;
 }
 
 export function isCurrentChapterLabel(label: string): boolean {

@@ -478,18 +478,65 @@ pub fn parse_pending_hooks_state_markdown(
 
 /// 从 `current_state.md` 重建 [`CurrentStateState`]。
 ///
-/// 对齐 TS `parseCurrentStateStateMarkdown`：字段/值表格（含「当前章节」行定 chapter）→ facts；
-/// bullet fallback → note_N facts。chapter 经 [`parse_integer_with_fallback`]（含 warning）。
+/// 对齐 TS `parseCurrentStateStateMarkdown`：SPO 事实表（R65 1b——TS 2.0 投影形态，
+/// 章节=`> 当前章节: N` 引用行，失效章列恢复）→ 1.x 字段/值表格（含「当前章节」行定
+/// chapter）→ facts；bullet fallback → note_N facts。chapter 经
+/// [`parse_integer_with_fallback`]（含 warning）。
 pub fn parse_current_state_state_markdown(
     markdown: &str,
     fallback_chapter: u32,
     warnings: &mut Vec<String>,
 ) -> CurrentStateState {
     use crate::utils::story_markdown::{
-        infer_fact_subject, is_current_chapter_label, parse_markdown_table_rows,
+        infer_fact_subject, is_current_chapter_label, is_spo_state_table_header_row,
+        parse_current_chapter_from_quote_line, parse_current_state_facts,
+        parse_markdown_table_rows,
     };
 
     let table_rows = parse_markdown_table_rows(markdown);
+
+    // R65 1b：SPO 表优先（复用 parse_current_state_facts 的 SPO 分支——六列/五列
+    // 布局判定与失效章恢复单一实现），章节行=引用行 → 表格行「当前章节」→ fallback。
+    if table_rows
+        .iter()
+        .any(|row| is_spo_state_table_header_row(row))
+    {
+        let quote_chapter = parse_current_chapter_from_quote_line(markdown);
+        let state_chapter = if quote_chapter > 0 {
+            quote_chapter as u32
+        } else {
+            table_rows
+                .iter()
+                .find(|row| row.first().is_some_and(|c| is_current_chapter_label(c)))
+                .and_then(|row| row.get(1).map(|s| s.as_str()))
+                .map(|v| {
+                    parse_integer_with_fallback(
+                        Some(v),
+                        fallback_chapter as i64,
+                        warnings,
+                        "current_state:chapter",
+                    )
+                })
+                .unwrap_or(fallback_chapter as i64)
+                .max(0) as u32
+        };
+        let facts = parse_current_state_facts(markdown, fallback_chapter as i64)
+            .into_iter()
+            .map(|fact| CurrentStateFact {
+                subject: fact.subject,
+                predicate: fact.predicate,
+                object: fact.object,
+                valid_from_chapter: fact.valid_from_chapter.max(0) as u32,
+                valid_until_chapter: fact.valid_until_chapter.map(|until| until.max(0) as u32),
+                source_chapter: fact.source_chapter.max(0) as u32,
+            })
+            .collect();
+        return CurrentStateState {
+            chapter: state_chapter,
+            facts,
+        };
+    }
+
     let field_value_rows: Vec<&Vec<String>> = table_rows
         .iter()
         .filter(|row| row.len() >= 2)
@@ -1097,6 +1144,38 @@ mod tests {
     use crate::models::runtime_state::{ChapterSummaryRow, StateManifest};
     use crate::state::store::InMemoryStateStore;
     use crate::utils::language::WritingLanguage;
+
+    #[test]
+    fn rebuild_current_state_from_spo_markdown_restores_history() {
+        // R65 1b：SPO 投影 md 重建（fork 恢复缺口回归锁）——章节行=引用行、
+        // 失效章列恢复、活跃行 until=null。此前槽位解析器读该形态会产出
+        // 「表头当事实 + SPO 错位」的垃圾。
+        let md = concat!(
+            "# 当前状态\n\n> 当前章节: 6\n\n",
+            "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |\n",
+            "| --- | --- | --- | --- | --- | --- |\n",
+            "| protagonist | 当前位置 | 山洞 | 3 | 5 | 3 |\n",
+            "| protagonist | 当前位置 | 河埠码头 | 6 |  | 6 |\n",
+        );
+        let mut warnings = Vec::new();
+        let state = parse_current_state_state_markdown(md, 99, &mut warnings);
+        assert_eq!(state.chapter, 6, "引用行章节优先");
+        assert_eq!(state.facts.len(), 2, "{:?}", state.facts);
+        let expired = state
+            .facts
+            .iter()
+            .find(|f| f.object == "山洞")
+            .expect("失效行");
+        assert_eq!(expired.valid_from_chapter, 3);
+        assert_eq!(expired.valid_until_chapter, Some(5), "失效章恢复");
+        let active = state
+            .facts
+            .iter()
+            .find(|f| f.object == "河埠码头")
+            .expect("活跃行");
+        assert_eq!(active.valid_until_chapter, None);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 
     #[tokio::test]
     async fn rewrite_overwrites_four_state_files_from_markdown() {

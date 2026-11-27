@@ -527,10 +527,83 @@ fn render_promoted_cell(
 
 /// 解析 current_state markdown → [`NewFact`] 列表。
 ///
-/// 对齐 TS `parseCurrentStateFacts`：优先字段/值表格（识别「当前章节」行定 stateChapter，
-/// 其余 label/value 行 → fact），fallback 到 bullet 列表（note_N）。
+/// 对齐 TS `parseCurrentStateFacts`：优先识别 SPO 事实表（R65 1b——TS 2.0 投影
+/// 形态，上游 7e60e13f；此前恢复面只有槽位解析器，读自家/跨腿 2.0 md 会把表头
+/// 当数据行、SPO 错位），其次 1.x「字段|值」槽位表格（识别「当前章节」行定
+/// stateChapter，其余 label/value 行 → fact），fallback 到 bullet 列表（note_N）。
 pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<NewFact> {
     let table_rows = parse_markdown_table_rows(markdown);
+
+    // R65 1b：SPO 表优先。章节行是 `> 当前章节: N` 引用行（非表格行）；列布局按
+    // 表头第 5 列判定（六列=失效章节在 index 4、来源章节在 index 5；五列=上游
+    // 原形态无失效章列——失配布局会把来源章误读成失效章，golden SPO5 向量咬出过）。
+    let spo_header_index = table_rows
+        .iter()
+        .position(|row| is_spo_state_table_header_row(row));
+    if let Some(header_index) = spo_header_index {
+        let chapter_from_quote = parse_current_chapter_from_quote_line(markdown);
+        let chapter_from_table = table_rows
+            .iter()
+            .find(|row| row.first().is_some_and(|c| is_current_chapter_label(c)))
+            .and_then(|row| row.get(1))
+            .map(|v| parse_integer(Some(v)))
+            .unwrap_or(0);
+        let state_chapter = if chapter_from_quote > 0 {
+            chapter_from_quote
+        } else if chapter_from_table != 0 {
+            chapter_from_table
+        } else {
+            fallback_chapter
+        };
+        let has_until_column =
+            is_spo_valid_until_header(table_rows[header_index].get(4).map(|s| s.as_str()));
+
+        return table_rows
+            .iter()
+            .skip(header_index + 1)
+            .filter(|row| !is_spo_state_table_header_row(row))
+            .filter_map(|row| {
+                let subject = row.first().map(|s| s.trim()).unwrap_or("");
+                let predicate = row.get(1).map(|s| s.trim()).unwrap_or("");
+                let object = row.get(2).map(|s| s.trim()).unwrap_or("");
+                if subject.is_empty() || predicate.is_empty() || object.is_empty() {
+                    return None;
+                }
+                let valid_from_chapter = parse_integer(row.get(3).map(|s| s.as_str())).max(0);
+                let valid_from_chapter = if valid_from_chapter > 0 {
+                    valid_from_chapter
+                } else {
+                    state_chapter
+                };
+                let until_cell = if has_until_column {
+                    parse_integer(row.get(4).map(|s| s.as_str()))
+                } else {
+                    0
+                };
+                let source_cell = parse_integer(
+                    row.get(if has_until_column { 5 } else { 4 })
+                        .map(|s| s.as_str()),
+                );
+                Some(NewFact {
+                    subject: subject.to_string(),
+                    predicate: predicate.to_string(),
+                    object: object.to_string(),
+                    valid_from_chapter,
+                    valid_until_chapter: if until_cell > 0 {
+                        Some(until_cell)
+                    } else {
+                        None
+                    },
+                    source_chapter: if source_cell > 0 {
+                        source_cell
+                    } else {
+                        valid_from_chapter
+                    },
+                })
+            })
+            .collect();
+    }
+
     let field_value_rows: Vec<&Vec<String>> = table_rows
         .iter()
         .filter(|row| row.len() >= 2)
@@ -606,6 +679,48 @@ pub fn is_state_table_header_row(row: &[String]) -> bool {
         .map(|s| s.trim().to_lowercase())
         .unwrap_or_default();
     (first == "字段" && second == "值") || (first == "field" && second == "value")
+}
+
+/// R65 1b：SPO 事实表表头判定（TS 2.0 投影形态，上游 7e60e13f，zh/en 两语，
+/// 六列/五列同首三键）。对齐 TS `isSpoStateTableHeaderRow`；渲染器
+/// `render_current_state_projection` 逐字对齐。
+pub fn is_spo_state_table_header_row(row: &[String]) -> bool {
+    let first = row
+        .first()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let second = row
+        .get(1)
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let third = row
+        .get(2)
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    (first == "主体" && second == "关系 / 属性" && third == "当前事实")
+        || (first == "subject" && second == "predicate" && third == "object")
+}
+
+/// SPO 表头第 5 列是否失效章节列（六列布局判定）。对齐 TS `isSpoValidUntilHeader`。
+fn is_spo_valid_until_header(cell: Option<&str>) -> bool {
+    let normalized = cell.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+    normalized == "失效章节" || normalized == "valid until"
+}
+
+/// SPO 投影的当前章节行：`> 当前章节: N` 引用行（非表格行）。缺失返回 0。
+/// 对齐 TS `parseCurrentChapterFromQuoteLine`。
+pub fn parse_current_chapter_from_quote_line(markdown: &str) -> i64 {
+    static QUOTE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = QUOTE_RE.get_or_init(|| {
+        regex::Regex::new(r"^>\s*(?:当前章节|current chapter)\s*:\s*(\d+)\s*$").unwrap()
+    });
+    markdown
+        .lines()
+        .find_map(|line| {
+            re.captures(line.trim())
+                .and_then(|caps| caps[1].parse::<i64>().ok())
+        })
+        .unwrap_or(0)
 }
 
 /// 判定是否为「当前章节」label。对齐 TS `isCurrentChapterLabel`。
@@ -829,6 +944,69 @@ fn parse_optional_int(cell: Option<&str>) -> Option<u32> {
 mod tests {
     use super::*;
     use crate::models::runtime_state::HookPayoffTiming;
+
+    #[test]
+    fn parse_current_state_facts_spo6_restores_valid_until() {
+        // R65 1b：SPO 六列表（TS 2.0 投影形态）——失效章恢复、引用行定章节、
+        // 活跃行 until=null。fork 恢复面此前读不了该形态（表头当数据行、SPO 错位）。
+        let md = concat!(
+            "# 当前状态\n\n> 当前章节: 6\n\n",
+            "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |\n",
+            "| --- | --- | --- | --- | --- | --- |\n",
+            "| protagonist | 当前位置 | 山洞 | 3 | 5 | 3 |\n",
+            "| protagonist | 当前位置 | 河埠码头 | 6 |  | 6 |\n",
+        );
+        let facts = parse_current_state_facts(md, 99);
+        assert_eq!(facts.len(), 2, "{facts:?}");
+        let expired = facts.iter().find(|f| f.object == "山洞").expect("失效行");
+        assert_eq!(expired.valid_from_chapter, 3);
+        assert_eq!(expired.valid_until_chapter, Some(5));
+        assert_eq!(expired.source_chapter, 3);
+        let active = facts
+            .iter()
+            .find(|f| f.object == "河埠码头")
+            .expect("活跃行");
+        assert_eq!(active.valid_from_chapter, 6);
+        assert_eq!(active.valid_until_chapter, None);
+    }
+
+    #[test]
+    fn parse_current_state_facts_spo5_keeps_until_null() {
+        // 上游 7e60e13f 原形态五列无失效章列——index 4 是来源章节，布局失配会把
+        // 来源章误读成失效章（共享 golden SPO5 向量咬出的列位 bug 回归锁）。
+        let md = concat!(
+            "# Current State\n\n> Current chapter: 9\n\n",
+            "| Subject | Predicate | Object | Valid from | Source chapter |\n",
+            "| --- | --- | --- | --- | --- |\n",
+            "| protagonist | Current Goal | Track the mentor debt. | 7 | 7 |\n",
+        );
+        let facts = parse_current_state_facts(md, 99);
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(facts[0].valid_from_chapter, 7);
+        assert_eq!(facts[0].valid_until_chapter, None, "五列无失效章列");
+        assert_eq!(facts[0].source_chapter, 7);
+    }
+
+    #[test]
+    fn parse_current_state_facts_quote_line_chapter_overrides_fallback() {
+        let md = "> 当前章节: 12\n\n| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |\n| --- | --- | --- | --- | --- | --- |\n| s | p | o |  |  |  |\n";
+        let facts = parse_current_state_facts(md, 7);
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].valid_from_chapter, 12, "章节列缺失回落引用行章节");
+    }
+
+    #[test]
+    fn parse_current_state_facts_slot_legacy_unchanged() {
+        // 1.x 槽位表兼容行为不变锁（contract-diff search 夹具同形态）。
+        let md = "| 字段 | 值 |\n|---|---|\n| 当前章节 | 5 |\n| 当前位置 | 碎镜崖 |\n";
+        let facts = parse_current_state_facts(md, 99);
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert_eq!(facts[0].subject, "protagonist");
+        assert_eq!(facts[0].predicate, "当前位置");
+        assert_eq!(facts[0].object, "碎镜崖");
+        assert_eq!(facts[0].valid_from_chapter, 5);
+        assert_eq!(facts[0].valid_until_chapter, None);
+    }
 
     #[test]
     fn none_returns_empty() {

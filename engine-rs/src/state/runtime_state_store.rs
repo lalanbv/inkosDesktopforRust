@@ -99,7 +99,13 @@ pub async fn build_runtime_state_artifacts(
     Ok(RuntimeStateArtifacts {
         snapshot: next.clone(),
         resolved_delta,
-        current_state_markdown: render_current_state_projection(&next.current_state, language),
+        // 状态文档面全量（R65 1b 消费点②）：失效行带失效章，JSON 损坏走 bootstrap
+        // 从 md 重建时历史无损；LLM 上下文面（forecast）渲染时仍 active-only。
+        current_state_markdown: render_current_state_projection(
+            &next.current_state,
+            language,
+            true,
+        ),
         hooks_markdown: render_hooks_projection(&next.hooks, language, Some(resolved_chapter)),
         chapter_summaries_markdown: render_chapter_summaries_projection(
             &next.chapter_summaries,
@@ -243,7 +249,12 @@ pub async fn build_runtime_state_artifacts_from_snapshot(
     Ok(RuntimeStateArtifacts {
         snapshot: next.clone(),
         resolved_delta,
-        current_state_markdown: render_current_state_projection(&next.current_state, language),
+        // 状态文档面全量（R65 1b 消费点②），同 build_runtime_state_artifacts。
+        current_state_markdown: render_current_state_projection(
+            &next.current_state,
+            language,
+            true,
+        ),
         hooks_markdown: render_hooks_projection(&next.hooks, language, Some(resolved_chapter)),
         chapter_summaries_markdown: render_chapter_summaries_projection(
             &next.chapter_summaries,
@@ -447,6 +458,65 @@ mod tests {
         assert!(!artifacts.current_state_markdown.is_empty());
         assert!(!artifacts.hooks_markdown.is_empty());
         assert!(!artifacts.chapter_summaries_markdown.is_empty());
+    }
+
+    #[tokio::test]
+    async fn document_face_projection_keeps_expired_facts_with_until_value() {
+        // R65 1b 消费点②接线锁：store 层文档面必须走 include_expired=true（失效行
+        // 带失效章）——传参丢失（恒 active-only）时本测红（恢复链丢历史的形态基础）。
+        let store = InMemoryStateStore::new();
+        setup_min_book(&store, "book");
+        let mut snap = load_runtime_state_snapshot(&store, "book").await.unwrap();
+        snap.manifest.last_applied_chapter = 5;
+        snap.current_state.chapter = 6;
+        snap.current_state.facts = vec![
+            crate::models::runtime_state::CurrentStateFact {
+                subject: "protagonist".into(),
+                predicate: "当前位置".into(),
+                object: "旧位置".into(),
+                valid_from_chapter: 1,
+                valid_until_chapter: Some(3),
+                source_chapter: 1,
+            },
+            crate::models::runtime_state::CurrentStateFact {
+                subject: "protagonist".into(),
+                predicate: "当前位置".into(),
+                object: "新位置".into(),
+                valid_from_chapter: 4,
+                valid_until_chapter: None,
+                source_chapter: 4,
+            },
+        ];
+        save_runtime_state_snapshot(&store, "book", &snap)
+            .await
+            .unwrap();
+        let delta = RuntimeStateDelta {
+            chapter: 6,
+            hook_ops: HookOps::default(),
+            new_hook_candidates: Vec::new(),
+            chapter_summary: None,
+            current_state_patch: None,
+            notes: Vec::new(),
+        };
+        let artifacts = build_runtime_state_artifacts_from_snapshot(
+            &snap,
+            &delta,
+            WritingLanguage::Zh,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            artifacts.current_state_markdown.contains("| 旧位置"),
+            "文档面失效行必须渲染：{}",
+            artifacts.current_state_markdown
+        );
+        assert!(
+            artifacts.current_state_markdown.contains("| 1 | 3 | 1 |"),
+            "失效章实值（消费点②）：{}",
+            artifacts.current_state_markdown
+        );
     }
 
     #[tokio::test]

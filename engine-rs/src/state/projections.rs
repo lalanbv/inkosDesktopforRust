@@ -10,13 +10,6 @@ use crate::models::runtime_state::{
 use crate::utils::hook_lifecycle::{localize_hook_payoff_timing, resolve_hook_payoff_timing};
 use crate::utils::hook_stale_detection::{compute_hook_diagnostics, render_hook_diagnostic_marker};
 use crate::utils::language::WritingLanguage;
-use regex::Regex;
-use std::sync::OnceLock;
-
-fn note_index_re() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?i)^note_(\d+)$").unwrap())
-}
 
 // 表格单元格转义：810 号补换行→<br>（撤回 notes 多行截行实锤，TS 7e60e13f 对偶）；
 // 816 号收敛到 utils::markdown_table 单一真源（此前 5 处物理拷贝各自漂移）。
@@ -221,169 +214,86 @@ pub fn render_chapter_summaries_projection(
 
 // ---- current state 投影 ----
 
+/// SPO 事实表投影（TS 2.0 形态，上游 7e60e13f；R65 1b 收敛——此前本函数是 1.x
+/// 「字段|值」槽位表忠实移植，与 TS 腿落盘形态分裂，且 fork 恢复面（TS bootstrap
+/// 与本仓 state_bootstrap 的 md 重建）读不了 TS 2.0 写出的 SPO md=表头当数据行、
+/// SPO 错位）。1.x 槽位/additional 渲染逻辑随形态收敛退役（槽位语义由解析面
+/// legacy 兼容承载，恢复后进结构化状态统一走 SPO 投影）。
+///
+/// `include_expired`（R65 1b 消费点②「生效章—失效章展示」）：
+/// - `false`（active-only，上游语义）：只渲染当前有效事实——LLM 上下文面
+///   （forecast）沿用，与 1701 号「写作上下文只含有效事实」定线一致；
+/// - `true`（状态文档面，runtime_state_store 落盘/重投影）：渲染全量，失效行带
+///   失效章实值——1699 号「保留历史」在 md 层成立，JSON 损坏走 bootstrap 从 md
+///   重建时历史无损（此前活跃过滤会把恢复链的历史全部洗掉）。
+///
+/// 排序：`String::cmp` 字节序 == Unicode 码点序，与 TS `compareByCodePoint`
+/// 三键同口径（1684 号；此前 TS 侧是 localeCompare=ICU 序，连 ASCII 大小写都
+/// 与码点序不同，随形态收敛一并收编）。
 pub fn render_current_state_projection(
     state: &CurrentStateState,
     language: WritingLanguage,
+    include_expired: bool,
 ) -> String {
     let en = language == WritingLanguage::En;
-    let (title, table_header, label_chapter, placeholder, additional_title) = if en {
+    let (title, header, label_chapter) = if en {
         (
             "# Current State",
-            "| Field | Value |",
-            "Current Chapter",
-            "(not set)",
-            "## Additional State",
+            "| Subject | Predicate | Object | Valid from | Valid until | Source chapter |",
+            "Current chapter",
         )
     } else {
         (
             "# 当前状态",
-            "| 字段 | 值 |",
+            "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |",
             "当前章节",
-            "（未设定）",
-            "## 其他状态",
         )
     };
 
-    // 槽位（label + aliases）
-    struct Slot {
-        label: &'static str,
-        aliases: &'static [&'static str],
-    }
-    let labels = if en {
-        (
-            "Current Location",
-            "Protagonist State",
-            "Current Goal",
-            "Current Constraint",
-            "Current Alliances",
-            "Current Conflict",
-        )
-    } else {
-        (
-            "当前位置",
-            "主角状态",
-            "当前目标",
-            "当前限制",
-            "当前敌我",
-            "当前冲突",
-        )
-    };
-    let slots: [Slot; 6] = [
-        Slot {
-            label: labels.0,
-            aliases: &["Current Location", "当前位置"],
-        },
-        Slot {
-            label: labels.1,
-            aliases: &["Protagonist State", "主角状态"],
-        },
-        Slot {
-            label: labels.2,
-            aliases: &["Current Goal", "当前目标"],
-        },
-        Slot {
-            label: labels.3,
-            aliases: &["Current Constraint", "当前限制"],
-        },
-        Slot {
-            label: labels.4,
-            aliases: &["Current Alliances", "Current Relationships", "当前敌我"],
-        },
-        Slot {
-            label: labels.5,
-            aliases: &["Current Conflict", "当前冲突"],
-        },
-    ];
-
-    let known_predicates: std::collections::HashSet<String> = slots
+    let mut facts: Vec<&CurrentStateFact> = state
+        .facts
         .iter()
-        .flat_map(|s| s.aliases.iter().map(|a| normalize_predicate(a)))
+        // active-only 模式按有效期过滤（上游 `validUntil === null || >= chapter`
+        // 语义；判定单源 `CurrentStateFact::is_active_at`，1699 号）。
+        .filter(|f| include_expired || f.is_active_at(state.chapter))
         .collect();
+    facts.sort_by(|a, b| {
+        a.subject
+            .cmp(&b.subject)
+            .then_with(|| a.predicate.cmp(&b.predicate))
+            .then_with(|| a.object.cmp(&b.object))
+    });
 
     let mut lines: Vec<String> = vec![
         title.into(),
         String::new(),
-        table_header.into(),
-        "| --- | --- |".into(),
-        format!(
-            "| {} | {} |",
-            label_chapter,
-            escape_table_cell(&state.chapter.to_string())
-        ),
+        format!("> {label_chapter}: {}", state.chapter),
+        String::new(),
+        header.into(),
+        "| --- | --- | --- | --- | --- | --- |".into(),
     ];
-    for slot in &slots {
-        let value = find_fact_value(state, slot.aliases).unwrap_or_else(|| placeholder.into());
+    for fact in facts {
+        // 失效章节列：活跃事实空单元格（未失效），失效行实值（消费点②）。
+        // 单 format! 直拼（分配预算基准 projections_current_state_100 在位：
+        // cells 数组+escaped Vec+join 的写法单次 1519 超预算 1412，直拼省掉
+        // 每行 4 次中间分配逼近 escape floor）。
         lines.push(format!(
-            "| {} | {} |",
-            slot.label,
-            escape_table_cell(&value)
+            "| {} | {} | {} | {} | {} | {} |",
+            escape_table_cell(&fact.subject),
+            escape_table_cell(&fact.predicate),
+            escape_table_cell(&fact.object),
+            escape_table_cell(&fact.valid_from_chapter.to_string()),
+            escape_table_cell(
+                &fact
+                    .valid_until_chapter
+                    .map(|until| until.to_string())
+                    .unwrap_or_default(),
+            ),
+            escape_table_cell(&fact.source_chapter.to_string()),
         ));
-    }
-
-    let mut additional: Vec<&CurrentStateFact> = state
-        .facts
-        .iter()
-        // R65 第一步：投影按有效期过滤（对齐 TS `renderCurrentStateProjection` 的
-        // `validUntil === null || >= state.chapter`）——失效历史事实只留在结构化
-        // 状态里，不再出现在渲染面。与 reducer 的失效写入同一判定单源
-        // （`CurrentStateFact::is_active_at`）。
-        .filter(|f| f.is_active_at(state.chapter))
-        .filter(|f| !known_predicates.contains(&normalize_predicate(&f.predicate)))
-        .collect();
-    additional.sort_by(|a, b| compare_additional_facts(&a.predicate, &b.predicate));
-
-    if additional.is_empty() {
-        lines.push(String::new());
-        return lines.join("\n");
-    }
-
-    lines.push(String::new());
-    lines.push(additional_title.into());
-    for fact in additional {
-        lines.push(render_additional_fact(&fact.predicate, &fact.object));
     }
     lines.push(String::new());
     lines.join("\n")
-}
-
-fn find_fact_value(state: &CurrentStateState, aliases: &[&str]) -> Option<String> {
-    let alias_set: std::collections::HashSet<String> =
-        aliases.iter().map(|a| normalize_predicate(a)).collect();
-    // R65 第一步：槽位取值同样按有效期过滤——否则保留历史后，失效旧行若排在
-    // 活跃新行之前会被 `find` 选中，投影展示过期值（修 A 引入 B 的典型面）。
-    state
-        .facts
-        .iter()
-        .filter(|f| f.is_active_at(state.chapter))
-        .find(|f| alias_set.contains(&normalize_predicate(&f.predicate)))
-        .map(|f| f.object.clone())
-}
-
-fn render_additional_fact(predicate: &str, object: &str) -> String {
-    if note_index_re().is_match(predicate) {
-        format!("- {}", object)
-    } else {
-        format!("- {}: {}", predicate, object)
-    }
-}
-
-fn compare_additional_facts(left: &str, right: &str) -> std::cmp::Ordering {
-    let lc = note_index_re().captures(left);
-    let rc = note_index_re().captures(right);
-    match (lc, rc) {
-        (Some(l), Some(r)) => {
-            let ln: u32 = l.get(1).unwrap().as_str().parse().unwrap_or(0);
-            let rn: u32 = r.get(1).unwrap().as_str().parse().unwrap_or(0);
-            ln.cmp(&rn)
-        }
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => left.cmp(right),
-    }
-}
-
-fn normalize_predicate(value: &str) -> String {
-    value.trim().to_lowercase()
 }
 
 #[cfg(test)]
@@ -485,7 +395,10 @@ mod tests {
     }
 
     #[test]
-    fn current_state_renders_known_slots_and_additional() {
+    fn current_state_renders_spo_six_columns_with_codepoint_order() {
+        // R65 1b：SPO 六列表（TS 2.0 形态收敛）+ 码点序（Zebra U+005A < apple
+        // U+0061；旧 localeCompare 面若残留会把 apple 排前）。note_1 不再走
+        // additional 分段（槽位/additional 形态退役）。
         let state = CurrentStateState {
             chapter: 7,
             facts: vec![
@@ -498,25 +411,36 @@ mod tests {
                     source_chapter: 1,
                 },
                 CurrentStateFact {
-                    subject: "p".into(),
-                    predicate: "note_1".into(),
-                    object: "随笔".into(),
+                    subject: "apple".into(),
+                    predicate: "盟友".into(),
+                    object: "商会".into(),
+                    valid_from_chapter: 1,
+                    valid_until_chapter: None,
+                    source_chapter: 1,
+                },
+                CurrentStateFact {
+                    subject: "Zebra".into(),
+                    predicate: "盟友".into(),
+                    object: "镖师".into(),
                     valid_from_chapter: 1,
                     valid_until_chapter: None,
                     source_chapter: 1,
                 },
             ],
         };
-        let md = render_current_state_projection(&state, WritingLanguage::Zh);
+        let md = render_current_state_projection(&state, WritingLanguage::Zh, true);
+        assert!(md.contains("| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |"));
+        assert!(md.contains("> 当前章节: 7"));
+        let zebra = md.find("| Zebra |").expect("Zebra row");
+        let apple = md.find("| apple |").expect("apple row");
+        assert!(zebra < apple, "码点序 Zebra 在 apple 前：{md}");
         assert!(md.contains("图书馆"));
-        assert!(md.contains("## 其他状态"));
-        assert!(md.contains("- 随笔")); // note_1 → 无前缀
     }
 
     #[test]
     fn current_state_projection_filters_expired_facts() {
-        // R65 第一步：保留历史后投影必须按有效期过滤——失效槽位行若排在活跃行
-        // 前会被 find 选中（展示过期值=修 A 引入 B），失效的 additional 行同理。
+        // R65 1b 双模式：active-only（上游语义）失效行不渲染；include_expired
+        // （状态文档面）失效行带失效章实值渲染——恢复链历史无损的形态基础。
         let state = CurrentStateState {
             chapter: 7,
             facts: vec![
@@ -536,29 +460,20 @@ mod tests {
                     valid_until_chapter: None,
                     source_chapter: 6,
                 },
-                CurrentStateFact {
-                    subject: "current_state".into(),
-                    predicate: "note_1".into(),
-                    object: "过期随笔".into(),
-                    valid_from_chapter: 1,
-                    valid_until_chapter: Some(3), // 已失效
-                    source_chapter: 1,
-                },
-                CurrentStateFact {
-                    subject: "current_state".into(),
-                    predicate: "note_2".into(),
-                    object: "现行随笔".into(),
-                    valid_from_chapter: 6,
-                    valid_until_chapter: None,
-                    source_chapter: 6,
-                },
             ],
         };
-        let md = render_current_state_projection(&state, WritingLanguage::Zh);
-        assert!(md.contains("新位置"));
-        assert!(!md.contains("旧位置"), "失效槽位行不得渲染：{md}");
-        assert!(md.contains("现行随笔"));
-        assert!(!md.contains("过期随笔"), "失效 additional 行不得渲染：{md}");
+        let active_only = render_current_state_projection(&state, WritingLanguage::Zh, false);
+        assert!(active_only.contains("新位置"));
+        assert!(
+            !active_only.contains("旧位置"),
+            "失效行不得渲染：{active_only}"
+        );
+        let full = render_current_state_projection(&state, WritingLanguage::Zh, true);
+        assert!(full.contains("旧位置"), "全量模式失效行必须渲染：{full}");
+        assert!(
+            full.contains("| 1 | 5 | 1 |"),
+            "失效章实值（消费点②）：{full}"
+        );
         // 边界：失效章等于当前章仍有效（>= 语义，共享 golden activeAt 同表）。
         let boundary = CurrentStateState {
             chapter: 5,
@@ -571,7 +486,7 @@ mod tests {
                 source_chapter: 1,
             }],
         };
-        let bd = render_current_state_projection(&boundary, WritingLanguage::Zh);
+        let bd = render_current_state_projection(&boundary, WritingLanguage::Zh, false);
         assert!(bd.contains("恰值位置"), "失效章=当前章仍有效：{bd}");
     }
 
@@ -618,22 +533,5 @@ mod tests {
             h03.notes,
             "母亲留下的碎镜在镜界发光。\n作者修订撤回：碎镜线并入 H01|H04。"
         );
-    }
-
-    #[test]
-    fn additional_fact_note_vs_named() {
-        assert_eq!(render_additional_fact("note_3", "x"), "- x");
-        assert_eq!(render_additional_fact("目标", "活下去"), "- 目标: 活下去");
-    }
-
-    #[test]
-    fn compare_additional_facts_note_ordering() {
-        use std::cmp::Ordering;
-        assert_eq!(
-            compare_additional_facts("note_2", "note_10"),
-            Ordering::Less
-        ); // 2 < 10
-        assert_eq!(compare_additional_facts("note_1", "目标"), Ordering::Less); // note 先
-        assert_eq!(compare_additional_facts("b", "a"), Ordering::Greater);
     }
 }

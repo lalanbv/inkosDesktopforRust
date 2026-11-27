@@ -444,9 +444,11 @@ fn bench_story_markdown_render(c: &mut Criterion) {
             b,
             "story_markdown_render/projections_current_state_100",
             || {
+                // R65 1b：SPO 六列 active-only（上下文面高频形态）。
                 inkos_engine::state::projections::render_current_state_projection(
                     &current_state,
                     WritingLanguage::Zh,
+                    false,
                 )
             },
         )

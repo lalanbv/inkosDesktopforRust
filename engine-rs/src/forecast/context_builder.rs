@@ -8,6 +8,9 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::agents::planner_context::{format_recent_summaries, read_subplot_board};
+use crate::models::runtime_state::CurrentStateState;
+use crate::state::projections::render_current_state_projection;
+use crate::utils::language::WritingLanguage;
 use crate::utils::outline_paths::{read_character_context, read_story_frame, read_volume_map};
 
 const RECENT_SUMMARY_LIMIT: usize = 8;
@@ -44,7 +47,16 @@ pub async fn build_forecast_context(book_dir: &Path, book_id: &str) -> ForecastC
 
     let author_intent = read_or_empty(&story_dir.join("author_intent.md")).await;
     let current_focus = read_or_empty(&story_dir.join("current_focus.md")).await;
-    let current_state = read_or_empty(&story_dir.join("current_state.md")).await;
+    // R65 1b：当前状态段与 TS 对齐——JSON 存在时从结构化状态渲染 active-only
+    // （写作上下文只含有效事实，1701 号定线；TS context-builder 同语义，且主投影
+    // 落盘已切全量+失效章列）。legacy 半态书（JSON 缺失/损坏）回退 md 原文——
+    // 零副作用保持：此处不 bootstrap 不物化（本模块头注释的只读约束）。
+    let language = if book_config.1 == "en" {
+        WritingLanguage::En
+    } else {
+        WritingLanguage::Zh
+    };
+    let current_state = read_current_state_section(&story_dir, language).await;
     let pending_hooks = read_or_empty(&story_dir.join("pending_hooks.md")).await;
 
     let story_frame = read_story_frame(book_dir, "").await;
@@ -289,4 +301,16 @@ async fn resolve_base_chapter(book_dir: &Path) -> u32 {
 
 async fn read_or_empty(path: &Path) -> String {
     tokio::fs::read_to_string(path).await.unwrap_or_default()
+}
+
+/// 当前状态段：`story/state/current_state.json` 存在且合法 → SPO 投影
+/// （active-only，与 TS forecast 当前状态段同形）；否则回退 md 原文（零副作用）。
+async fn read_current_state_section(story_dir: &Path, language: WritingLanguage) -> String {
+    let json_path = story_dir.join("state").join("current_state.json");
+    if let Ok(raw) = tokio::fs::read_to_string(&json_path).await {
+        if let Ok(state) = serde_json::from_str::<CurrentStateState>(&raw) {
+            return render_current_state_projection(&state, language, false);
+        }
+    }
+    read_or_empty(&story_dir.join("current_state.md")).await
 }

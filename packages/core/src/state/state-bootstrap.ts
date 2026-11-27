@@ -13,6 +13,7 @@ import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
 import {
   isCurrentChapterLabel,
   parseChapterSummariesMarkdown,
+  parseCurrentChapterFromQuoteLine,
   parseCurrentStateFacts,
   parseInteger,
   parseMarkdownTableRows,
@@ -264,14 +265,17 @@ export async function bootstrapStructuredStateFromMarkdown(params: {
       ),
     };
 
-  // currentState：existing 保留；缺失/损坏 → markdown 派生（chapter=「当前章节」
-  // 行 || durable——镜像 parseCurrentStateFacts 内嵌的 parseInteger||fallback）。
+  // currentState：existing 保留；缺失/损坏 → markdown 派生（chapter=SPO 引用行
+  // `> 当前章节: N`（R65 1b——2.0 投影形态的章节行是引用行非表格行）→ 槽位表
+  // 「当前章节」行 → durable，与 parseCurrentStateFacts 同一优先级）。
   const currentMarkdown = await readBookMarkdown(bookDir, "current_state.md");
   const currentState = existingCurrentState ?? {
     chapter:
-      parseInteger(
+      parseCurrentChapterFromQuoteLine(currentMarkdown)
+      || parseInteger(
         parseMarkdownTableRows(currentMarkdown).find((row) => isCurrentChapterLabel(row[0] ?? ""))?.[1],
-      ) || durableChapter,
+      )
+      || durableChapter,
     facts: parseCurrentStateFacts(currentMarkdown, durableChapter),
   };
 
