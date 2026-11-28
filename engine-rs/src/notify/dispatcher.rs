@@ -224,6 +224,8 @@ pub async fn dispatch_notification(channels: &[NotifyChannel], message: &NotifyM
             }
         };
         if let Err(error) = result {
+            // R70：诊断日志 companion（eprintln 保留供终端直跑）。
+            tracing::warn!("[notify] failed: {error}");
             eprintln!("[notify] failed: {error}");
         }
     }
@@ -240,6 +242,7 @@ pub async fn dispatch_webhook_event(channels: &[NotifyChannel], payload: &Webhoo
         } = channel
         {
             if let Err(error) = send_webhook(url, secret.as_deref(), events, payload).await {
+                tracing::warn!("[webhook] {url} failed: {error}");
                 eprintln!("[webhook] {url} failed: {error}");
             }
         }

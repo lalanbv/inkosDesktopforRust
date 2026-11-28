@@ -97,6 +97,7 @@ pub async fn startup_trash_sweep(
     {
         Ok(swept) => swept,
         Err(error) => {
+            tracing::warn!("trash sweep skipped: {error}");
             eprintln!("inkos-engine-server: trash sweep skipped: {error}");
             crate::state::trash::SweptTrash {
                 books: 0,

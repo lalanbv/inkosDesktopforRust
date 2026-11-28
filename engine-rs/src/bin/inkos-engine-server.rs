@@ -15,6 +15,11 @@
 //! - `INKOS_STATIC_DIR`：静态前端面目录（`/assets/*` + SPA 回退；浏览器直连
 //!   模式 = `packages/studio/dist`；未设为纯 API 服务——TS sidecar 无此开关、
 //!   恒挂 dist，Rust 侧显式化供 Tauri 壳内嵌前端场景）
+//! - R70 诊断日志：`INKOS_LOG`（级别 env-filter，缺省 `info`）、
+//!   `INKOS_LOG_FORMAT=json`（逐行 JSON）、`INKOS_LOG_MAX_BYTES`（单文件
+//!   上限，缺省 8 MiB）、`INKOS_LOG_RETAIN_DAYS`（保留期，缺省 14 天）、
+//!   `INKOS_LOG_DIR`（落点覆盖；缺省 `{INKOS_PROJECT_ROOT}/.inkos/logs`，
+//!   根与目录都未设则不落盘——eprintln 兜底仍在）
 //!
 //! agent 覆盖表暂经 env 前缀扩展（`INKOS_AGENT_<NAME>_MODEL`），完整
 //! model-overrides 配置面随 project 配置端点接线（备案）。
@@ -245,6 +250,7 @@ async fn shutdown_signal(hub: Arc<BroadcastHub>) {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
+    tracing::info!("shutdown signal received, notifying SSE subscribers");
     eprintln!("inkos-engine-server: shutdown signal received, notifying SSE subscribers");
     hub.broadcast(
         "engine:shutdown",
@@ -261,6 +267,7 @@ async fn shutdown_signal(hub: Arc<BroadcastHub>) {
     // 砍连接（与原"进程退出砍连接"兜底等价）。
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        tracing::warn!("graceful drain watchdog fired, exiting");
         eprintln!("inkos-engine-server: graceful drain watchdog fired, exiting");
         std::process::exit(0);
     });
@@ -268,6 +275,20 @@ async fn shutdown_signal(hub: Arc<BroadcastHub>) {
 
 #[tokio::main]
 async fn main() -> Result<(), std::io::Error> {
+    // R70：诊断日志订阅者——进程内唯一装配点（674 号：lib/bench 永不装配，
+    // bench 面 callsite 兴趣恒 never、零格式化成本）。落点 {root}/.inkos/logs/。
+    // 「显式根」= INKOS_PROJECT_ROOT env 存在（壳生产路径恒注入）；未注入
+    // 且 INKOS_LOG_DIR 也未设 → 不落盘（duel/冒烟/开发直跑不写工作树，
+    // eprintln 兜底仍在）。guard 必须命名持有到 main 结束——`let _ =`
+    // 会立即 drop 丢日志。
+    let root_env = std::env::var("INKOS_PROJECT_ROOT").ok();
+    let project_root = std::path::PathBuf::from(root_env.clone().unwrap_or_else(|| ".".into()));
+    let _diag_log_guard =
+        inkos_engine::utils::diag_log::init_from_env(root_env.as_deref().map(std::path::Path::new));
+    tracing::info!(
+        project_root = %project_root.display(),
+        "inkos-engine-server 启动"
+    );
     // parent-watchdog（1459）：壳被 SIGKILL 时本进程自退（env 缺失=关闭）。
     // 置于 bind 之前——父亡时连端口都不必占。
     inkos_engine::server::parent_watchdog::spawn_from_env();
@@ -275,9 +296,14 @@ async fn main() -> Result<(), std::io::Error> {
     // R60 第三批/1685 号：启动清扫——过保留期的书级条目与回滚批次自动真空删除
     //（读端点零写，1682 号定线：清空只在装配点做）。bind 之前跑完，清扫慢/失败
     // 都不占端口也不阻启动。
-    let project_root = std::path::PathBuf::from(env("INKOS_PROJECT_ROOT", "."));
     let swept = inkos_engine::server::trash_routes::startup_trash_sweep(&project_root).await;
     if swept.books > 0 || swept.batches > 0 {
+        // R70：eprintln 保留（终端直跑可读），tracing 同内容进诊断日志。
+        tracing::info!(
+            books = swept.books,
+            batches = swept.batches,
+            "trash sweep purged past retention"
+        );
         eprintln!(
             "inkos-engine-server: trash sweep purged {} book(s), {} rollback batch(es) past retention",
             swept.books, swept.batches
@@ -285,6 +311,7 @@ async fn main() -> Result<(), std::io::Error> {
     }
     let (app, hub) = build_router_with_root(&project_root);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    tracing::info!("listening on 127.0.0.1:{port}");
     eprintln!("inkos-engine-server listening on 127.0.0.1:{port}");
     let serve = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal(hub))
@@ -295,6 +322,7 @@ async fn main() -> Result<(), std::io::Error> {
     match serve.await {
         Ok(()) => Ok(()),
         Err(err) => {
+            tracing::error!("serve error: {err}");
             eprintln!("inkos-engine-server: serve error: {err}");
             Err(err)
         }

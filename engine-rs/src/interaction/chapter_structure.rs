@@ -660,6 +660,7 @@ pub async fn split_chapter(
     )
     .await
     {
+        tracing::warn!("structure ops log write failed: {error}");
         eprintln!("structure ops log write failed: {error}");
     }
 
@@ -962,6 +963,7 @@ pub async fn merge_chapter(
     )
     .await
     {
+        tracing::warn!("structure ops log write failed: {error}");
         eprintln!("structure ops log write failed: {error}");
     }
 
@@ -1131,6 +1133,7 @@ pub async fn reorder_chapters(
     )
     .await
     {
+        tracing::warn!("structure ops log write failed: {error}");
         eprintln!("structure ops log write failed: {error}");
     }
 
@@ -1919,9 +1922,11 @@ pub async fn undo_last_structure_operation(
     )
     .await
     {
+        tracing::warn!("structure ops log write failed: {error}");
         eprintln!("structure ops log write failed: {error}");
     }
     if let Err(error) = mark_undone(&root, &tail.op_id).await {
+        tracing::warn!("structure ops log mark-undone failed: {error}");
         eprintln!("structure ops log mark-undone failed: {error}");
     }
 

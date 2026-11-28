@@ -30,6 +30,7 @@ pub mod context_ranker;
 pub mod context_source_tier;
 pub mod deconstruction;
 pub mod detection_insights;
+pub mod diag_log;
 pub mod entity_codex;
 pub mod entity_highlight;
 pub mod entity_roster;

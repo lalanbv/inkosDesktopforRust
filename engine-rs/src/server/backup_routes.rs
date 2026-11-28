@@ -242,6 +242,12 @@ pub fn run_export(
                 if name == "secrets.json" && !include_secrets {
                     continue;
                 }
+                // R70：诊断日志不进备份（.inkos/logs/ 滚动文件是可再生的
+                // 运行期诊断面；带进包只会让包变大、还原时还可能把旧日志
+                // 混进新项目）。TS 腿 filter 同一条规则。
+                if name == "logs" {
+                    continue;
+                }
                 copy_recursive(&child.path(), &inkos_dir.join(&name))?;
             }
         }
@@ -1116,6 +1122,33 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(root.join("works/w1").join(snapshot).is_file(), "{snapshot}");
+    }
+
+    /// R70：诊断日志不进备份——.inkos/logs/ 是可再生的运行期诊断面；
+    /// 同目录其余 .inkos 内容照常在包里（对照面）。
+    #[test]
+    fn export_excludes_diag_logs() {
+        let (_dir, root) = temp_root();
+        std::fs::create_dir_all(root.join(".inkos/logs")).unwrap();
+        std::fs::write(
+            root.join(".inkos/logs/engine-20261128T120000000-1-1.log"),
+            "diag",
+        )
+        .unwrap();
+        // 对照面：.inkos 其他子目录照常入包。
+        std::fs::create_dir_all(root.join(".inkos/asset-library")).unwrap();
+        std::fs::write(root.join(".inkos/asset-library/data.json"), r#"{"a":1}"#).unwrap();
+        let gz = run_export(&root, false, false).unwrap();
+        let (entries, _) = parse_archive(&gz).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(
+            !names.iter().any(|n| n.contains("/logs/")),
+            "诊断日志不得进备份：{names:?}"
+        );
+        assert!(
+            names.contains(&"inkos-backup/.inkos/asset-library/data.json"),
+            "对照面：.inkos 其余内容照常入包：{names:?}"
+        );
     }
 
     #[test]

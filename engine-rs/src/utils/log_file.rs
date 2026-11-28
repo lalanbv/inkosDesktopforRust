@@ -20,6 +20,9 @@ const KEEP_LOG_BYTES: usize = 256 * 1024;
 /// 追加一条 JSON 行事件到 `{root}/inkos.log`（目录缺失自动创建）。
 pub fn append_log_event(root: &std::path::Path, level: &str, tag: &str, message: &str) {
     if let Err(e) = append_log_event_checked(root, level, tag, message) {
+        // R70：诊断日志 companion（本函数自身是 inkos.log 任务通道的写面，
+        // 两通道互不递归——诊断落盘不经 append_log_event）。
+        tracing::warn!("[log-file] inkos.log 追加失败（忽略）：{e}");
         eprintln!("[log-file] inkos.log 追加失败（忽略）：{e}");
     }
 }
@@ -133,5 +136,42 @@ mod tests {
             assert!(parsed["message"].is_string());
             assert!(parsed["timestamp"].is_string());
         }
+    }
+
+    /// R70：追加失败路径的 tracing companion 活体——root 传成文件路径
+    /// 强制 create_dir_all 失败，线程局部订阅者（with_default，不装全局、
+    /// 与其他测试互不干扰）把 warn 事件写进真实诊断日志文件再断言。
+    #[test]
+    fn append_failure_emits_tracing_companion() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap(); // 文件当 root → 必败
+        let log_dir = dir.path().join("logs");
+        let (non_blocking, guard) =
+            tracing_appender::non_blocking(crate::utils::diag_log::RollingFileWriter::new(
+                log_dir.clone(),
+                crate::utils::diag_log::RollingPolicy {
+                    max_file_bytes: crate::utils::diag_log::DEFAULT_MAX_FILE_BYTES,
+                    retain_days: crate::utils::diag_log::DEFAULT_RETAIN_DAYS,
+                },
+            ));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(non_blocking)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // companion 在包装层（append_log_event）——调外层才触发。
+            append_log_event(&blocker, "warn", "t", "m");
+        });
+        drop(guard); // worker 排空 flush
+        let mut entries = std::fs::read_dir(&log_dir)
+            .expect("诊断日志目录应在")
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1, "一个事件一个文件");
+        let captured = std::fs::read_to_string(entries.pop().unwrap().unwrap().path()).unwrap();
+        assert!(
+            captured.contains("[log-file]"),
+            "失败路径应发出 tracing companion：{captured}"
+        );
     }
 }

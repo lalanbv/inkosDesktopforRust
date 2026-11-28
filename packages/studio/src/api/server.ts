@@ -6810,6 +6810,9 @@ function yamlScalar(value: unknown): string {
       await mkdir(inkosDir, { recursive: true });
       for (const child of await readdir(source)) {
         if (child === "secrets.json" && !includeSecrets) continue;
+        // R70：诊断日志不进备份（.inkos/logs/ 滚动文件可再生，产品引擎写、
+        // 本腿备份同一项目形态——与 Rust backup_routes 同一条规则）。
+        if (child === "logs") continue;
         await cp(join(source, child), join(inkosDir, child), { recursive: true, filter: withoutTrash });
       }
     }

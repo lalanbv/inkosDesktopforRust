@@ -247,6 +247,9 @@ pub async fn append_prompt_version(
     )
     .await;
     if let Err(error) = appended {
+        tracing::warn!(
+            "[prompt-versions] append aborted, existing history kept (ignored): {error}"
+        );
         eprintln!("[prompt-versions] append aborted, existing history kept (ignored): {error}");
     }
 }

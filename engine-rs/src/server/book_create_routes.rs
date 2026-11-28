@@ -603,6 +603,7 @@ pub async fn create_book(State(runtime): State<BooksRuntime>, body: Bytes) -> im
                     )
                     .await
                     {
+                        tracing::warn!("[book:create] 导演灵感卡写入失败（不阻断）：{e}");
                         eprintln!("[book:create] 导演灵感卡写入失败（不阻断）：{e}");
                     }
                     create_status_map().lock().await.remove(&book_id);

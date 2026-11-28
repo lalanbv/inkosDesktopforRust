@@ -110,6 +110,7 @@ pub async fn append_usage_rows(root: &str, rows: &[UsageLogRow]) {
     )
     .await;
     if let Err(error) = appended {
+        tracing::warn!("[usage-ledger] append aborted, existing ledger kept (ignored): {error}");
         eprintln!("[usage-ledger] append aborted, existing ledger kept (ignored): {error}");
     }
 }

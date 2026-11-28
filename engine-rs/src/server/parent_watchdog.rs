@@ -58,6 +58,7 @@ pub fn spawn_from_env() {
         .name("parent-watchdog".into())
         .spawn(move || loop {
             if !parent_alive(pid) {
+                tracing::warn!("parent {pid} gone, exiting");
                 eprintln!("inkos-engine-server: parent {pid} gone, exiting");
                 // 父已被 SIGKILL：唯一消费方已亡，无优雅关闭对象；serve
                 // 循环在 tokio runtime 上，跨线程 process::exit 是立即

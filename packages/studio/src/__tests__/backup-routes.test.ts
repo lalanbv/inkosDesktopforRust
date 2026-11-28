@@ -103,6 +103,25 @@ describe("backup export/import routes (710)", () => {
     await expect(readdir(join(root, ".inkos-backup-staging"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("export: 诊断日志不进备份（R70——.inkos/logs/ 可再生；同目录其余照常入包）", async () => {
+    await seedProject();
+    // 产品引擎写的滚动日志形态（文件名随便取——过滤按目录名，不看内容）。
+    await mkdir(join(root, ".inkos", "logs"), { recursive: true });
+    await writeFile(join(root, ".inkos", "logs", "engine-20261128T120000000-1-1.log"), "diag", "utf-8");
+    // 对照面：.inkos 其他子目录照常入包。
+    await mkdir(join(root, ".inkos", "asset-library"), { recursive: true });
+    await writeFile(join(root, ".inkos", "asset-library", "data.json"), JSON.stringify({ a: 1 }), "utf-8");
+    const app = createStudioServer({} as never, root);
+    const res = await app.request("/api/v1/backup/export");
+    expect(res.status).toBe(200);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const { entries, rejected } = untar(bytes);
+    expect(rejected).toEqual([]);
+    const names = entries.map((e) => e.name);
+    expect(names.some((n) => n.includes("/logs/"))).toBe(false);
+    expect(names).toContain("inkos-backup/.inkos/asset-library/data.json");
+  });
+
   it("export: 打包前 per-work sync 快照补齐——手工放置 source 补登 + 杂散文件/坏 work 不阻断（948/949）", async () => {
     await seedProject();
     // 手工放置形态：source 有文件、manifest 未注册（947 备案的补齐对象）。

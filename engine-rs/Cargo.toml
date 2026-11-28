@@ -29,6 +29,12 @@ serde_json = "1"
 thiserror = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
+# R70 引擎可观测性：订阅者装配只在 bin main（674 号约束——lib/bench 永不
+# 装配，bench 进程 callsite 兴趣恒 never，tracing 宏保持近零开销）。
+# tracing-appender：非阻塞通道写盘；滚动/保留策略自写（见 utils/diag_log.rs，
+# appender 内建仅按日轮转、无大小上限与保留期）。
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
 # 正则：解析器移植用（chapter-memo-parser 等非热路径）。须与 TS 严格一致，手写易分歧；
 # regex crate 配合 OnceLock 编译一次，零运行时多余分配。
 regex = "1"
