@@ -768,6 +768,8 @@ mod tests {
     fn system_prompt_bilingual_skeleton() {
         let book = BookConfig {
             series_id: None,
+            min_chapter_length: None,
+            max_chapter_length: None,
             id: "test-book".to_string(),
             title: "测试书".to_string(),
             platform: crate::models::book::Platform::Other,

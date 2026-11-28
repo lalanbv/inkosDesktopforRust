@@ -18,7 +18,24 @@ const GOLDEN_DIR: &str = "packages/core/src/__tests__/golden/schema-parity";
 const HAND_TABLE: &str = "packages/core/src/__tests__/golden/runtime-state-key-parity.json";
 
 /// 配对名清单（与 schema_export.rs registry 一致；新增配对两处同步）。
-const PAIRS: [&str; 7] = [
+const PAIRS: [&str; 11] = [
+    "manifest",
+    "hookRecord",
+    "hooksState",
+    "chapterSummaryRow",
+    "chapterSummariesState",
+    "currentStateFact",
+    "currentStateState",
+    // R68 批二（1710）：四对——无手工表，只做信封自检（手工表对比见
+    // HAND_TABLE_PAIRS）。
+    "bookRules",
+    "bookConfig",
+    "projectConfig",
+    "llmConfig",
+];
+
+/// 有 1704 手工表的配对（迁移一致对比限此集合）。
+const HAND_TABLE_PAIRS: [&str; 7] = [
     "manifest",
     "hookRecord",
     "hooksState",
@@ -58,7 +75,10 @@ fn schema_parity_columns_match_hand_table_rust_column() {
         &std::fs::read_to_string(repo_root().join(HAND_TABLE)).expect("1704 手工表应在位"),
     )
     .expect("手工表非法 JSON");
-    for name in PAIRS {
+    // 批二四对（bookRules/bookConfig/projectConfig/llmConfig）无手工表——
+    // 它们的矩阵=交叉规则（TS 侧 schema-parity.test.ts）+本文件信封自检，
+    // 迁移一致对比限 1704 手工表七对。
+    for name in HAND_TABLE_PAIRS {
         let envelope = load(name);
         let hand_entry = &hand["files"][name];
         assert!(

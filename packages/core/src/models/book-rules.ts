@@ -13,8 +13,13 @@ const GenreLockSchema = z.object({
 
 export const BookRulesSchema = z.object({
   version: z.literal("2"),
-  protagonist: ProtagonistSchema,
-  genreLock: GenreLockSchema,
+  // R68 批二（1710）：Rust BookRules 两键是 Option+skip_serializing_if
+  //（models/book_rules.rs——规则文件缺节合法）→ conditional；TS required 违反
+  // R1（ts.required⊆rust.always）且构成 1429 同族隐患（Rust 写回缺节规则文件
+  // → strict parse 崩）。消费面已容缺（writer-prompts `?.`、legacy 迁移条件
+  // 展开）→ optional 化即消费端容错。
+  protagonist: ProtagonistSchema.optional(),
+  genreLock: GenreLockSchema.optional(),
   narrativePerson: z.string().trim().min(1).optional(),
   prohibitions: z.array(z.string()),
   // R64/1700 号：双栈键面收口——以下五节镜像 Rust BookRules serde 键面（

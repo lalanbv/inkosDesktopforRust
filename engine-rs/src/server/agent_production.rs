@@ -1284,6 +1284,8 @@ async fn execute_continuation_import(
             let book = crate::models::book::BookConfig {
                 id: crate::server::book_create_routes::derive_book_id_from_title_pub(&title),
                 title: title.clone(),
+                min_chapter_length: None,
+                max_chapter_length: None,
                 platform: args
                     .get("platform")
                     .and_then(Value::as_str)
@@ -1603,6 +1605,8 @@ async fn execute_fanfic_init(
     let book = crate::models::book::BookConfig {
         id: crate::server::book_create_routes::derive_book_id_from_title_pub(&title),
         title: title.clone(),
+        min_chapter_length: None,
+        max_chapter_length: None,
         platform: args
             .get("platform")
             .and_then(Value::as_str)

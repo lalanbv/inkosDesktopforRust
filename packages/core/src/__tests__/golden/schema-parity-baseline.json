@@ -50,12 +50,51 @@
       "rust": "ignore",
       "ts": "deny",
       "reason": "同 manifest"
+    },
+    {
+      "pair": "bookRules",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "R68 批二（1710）：同 manifest 姿态——规则文件由模型/人写、双端解析，TS strict 拒未知节防拼错键静默失效"
+    },
+    {
+      "pair": "bookConfig",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "R68 批二（1710）：同 manifest 姿态——book.json 双腿写读"
+    },
+    {
+      "pair": "projectConfig",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "R68 批二（1710）：同 manifest 姿态——inkos.json 双腿写读；inputGovernanceMode 为 TS 显式容忍键（见 surfaceExemptions）"
+    },
+    {
+      "pair": "llmConfig",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "R68 批二（1710）：同 manifest 姿态——inkos.json llm 段双腿写读"
     }
   ],
   "nullability": [
     {
       "scope": "conditionalKeys",
       "reason": "Rust Option+skip_serializing_if 的 schema 面容 null（Option=T|null）而 TS optional 只容缺席不收 null——实际写入面 skip_none 恒不产 null，观测面等价；nullability 交叉规则只咬 always 键（如 currentStateFact.validUntilChapter 双腿同 nullable）"
+    }
+  ],
+  "surfaceExemptions": [
+    {
+      "pair": "projectConfig",
+      "tsOnly": ["inputGovernanceMode"],
+      "reason": "R68 批二（1710）：TS 显式 optional 容忍键（1429 号——inkos.json 遗留 inputGovernanceMode 键 8/6 起仓根实采在位，TS strict 根裸抛 ZodError vs Rust 忽略未知键，schema 单源容键=709 先例）；Rust 侧忽略未知键即同语义，无需字段"
+    }
+  ],
+  "crossRuleExemptions": [
+    {
+      "pair": "bookConfig",
+      "rule": "R1/R2",
+      "keys": ["language"],
+      "reason": "R68 批二（1710）：Rust BookConfig.language=Option+skip（conditional）vs TS required——双腿写入面恒填（Rust create En/Zh match 恒 Some、TS create schema required），缺席仅历史遗留卷；TS optional 化会把 state/manager 写作语言决策面静默 zh 化（比 strict parse 显式失败更劣），故登记豁免而非容错化"
     }
   ]
 }

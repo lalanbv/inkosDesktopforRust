@@ -1,0 +1,748 @@
+{
+  "columns": {
+    "always": [
+      "daemon",
+      "foundation",
+      "language",
+      "llm",
+      "name",
+      "notify",
+      "researchSearch",
+      "version",
+      "writing"
+    ],
+    "conditional": [
+      "detection",
+      "modelOverrides",
+      "trash"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "AgentLLMOverride": {
+        "properties": {
+          "apiKeyEnv": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LlmProvider"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "ChapterReviewModeVal": {
+        "description": "章节审核模式。对齐 TS `type ChapterReviewMode = \"auto\" | \"manual\"`。",
+        "enum": [
+          "auto",
+          "manual"
+        ],
+        "type": "string"
+      },
+      "CoverService": {
+        "description": "封面服务。对齐 TS `z.enum([\"kkaiapi\",\"openai\",\"google\"])`。",
+        "enum": [
+          "kkaiapi",
+          "openai",
+          "google"
+        ],
+        "type": "string"
+      },
+      "DaemonConfig": {
+        "properties": {
+          "chaptersPerCycle": {
+            "default": 1,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cooldownAfterChapterMs": {
+            "default": 10000,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxChaptersPerDay": {
+            "default": 50,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxConcurrentBooks": {
+            "default": 3,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "qualityGates": {
+            "$ref": "#/$defs/QualityGates",
+            "default": {
+              "maxAuditRetries": 2,
+              "pauseAfterConsecutiveFailures": 3,
+              "retryTemperatureStep": 0.1
+            }
+          },
+          "retryDelayMs": {
+            "default": 30000,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schedule": {
+            "$ref": "#/$defs/DaemonSchedule",
+            "default": {
+              "radarCron": "0 */6 * * *",
+              "writeCron": "*/15 * * * *"
+            }
+          }
+        },
+        "type": "object"
+      },
+      "DaemonSchedule": {
+        "properties": {
+          "radarCron": {
+            "default": "0 */6 * * *",
+            "type": "string"
+          },
+          "writeCron": {
+            "default": "*/15 * * * *",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DetectionConfig": {
+        "properties": {
+          "apiKeyEnv": {
+            "type": "string"
+          },
+          "apiUrl": {
+            "type": "string"
+          },
+          "autoRewrite": {
+            "default": false,
+            "type": "boolean"
+          },
+          "enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "maxRetries": {
+            "default": 3,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "protectedNames": {
+            "default": [],
+            "description": "G4/340 号：参考作品专名表——仿写正文泄露检测。",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "provider": {
+            "$ref": "#/$defs/DetectionProvider",
+            "default": "custom"
+          },
+          "threshold": {
+            "default": 0.5,
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "apiUrl",
+          "apiKeyEnv"
+        ],
+        "type": "object"
+      },
+      "DetectionProvider": {
+        "enum": [
+          "gptzero",
+          "originality",
+          "custom"
+        ],
+        "type": "string"
+      },
+      "FoundationConfig": {
+        "properties": {
+          "reviewRetries": {
+            "default": 2,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "LLMConfig": {
+        "properties": {
+          "apiFormat": {
+            "$ref": "#/$defs/LlmApiFormat",
+            "default": "chat"
+          },
+          "apiKey": {
+            "default": "",
+            "type": "string"
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "configSource": {
+            "$ref": "#/$defs/LlmConfigSource",
+            "default": "env"
+          },
+          "cover": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LLMCoverConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "defaultModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extra": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/$defs/LlmProvider"
+          },
+          "proxyUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "default": "custom",
+            "type": "string"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/$defs/LLMServiceEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "stream": {
+            "default": true,
+            "type": "boolean"
+          },
+          "temperature": {
+            "default": 0.7,
+            "format": "double",
+            "type": "number"
+          },
+          "thinkingBudget": {
+            "default": 0,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "baseUrl",
+          "model"
+        ],
+        "type": "object"
+      },
+      "LLMCoverConfig": {
+        "properties": {
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "service": {
+            "$ref": "#/$defs/CoverService"
+          }
+        },
+        "required": [
+          "service",
+          "model"
+        ],
+        "type": "object"
+      },
+      "LLMServiceEntry": {
+        "properties": {
+          "apiFormat": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LlmApiFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "type": "string"
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "temperature": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "type": "object"
+      },
+      "LlmApiFormat": {
+        "description": "LLM API 格式。对齐 TS `z.enum([\"chat\",\"responses\"])`。",
+        "enum": [
+          "chat",
+          "responses"
+        ],
+        "type": "string"
+      },
+      "LlmConfigSource": {
+        "description": "配置来源。对齐 TS `z.enum([\"env\",\"studio\"])`。",
+        "enum": [
+          "env",
+          "studio"
+        ],
+        "type": "string"
+      },
+      "LlmProvider": {
+        "description": "LLM provider。对齐 TS `z.enum([\"anthropic\",\"openai\",\"custom\"])`。",
+        "enum": [
+          "anthropic",
+          "openai",
+          "custom"
+        ],
+        "type": "string"
+      },
+      "ModelOverrideValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/AgentLLMOverride"
+          }
+        ],
+        "description": "模型覆盖值：string | AgentLLMOverride（对齐 TS `z.union`）。"
+      },
+      "NotifyChannel": {
+        "description": "通知通道（按 `type` 鉴别的联合）。对齐 TS `NotifyChannelSchema` discriminated union。\n变体名 kebab-case 作 tag 值；字段手动 rename 为 camelCase（enum 级 rename_all 已用于变体）。",
+        "oneOf": [
+          {
+            "properties": {
+              "botToken": {
+                "type": "string"
+              },
+              "chatId": {
+                "type": "string"
+              },
+              "format": {
+                "$ref": "#/$defs/NotifyFormat",
+                "default": "markdown"
+              },
+              "type": {
+                "const": "telegram",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "botToken",
+              "chatId"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "format": {
+                "$ref": "#/$defs/NotifyFormat",
+                "default": "markdown"
+              },
+              "type": {
+                "const": "wechat-work",
+                "type": "string"
+              },
+              "webhookUrl": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "webhookUrl"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "format": {
+                "$ref": "#/$defs/NotifyFormat",
+                "default": "markdown"
+              },
+              "type": {
+                "const": "feishu",
+                "type": "string"
+              },
+              "webhookUrl": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "webhookUrl"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "events": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "format": {
+                "$ref": "#/$defs/NotifyFormat",
+                "default": "markdown"
+              },
+              "secret": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "webhook",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "url"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "NotifyFormat": {
+        "description": "通知格式。对齐 TS `z.enum([\"markdown\",\"text\"])`。",
+        "enum": [
+          "markdown",
+          "text"
+        ],
+        "type": "string"
+      },
+      "QualityGates": {
+        "properties": {
+          "maxAuditRetries": {
+            "default": 2,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pauseAfterConsecutiveFailures": {
+            "default": 3,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retryTemperatureStep": {
+            "default": 0.1,
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "ResearchProvider": {
+        "enum": [
+          "tavily",
+          "custom"
+        ],
+        "type": "string"
+      },
+      "ResearchSearchConfig": {
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "apiKeyEnv": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/$defs/ResearchProvider",
+            "default": "tavily"
+          }
+        },
+        "type": "object"
+      },
+      "RevisionGateVal": {
+        "description": "手动修订门槛。对齐 TS `type RevisionGate = \"strict\" | \"lenient\" | \"always\"`。",
+        "enum": [
+          "strict",
+          "lenient",
+          "always"
+        ],
+        "type": "string"
+      },
+      "TrashConfig": {
+        "properties": {
+          "retentionDays": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "WritingConfig": {
+        "properties": {
+          "reviewMode": {
+            "$ref": "#/$defs/ChapterReviewModeVal",
+            "default": "auto"
+          },
+          "reviewRetries": {
+            "default": 1,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revisionGate": {
+            "$ref": "#/$defs/RevisionGateVal",
+            "default": "strict"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "daemon": {
+        "$ref": "#/$defs/DaemonConfig",
+        "default": {
+          "chaptersPerCycle": 1,
+          "cooldownAfterChapterMs": 10000,
+          "maxChaptersPerDay": 50,
+          "maxConcurrentBooks": 3,
+          "qualityGates": {
+            "maxAuditRetries": 2,
+            "pauseAfterConsecutiveFailures": 3,
+            "retryTemperatureStep": 0.1
+          },
+          "retryDelayMs": 30000,
+          "schedule": {
+            "radarCron": "0 */6 * * *",
+            "writeCron": "*/15 * * * *"
+          }
+        }
+      },
+      "detection": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DetectionConfig"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "foundation": {
+        "$ref": "#/$defs/FoundationConfig",
+        "default": {
+          "reviewRetries": 2
+        }
+      },
+      "language": {
+        "default": "zh",
+        "type": "string"
+      },
+      "llm": {
+        "$ref": "#/$defs/LLMConfig"
+      },
+      "modelOverrides": {
+        "additionalProperties": {
+          "$ref": "#/$defs/ModelOverrideValue"
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "name": {
+        "type": "string"
+      },
+      "notify": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/NotifyChannel"
+        },
+        "type": "array"
+      },
+      "researchSearch": {
+        "$ref": "#/$defs/ResearchSearchConfig"
+      },
+      "trash": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TrashConfig"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "version": {
+        "type": "string"
+      },
+      "writing": {
+        "$ref": "#/$defs/WritingConfig",
+        "default": {
+          "reviewMode": "auto",
+          "reviewRetries": 1,
+          "revisionGate": "strict"
+        }
+      }
+    },
+    "required": [
+      "name",
+      "version",
+      "llm",
+      "researchSearch"
+    ],
+    "title": "ProjectConfig",
+    "type": "object"
+  },
+  "name": "projectConfig",
+  "nullableKeys": [
+    "detection",
+    "modelOverrides",
+    "trash"
+  ],
+  "probeMaximalKeys": [
+    "daemon",
+    "detection",
+    "foundation",
+    "language",
+    "llm",
+    "modelOverrides",
+    "name",
+    "notify",
+    "researchSearch",
+    "trash",
+    "version",
+    "writing"
+  ],
+  "probeMinimalKeys": [
+    "daemon",
+    "foundation",
+    "language",
+    "llm",
+    "name",
+    "notify",
+    "researchSearch",
+    "version",
+    "writing"
+  ],
+  "rustType": "inkos_engine::models::project::ProjectConfig",
+  "unknownKeys": "ignore"
+}

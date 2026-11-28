@@ -13,6 +13,7 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LLMServiceEntry {
     pub service: String,
@@ -35,6 +36,7 @@ pub struct LLMServiceEntry {
     feature = "export-bindings",
     ts(export, type = "\"chat\" | \"responses\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum LlmApiFormat {
     #[serde(rename = "chat")]
     Chat,
@@ -49,6 +51,7 @@ pub enum LlmApiFormat {
     feature = "export-bindings",
     ts(export, type = "\"anthropic\" | \"openai\" | \"custom\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum LlmProvider {
     #[serde(rename = "anthropic")]
     Anthropic,
@@ -62,6 +65,7 @@ pub enum LlmProvider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export, type = "\"env\" | \"studio\""))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum LlmConfigSource {
     #[serde(rename = "env")]
     Env,
@@ -72,6 +76,7 @@ pub enum LlmConfigSource {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LLMCoverConfig {
     pub service: CoverService,
@@ -87,6 +92,7 @@ pub struct LLMCoverConfig {
     feature = "export-bindings",
     ts(export, type = "\"kkaiapi\" | \"openai\" | \"google\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum CoverService {
     #[serde(rename = "kkaiapi")]
     Kkaiapi,
@@ -97,6 +103,7 @@ pub enum CoverService {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LLMConfig {
     pub provider: LlmProvider,
@@ -154,6 +161,7 @@ fn default_true() -> bool {
     feature = "export-bindings",
     ts(export, type = "\"markdown\" | \"text\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum NotifyFormat {
     #[serde(rename = "markdown")]
     Markdown,
@@ -164,6 +172,7 @@ pub enum NotifyFormat {
 /// 通知通道（按 `type` 鉴别的联合）。对齐 TS `NotifyChannelSchema` discriminated union。
 /// 变体名 kebab-case 作 tag 值；字段手动 rename 为 camelCase（enum 级 rename_all 已用于变体）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum NotifyChannel {
     Telegram {
@@ -207,6 +216,7 @@ fn default_markdown() -> NotifyFormat {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DetectionConfig {
     #[serde(default = "default_detection_provider")]
@@ -232,6 +242,7 @@ pub struct DetectionConfig {
     feature = "export-bindings",
     ts(export, type = "\"gptzero\" | \"originality\" | \"custom\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum DetectionProvider {
     #[serde(rename = "gptzero")]
     Gptzero,
@@ -254,6 +265,7 @@ fn default_max_retries() -> u32 {
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub struct QualityGates {
     #[serde(default = "default_qg_max_audit")]
     pub max_audit_retries: u32,
@@ -288,6 +300,7 @@ impl Default for QualityGates {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FoundationConfig {
     #[serde(default = "default_foundation_retries")]
@@ -298,6 +311,7 @@ fn default_foundation_retries() -> u32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WritingConfig {
     #[serde(default = "default_writing_retries")]
@@ -322,6 +336,7 @@ fn default_revision_gate() -> super::book::RevisionGateVal {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLLMOverride {
     pub model: String,
@@ -337,6 +352,7 @@ pub struct AgentLLMOverride {
 
 /// 模型覆盖值：string | AgentLLMOverride（对齐 TS `z.union`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum ModelOverrideValue {
     Str(String),
@@ -346,6 +362,7 @@ pub enum ModelOverrideValue {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ResearchSearchConfig {
     #[serde(default)]
@@ -365,6 +382,7 @@ pub struct ResearchSearchConfig {
     feature = "export-bindings",
     ts(export, type = "\"tavily\" | \"custom\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum ResearchProvider {
     #[serde(rename = "tavily")]
     Tavily,
@@ -380,6 +398,7 @@ fn default_research_provider() -> ResearchProvider {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct DaemonSchedule {
     pub radar_cron: String,
@@ -397,6 +416,7 @@ impl Default for DaemonSchedule {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct DaemonConfig {
     pub schedule: DaemonSchedule,
@@ -428,6 +448,7 @@ impl Default for DaemonConfig {
 // ── ProjectConfig（顶层）────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectConfig {
     pub name: String,
@@ -475,6 +496,7 @@ fn default_writing() -> WritingConfig {
 // skip_serializing_if：没配过的项目序列化形态保持原样（键面夹具不动）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub struct TrashConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_days: Option<u64>,

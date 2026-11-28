@@ -52,6 +52,8 @@ fn en() -> WritingLanguage {
 fn settler_book() -> BookConfig {
     BookConfig {
         series_id: None,
+        min_chapter_length: None,
+        max_chapter_length: None,
         id: "b1".into(),
         title: "镜花水月".into(),
         platform: Platform::Qidian,

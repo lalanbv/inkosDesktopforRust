@@ -1,0 +1,268 @@
+{
+  "columns": {
+    "always": [
+      "apiFormat",
+      "apiKey",
+      "baseUrl",
+      "configSource",
+      "cover",
+      "model",
+      "provider",
+      "service",
+      "stream",
+      "temperature",
+      "thinkingBudget"
+    ],
+    "conditional": [
+      "defaultModel",
+      "extra",
+      "headers",
+      "proxyUrl",
+      "services"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "CoverService": {
+        "description": "封面服务。对齐 TS `z.enum([\"kkaiapi\",\"openai\",\"google\"])`。",
+        "enum": [
+          "kkaiapi",
+          "openai",
+          "google"
+        ],
+        "type": "string"
+      },
+      "LLMCoverConfig": {
+        "properties": {
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "service": {
+            "$ref": "#/$defs/CoverService"
+          }
+        },
+        "required": [
+          "service",
+          "model"
+        ],
+        "type": "object"
+      },
+      "LLMServiceEntry": {
+        "properties": {
+          "apiFormat": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LlmApiFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "type": "string"
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "temperature": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "type": "object"
+      },
+      "LlmApiFormat": {
+        "description": "LLM API 格式。对齐 TS `z.enum([\"chat\",\"responses\"])`。",
+        "enum": [
+          "chat",
+          "responses"
+        ],
+        "type": "string"
+      },
+      "LlmConfigSource": {
+        "description": "配置来源。对齐 TS `z.enum([\"env\",\"studio\"])`。",
+        "enum": [
+          "env",
+          "studio"
+        ],
+        "type": "string"
+      },
+      "LlmProvider": {
+        "description": "LLM provider。对齐 TS `z.enum([\"anthropic\",\"openai\",\"custom\"])`。",
+        "enum": [
+          "anthropic",
+          "openai",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "apiFormat": {
+        "$ref": "#/$defs/LlmApiFormat",
+        "default": "chat"
+      },
+      "apiKey": {
+        "default": "",
+        "type": "string"
+      },
+      "baseUrl": {
+        "type": "string"
+      },
+      "configSource": {
+        "$ref": "#/$defs/LlmConfigSource",
+        "default": "env"
+      },
+      "cover": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/LLMCoverConfig"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "defaultModel": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "extra": {
+        "additionalProperties": true,
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "model": {
+        "type": "string"
+      },
+      "provider": {
+        "$ref": "#/$defs/LlmProvider"
+      },
+      "proxyUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "service": {
+        "default": "custom",
+        "type": "string"
+      },
+      "services": {
+        "items": {
+          "$ref": "#/$defs/LLMServiceEntry"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "stream": {
+        "default": true,
+        "type": "boolean"
+      },
+      "temperature": {
+        "default": 0.7,
+        "format": "double",
+        "type": "number"
+      },
+      "thinkingBudget": {
+        "default": 0,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "provider",
+      "baseUrl",
+      "model"
+    ],
+    "title": "LLMConfig",
+    "type": "object"
+  },
+  "name": "llmConfig",
+  "nullableKeys": [
+    "cover",
+    "defaultModel",
+    "extra",
+    "headers",
+    "proxyUrl",
+    "services"
+  ],
+  "probeMaximalKeys": [
+    "apiFormat",
+    "apiKey",
+    "baseUrl",
+    "configSource",
+    "cover",
+    "defaultModel",
+    "extra",
+    "headers",
+    "model",
+    "provider",
+    "proxyUrl",
+    "service",
+    "services",
+    "stream",
+    "temperature",
+    "thinkingBudget"
+  ],
+  "probeMinimalKeys": [
+    "apiFormat",
+    "apiKey",
+    "baseUrl",
+    "configSource",
+    "cover",
+    "model",
+    "provider",
+    "service",
+    "stream",
+    "temperature",
+    "thinkingBudget"
+  ],
+  "rustType": "inkos_engine::models::project::LLMConfig",
+  "unknownKeys": "ignore"
+}

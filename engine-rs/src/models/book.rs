@@ -13,6 +13,7 @@ use ts_rs::TS;
     feature = "export-bindings",
     ts(export, type = "\"tomato\" | \"feilu\" | \"qidian\" | \"other\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum Platform {
     #[serde(rename = "tomato")]
     Tomato,
@@ -46,6 +47,7 @@ impl Platform {
         type = "\"incubating\" | \"outlining\" | \"active\" | \"paused\" | \"completed\" | \"dropped\""
     )
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum BookStatus {
     #[serde(rename = "incubating")]
     Incubating,
@@ -68,6 +70,7 @@ pub enum BookStatus {
     feature = "export-bindings",
     ts(export, type = "\"canon\" | \"au\" | \"ooc\" | \"cp\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum FanficMode {
     #[serde(rename = "canon")]
     Canon,
@@ -87,6 +90,7 @@ pub type ChapterReviewMode = ChapterReviewModeVal;
     feature = "export-bindings",
     ts(export, type = "\"auto\" | \"manual\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum ChapterReviewModeVal {
     #[serde(rename = "auto")]
     Auto,
@@ -102,6 +106,7 @@ pub type RevisionGate = RevisionGateVal;
     feature = "export-bindings",
     ts(export, type = "\"strict\" | \"lenient\" | \"always\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum RevisionGateVal {
     #[serde(rename = "strict")]
     Strict,
@@ -117,6 +122,7 @@ pub enum RevisionGateVal {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BookVolume {
     pub id: String,
@@ -128,6 +134,7 @@ pub struct BookVolume {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BookWritingConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,6 +156,7 @@ pub struct BookWritingConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BookSeries {
     pub name: String,
@@ -159,6 +167,7 @@ pub struct BookSeries {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BookConfig {
     pub id: String,
@@ -179,6 +188,13 @@ pub struct BookConfig {
     pub deadline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// R68 批二（1710）：TS-only 顶层键镜像（BookConfigSchema.minChapterLength/
+    /// maxChapterLength 可选）——缺位时 Rust 经 BookConfig 写回 book.json 会
+    /// 静默丢键（跨引擎写回丢键=709 家族）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_chapter_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chapter_length: Option<u32>,
     pub created_at: String,
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]

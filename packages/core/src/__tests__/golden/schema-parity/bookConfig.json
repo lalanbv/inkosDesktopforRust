@@ -1,0 +1,433 @@
+{
+  "columns": {
+    "always": [
+      "chapterWordCount",
+      "createdAt",
+      "genre",
+      "id",
+      "platform",
+      "status",
+      "targetChapters",
+      "title",
+      "updatedAt"
+    ],
+    "conditional": [
+      "deadline",
+      "fanficMode",
+      "governance",
+      "language",
+      "maxChapterLength",
+      "minChapterLength",
+      "parentBookId",
+      "series",
+      "seriesId",
+      "targetWords",
+      "writing"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "BestOfNConfig": {
+        "properties": {
+          "candidates": {
+            "default": null,
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "minScore": {
+            "default": null,
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "BookSeries": {
+        "description": "系列归属。对齐 TS `BookSeriesSchema`（180 号 C3-a）。",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "order": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "order"
+        ],
+        "type": "object"
+      },
+      "BookStatus": {
+        "description": "书籍状态。对齐 TS `BookStatusSchema`。",
+        "enum": [
+          "incubating",
+          "outlining",
+          "active",
+          "paused",
+          "completed",
+          "dropped"
+        ],
+        "type": "string"
+      },
+      "BookVolume": {
+        "description": "R49/1644 号：卷/幕元数据条目（组织面非上下文层——不进装配注入）。\nbook.json.writing.volumes 可选键，存量书零迁移（键缺省=全部归「正文」默认卷）。\n对齐 TS `BookVolumeSchema`。",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "order": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "order"
+        ],
+        "type": "object"
+      },
+      "BookWritingConfig": {
+        "description": "书籍 writing 子配置。",
+        "properties": {
+          "autoTimelineBeats": {
+            "description": "189 号：write-next 落盘后自动为本章沉淀时间线节拍（默认关）。",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reviewMode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ChapterReviewModeVal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revisionGate": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RevisionGateVal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sceneBeats": {
+            "description": "R11/378 号：场景节拍驱动写作（默认关）。",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "volumes": {
+            "description": "R49/1644 号：卷有序列表（新建/改名/重排/删卷走 PUT volumes 全量事务）。",
+            "items": {
+              "$ref": "#/$defs/BookVolume"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ChapterReviewModeVal": {
+        "description": "章节审核模式。对齐 TS `type ChapterReviewMode = \"auto\" | \"manual\"`。",
+        "enum": [
+          "auto",
+          "manual"
+        ],
+        "type": "string"
+      },
+      "FanficMode": {
+        "description": "同人模式。对齐 TS `FanficModeSchema = z.enum([\"canon\",\"au\",\"ooc\",\"cp\"])`。",
+        "enum": [
+          "canon",
+          "au",
+          "ooc",
+          "cp"
+        ],
+        "type": "string"
+      },
+      "GovernanceConfig": {
+        "description": "每书治理配置（book 级覆盖 project 级）。",
+        "properties": {
+          "bestOfN": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BestOfNConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "G11/371 号：多版选优（首版分数低于 minScore 时追加候选重生成）。"
+          },
+          "maxConsecutiveDebts": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GovernancePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "GovernancePolicy": {
+        "enum": [
+          "completion-first",
+          "quality-first"
+        ],
+        "type": "string"
+      },
+      "Platform": {
+        "description": "发布平台。对齐 TS `PlatformSchema = z.enum([\"tomato\",\"feilu\",\"qidian\",\"other\"])`。",
+        "enum": [
+          "tomato",
+          "feilu",
+          "qidian",
+          "other"
+        ],
+        "type": "string"
+      },
+      "RevisionGateVal": {
+        "description": "手动修订门槛。对齐 TS `type RevisionGate = \"strict\" | \"lenient\" | \"always\"`。",
+        "enum": [
+          "strict",
+          "lenient",
+          "always"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "书籍配置。对齐 TS `BookConfigSchema`。",
+    "properties": {
+      "chapterWordCount": {
+        "default": 3000,
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "createdAt": {
+        "type": "string"
+      },
+      "deadline": {
+        "description": "R51/1653 号：截止日（YYYY-MM-DD，可选；预计完成投影面）。",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fanficMode": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FanficMode"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "genre": {
+        "type": "string"
+      },
+      "governance": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GovernanceConfig"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "G3/337 号：每书质量治理方案（对齐 TS `governance`）。"
+      },
+      "id": {
+        "type": "string"
+      },
+      "language": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "maxChapterLength": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "minChapterLength": {
+        "description": "R68 批二（1710）：TS-only 顶层键镜像（BookConfigSchema.minChapterLength/\nmaxChapterLength 可选）——缺位时 Rust 经 BookConfig 写回 book.json 会\n静默丢键（跨引擎写回丢键=709 家族）。",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "parentBookId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "platform": {
+        "$ref": "#/$defs/Platform"
+      },
+      "series": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BookSeries"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "seriesId": {
+        "description": "R20/390 号：系列正典共享键（snake_case slug，指向 .inkos/series/{seriesId}.json）。",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "$ref": "#/$defs/BookStatus"
+      },
+      "targetChapters": {
+        "default": 200,
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "targetWords": {
+        "description": "R51/1653 号：全书目标字数（可选顶层，与 targetChapters 同族——不落\nwriting 段，「组织不注入」红线；存量书零迁移）。",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "title": {
+        "type": "string"
+      },
+      "updatedAt": {
+        "type": "string"
+      },
+      "writing": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BookWritingConfig"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "title",
+      "platform",
+      "genre",
+      "status",
+      "createdAt",
+      "updatedAt"
+    ],
+    "title": "BookConfig",
+    "type": "object"
+  },
+  "name": "bookConfig",
+  "nullableKeys": [
+    "deadline",
+    "fanficMode",
+    "governance",
+    "language",
+    "maxChapterLength",
+    "minChapterLength",
+    "parentBookId",
+    "series",
+    "seriesId",
+    "targetWords",
+    "writing"
+  ],
+  "probeMaximalKeys": [
+    "chapterWordCount",
+    "createdAt",
+    "deadline",
+    "fanficMode",
+    "genre",
+    "governance",
+    "id",
+    "language",
+    "maxChapterLength",
+    "minChapterLength",
+    "parentBookId",
+    "platform",
+    "series",
+    "seriesId",
+    "status",
+    "targetChapters",
+    "targetWords",
+    "title",
+    "updatedAt",
+    "writing"
+  ],
+  "probeMinimalKeys": [
+    "chapterWordCount",
+    "createdAt",
+    "genre",
+    "id",
+    "platform",
+    "status",
+    "targetChapters",
+    "title",
+    "updatedAt"
+  ],
+  "rustType": "inkos_engine::models::book::BookConfig",
+  "unknownKeys": "ignore"
+}

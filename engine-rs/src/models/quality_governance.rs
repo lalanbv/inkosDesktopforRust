@@ -78,6 +78,7 @@ impl QualityVerdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum GovernancePolicy {
     CompletionFirst,
@@ -141,6 +142,7 @@ pub fn resolve_quality_verdict(input: &QualityVerdictInput) -> QualityVerdict {
 
 /// 每书治理配置（book 级覆盖 project 级）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "export-bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
 pub struct GovernanceConfig {

@@ -146,6 +146,8 @@ fn build_studio_book_config(
     BookConfig {
         id: derive_book_id_from_title(title),
         title: title.to_string(),
+        min_chapter_length: None,
+        max_chapter_length: None,
         platform: platform
             .map(crate::models::book::normalize_platform_or_other)
             .unwrap_or(Platform::Other),

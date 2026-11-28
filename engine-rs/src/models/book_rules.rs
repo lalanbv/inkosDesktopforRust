@@ -13,6 +13,7 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct Protagonist {
     pub name: String,
@@ -25,6 +26,7 @@ pub struct Protagonist {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct GenreLock {
     pub primary: String,
@@ -35,6 +37,7 @@ pub struct GenreLock {
 /// 数值上限：number | string（对齐 TS `z.union([z.number(), z.string()])`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export, untagged))]
 pub enum HardCap {
@@ -45,6 +48,7 @@ pub enum HardCap {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct NumericalOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +60,7 @@ pub struct NumericalOverrides {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct EraConstraints {
     #[serde(default)]
@@ -73,6 +78,7 @@ pub struct EraConstraints {
     feature = "export-bindings",
     ts(export, type = "\"first\" | \"third\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum NarrativePerson {
     #[serde(rename = "first")]
     First,
@@ -83,6 +89,7 @@ pub enum NarrativePerson {
 /// 审计维度值：number | string（对齐 TS `z.union([z.number(), z.string()])`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export, untagged))]
 pub enum AuditDimension {
@@ -94,6 +101,7 @@ pub enum AuditDimension {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct BookRules {
     #[serde(default = "default_version")]

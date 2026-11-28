@@ -124,6 +124,8 @@ mod tests {
     fn book() -> BookConfig {
         BookConfig {
             series_id: None,
+            min_chapter_length: None,
+            max_chapter_length: None,
             id: "b".to_string(),
             title: "书".to_string(),
             platform: crate::models::book::Platform::Other,

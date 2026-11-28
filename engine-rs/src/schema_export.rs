@@ -297,8 +297,231 @@ fn probe_current_state_state() -> (CurrentStateState, CurrentStateState) {
     (minimal, maximal)
 }
 
+// —— R68 批二（1710）：bookRules/bookConfig/projectConfig/llmConfig 四对 ——
+
+use crate::models::book::{BookConfig, BookWritingConfig};
+use crate::models::book_rules::BookRules;
+use crate::models::project::{
+    DaemonConfig, DetectionConfig, FoundationConfig, LLMConfig, LLMCoverConfig, LLMServiceEntry,
+    ProjectConfig, WritingConfig,
+};
+use crate::models::quality_governance::GovernanceConfig;
+use crate::utils::best_of_n::BestOfNConfig;
+
+fn probe_book_rules() -> (BookRules, BookRules) {
+    let minimal = BookRules::default();
+    let maximal = BookRules {
+        protagonist: Some(Default::default()),
+        genre_lock: Some(Default::default()),
+        narrative_person: Some(crate::models::book_rules::NarrativePerson::First),
+        numerical_system_overrides: Some(Default::default()),
+        era_constraints: Some(Default::default()),
+        // skip_on_empty 键（Vec 非空才产出）：maximal 必须非空，否则落 never
+        // 候选（probe 漏配即错位——自强制登记机制对 probe 自身的咬合实证）。
+        sensitive_words: vec![String::new()],
+        fanfic_mode: Some(crate::models::book::FanficMode::Canon),
+        ..BookRules::default()
+    };
+    (minimal, maximal)
+}
+
+fn probe_book_writing_config() -> BookWritingConfig {
+    BookWritingConfig {
+        review_mode: None,
+        revision_gate: None,
+        auto_timeline_beats: None,
+        scene_beats: None,
+        volumes: None,
+    }
+}
+
+fn probe_book_config() -> (BookConfig, BookConfig) {
+    // 全部 Option 逐键参数化（漏填即落 never 候选——probe 自强制咬合）。
+    let base = |target_words: Option<u32>,
+                deadline: Option<String>,
+                language: Option<String>,
+                min_chapter_length: Option<u32>,
+                max_chapter_length: Option<u32>,
+                parent_book_id: Option<String>,
+                series_id: Option<String>,
+                fanfic_mode: Option<crate::models::book::FanficMode>,
+                series: Option<crate::models::book::BookSeries>,
+                writing: Option<BookWritingConfig>,
+                governance: Option<GovernanceConfig>| BookConfig {
+        id: String::new(),
+        title: String::new(),
+        platform: crate::models::book::Platform::Other,
+        genre: String::new(),
+        status: crate::models::book::BookStatus::Incubating,
+        target_chapters: 0,
+        chapter_word_count: 0,
+        target_words,
+        deadline,
+        language,
+        min_chapter_length,
+        max_chapter_length,
+        created_at: String::new(),
+        updated_at: String::new(),
+        parent_book_id,
+        series_id,
+        fanfic_mode,
+        series,
+        writing,
+        governance,
+    };
+    let minimal = base(
+        None, None, None, None, None, None, None, None, None, None, None,
+    );
+    let maximal = base(
+        Some(0),
+        Some(String::new()),
+        Some(String::new()),
+        Some(0),
+        Some(0),
+        Some(String::new()),
+        Some(String::new()),
+        Some(crate::models::book::FanficMode::Canon),
+        Some(crate::models::book::BookSeries {
+            name: String::new(),
+            order: 0,
+        }),
+        Some(probe_book_writing_config()),
+        Some(GovernanceConfig {
+            policy: None,
+            best_of_n: Some(BestOfNConfig::default()),
+            ..Default::default()
+        }),
+    );
+    (minimal, maximal)
+}
+
+fn probe_llm_service_entry() -> LLMServiceEntry {
+    LLMServiceEntry {
+        service: String::new(),
+        name: None,
+        base_url: None,
+        temperature: None,
+        api_format: None,
+        stream: None,
+    }
+}
+
+fn probe_llm_cover_config() -> LLMCoverConfig {
+    LLMCoverConfig {
+        service: crate::models::project::CoverService::Openai,
+        model: String::new(),
+        base_url: None,
+    }
+}
+
+fn probe_llm_config() -> (LLMConfig, LLMConfig) {
+    let base = |proxy_url: Option<String>,
+                extra: Option<std::collections::HashMap<String, serde_json::Value>>,
+                headers: Option<std::collections::HashMap<String, String>>,
+                services: Option<Vec<LLMServiceEntry>>,
+                default_model: Option<String>,
+                cover: Option<LLMCoverConfig>| LLMConfig {
+        provider: crate::models::project::LlmProvider::Custom,
+        service: String::new(),
+        config_source: crate::models::project::LlmConfigSource::Env,
+        base_url: String::new(),
+        api_key: String::new(),
+        model: String::new(),
+        proxy_url,
+        temperature: 0.0,
+        thinking_budget: 0,
+        extra,
+        headers,
+        api_format: crate::models::project::LlmApiFormat::Chat,
+        stream: true,
+        services,
+        default_model,
+        cover,
+    };
+    let minimal = base(None, None, None, None, None, None);
+    let maximal = base(
+        Some(String::new()),
+        Some(std::collections::HashMap::new()),
+        Some(std::collections::HashMap::new()),
+        Some(vec![probe_llm_service_entry()]),
+        Some(String::new()),
+        Some(probe_llm_cover_config()),
+    );
+    (minimal, maximal)
+}
+
+fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
+    let base = |detection: Option<DetectionConfig>,
+                trash: Option<crate::models::project::TrashConfig>,
+                model_overrides: Option<
+        std::collections::HashMap<String, crate::models::project::ModelOverrideValue>,
+    >|
+     -> ProjectConfig {
+        let (llm_min, _) = probe_llm_config();
+        ProjectConfig {
+            name: String::new(),
+            version: String::new(),
+            language: String::new(),
+            llm: llm_min,
+            notify: Vec::new(),
+            detection,
+            foundation: FoundationConfig { review_retries: 0 },
+            writing: WritingConfig {
+                review_retries: 0,
+                review_mode: crate::models::book::ChapterReviewModeVal::Auto,
+                revision_gate: crate::models::book::RevisionGateVal::Strict,
+            },
+            trash,
+            research_search: crate::models::project::ResearchSearchConfig {
+                enabled: false,
+                provider: crate::models::project::ResearchProvider::Tavily,
+                base_url: None,
+                api_key: Some(String::new()),
+                api_key_env: Some(String::new()),
+            },
+            model_overrides,
+            daemon: DaemonConfig {
+                schedule: crate::models::project::DaemonSchedule {
+                    radar_cron: String::new(),
+                    write_cron: String::new(),
+                },
+                max_concurrent_books: 1,
+                chapters_per_cycle: 1,
+                retry_delay_ms: 0,
+                cooldown_after_chapter_ms: 0,
+                max_chapters_per_day: 1,
+                quality_gates: crate::models::project::QualityGates {
+                    max_audit_retries: 0,
+                    pause_after_consecutive_failures: 0,
+                    retry_temperature_step: 0.0,
+                },
+            },
+        }
+    };
+    let minimal = base(None, None, None);
+    let maximal = base(
+        Some(DetectionConfig {
+            provider: crate::models::project::DetectionProvider::Custom,
+            api_url: String::new(),
+            api_key_env: String::new(),
+            threshold: 0.0,
+            enabled: false,
+            auto_rewrite: false,
+            max_retries: 0,
+            protected_names: Vec::new(),
+        }),
+        Some(crate::models::project::TrashConfig::default()),
+        Some(std::collections::HashMap::from([(
+            String::new(),
+            crate::models::project::ModelOverrideValue::Str(String::new()),
+        )])),
+    );
+    (minimal, maximal)
+}
+
 /// 登记表（配对名 ↔ Rust 类型；**新增配对必须在此登记，未登记=TS 侧红**）。
-/// 首批=1704 手工表七 schema（迁移一致性验收对象）。
+/// 首批=1704 手工表七 schema（迁移一致性验收对象）；批二=bookRules/
+/// bookConfig/projectConfig/llmConfig 四对（无手工表——交叉规则+快照守卫）。
 pub fn registry() -> Vec<SchemaParityEntry> {
     let (m_min, m_max) = probe_state_manifest();
     let (h_min, h_max) = probe_hook_record();
@@ -307,6 +530,10 @@ pub fn registry() -> Vec<SchemaParityEntry> {
     let (rs_min, rs_max) = probe_chapter_summaries_state();
     let (f_min, f_max) = probe_current_state_fact();
     let (st_min, st_max) = probe_current_state_state();
+    let (br_min, br_max) = probe_book_rules();
+    let (bc_min, bc_max) = probe_book_config();
+    let (pc_min, pc_max) = probe_project_config();
+    let (llm_min, llm_max) = probe_llm_config();
     vec![
         entry::<StateManifest>(
             "manifest",
@@ -349,6 +576,30 @@ pub fn registry() -> Vec<SchemaParityEntry> {
             "inkos_engine::models::runtime_state::CurrentStateState",
             &st_min,
             &st_max,
+        ),
+        entry::<BookRules>(
+            "bookRules",
+            "inkos_engine::models::book_rules::BookRules",
+            &br_min,
+            &br_max,
+        ),
+        entry::<BookConfig>(
+            "bookConfig",
+            "inkos_engine::models::book::BookConfig",
+            &bc_min,
+            &bc_max,
+        ),
+        entry::<ProjectConfig>(
+            "projectConfig",
+            "inkos_engine::models::project::ProjectConfig",
+            &pc_min,
+            &pc_max,
+        ),
+        entry::<LLMConfig>(
+            "llmConfig",
+            "inkos_engine::models::project::LLMConfig",
+            &llm_min,
+            &llm_max,
         ),
     ]
 }

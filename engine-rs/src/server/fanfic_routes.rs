@@ -403,6 +403,8 @@ pub async fn fanfic_init(
     let book = BookConfig {
         id: crate::server::book_create_routes::derive_book_id_from_title_pub(title),
         title: title.to_string(),
+        min_chapter_length: None,
+        max_chapter_length: None,
         platform: parsed
             .get("platform")
             .and_then(Value::as_str)

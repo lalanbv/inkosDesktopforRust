@@ -38,6 +38,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { ZodTypeAny } from "zod";
+import { BookRulesSchema } from "../models/book-rules.js";
+import { BookConfigSchema } from "../models/book.js";
+import { LLMConfigSchema, ProjectConfigSchema } from "../models/project.js";
 import {
   ChapterSummariesStateSchema,
   ChapterSummaryRowSchema,
@@ -51,7 +54,19 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const goldenDir = join(here, "golden");
 
-/** 配对表（手工登记一次；新增对象不登记即红——施工图「配对表」原案）。 */
+/** 配对表（手工登记一次；新增对象不登记即红——施工图「配对表」原案）。
+ * 首批=1704 手工表七 schema（迁移一致）；批二=R68 四对（交叉规则+快照守卫，
+ * 无手工表——migration-consistency 断言只对首批运行）。 */
+const HAND_TABLE_PAIRS = new Set([
+  "manifest",
+  "hookRecord",
+  "hooksState",
+  "chapterSummaryRow",
+  "chapterSummariesState",
+  "currentStateFact",
+  "currentStateState",
+]);
+
 const PAIRINGS: Record<string, ZodTypeAny> = {
   manifest: StateManifestSchema,
   hookRecord: HookRecordSchema,
@@ -60,6 +75,10 @@ const PAIRINGS: Record<string, ZodTypeAny> = {
   chapterSummariesState: ChapterSummariesStateSchema,
   currentStateFact: CurrentStateFactSchema,
   currentStateState: CurrentStateStateSchema,
+  bookRules: BookRulesSchema,
+  bookConfig: BookConfigSchema,
+  projectConfig: ProjectConfigSchema,
+  llmConfig: LLMConfigSchema,
 };
 
 type Columns = { always: string[]; conditional: string[]; never: string[] };
@@ -96,6 +115,8 @@ const handTable = readJson(
 const baseline = readJson(join(goldenDir, "schema-parity-baseline.json")) as {
   unknownKeyPolicy: Array<{ pair: string; rust: string; ts: string; reason: string }>;
   nullability: Array<{ scope: string; reason: string }>;
+  surfaceExemptions?: Array<{ pair: string; tsOnly: string[]; reason: string }>;
+  crossRuleExemptions?: Array<{ pair: string; rule: string; keys: string[]; reason: string }>;
 };
 
 /** schema 节点是否容 null（type 数组含 "null" 或 anyOf 含 null 臂）。 */
@@ -146,14 +167,25 @@ describe("R68 schema parity（跨语言键面机械对拍）", () => {
       ]);
 
       // —— 交叉规则（与手工表头注释同源，两腿同表各自断）——————
+      // R1/R2/R4 各有 baseline 登记通道（crossRuleExemptions/surfaceExemptions
+      // ——豁免必须带 reason，只许收缩）。
+      const crossExemptKeys = (rule: string) =>
+        (baseline.crossRuleExemptions ?? [])
+          .filter((e) => e.pair === name && e.rule.split("/").includes(rule))
+          .flatMap((e) => e.keys);
+
       it("R1: ts.required ⊆ rust.always", () => {
+        const exempt = new Set(crossExemptKeys("R1") ?? []);
         for (const key of ts.required) {
+          if (exempt.has(key)) continue;
           expect(rust.columns.always).toContain(key);
         }
       });
 
       it("R2: rust.conditional ⊆ ts.optional", () => {
+        const exempt = new Set(crossExemptKeys("R2") ?? []);
         for (const key of rust.columns.conditional) {
+          if (exempt.has(key)) continue;
           expect(ts.optional).toContain(key);
         }
       });
@@ -165,9 +197,16 @@ describe("R68 schema parity（跨语言键面机械对拍）", () => {
       });
 
       it("R4: 表面相等（always∪conditional == required∪optional；never == absent）", () => {
-        expect([...rustKeys].sort()).toEqual(
-          [...new Set([...ts.required, ...ts.optional])].sort(),
+        const tsSurface = new Set([...ts.required, ...ts.optional]);
+        const exemptTsOnly = new Set(
+          (baseline.surfaceExemptions ?? [])
+            .filter((e) => e.pair === name)
+            .flatMap((e) => e.tsOnly),
         );
+        expect(
+          [...rustKeys].sort(),
+          `R4 键面差：rustOnly=${[...rustKeys].filter((k) => !tsSurface.has(k)).sort()} tsOnly=${[...tsSurface].filter((k) => !rustKeys.has(k) && !exemptTsOnly.has(k)).sort()}`,
+        ).toEqual([...tsSurface].filter((k) => !exemptTsOnly.has(k)).sort());
         expect(rust.columns.never).toEqual(ts.absent);
       });
 
@@ -199,8 +238,9 @@ describe("R68 schema parity（跨语言键面机械对拍）", () => {
         expect(baseline.nullability.length).toBeGreaterThan(0);
       });
 
-      // —— 迁移一致（验收原文：自动矩阵与 1704 手工表逐格相同）——————
-      it("迁移一致：rust 三列 == 手工表 rust 列（逐格）", () => {
+      // —— 迁移一致（验收原文：自动矩阵与 1704 手工表逐格相同；仅首批七对，
+      // 批二四对无手工表=交叉规则+快照守卫）——————
+      it.skipIf(!HAND_TABLE_PAIRS.has(name))("迁移一致：rust 三列 == 手工表 rust 列（逐格）", () => {
         const hand = handTable.files[name];
         expect(hand, `手工表缺 ${name}`).toBeDefined();
         expect(rust.columns.always).toEqual([...hand.rust.always].sort());
@@ -208,7 +248,7 @@ describe("R68 schema parity（跨语言键面机械对拍）", () => {
         expect(rust.columns.never).toEqual([...hand.rust.never].sort());
       });
 
-      it("迁移一致：ts 三列 == 手工表 ts 列（逐格）", () => {
+      it.skipIf(!HAND_TABLE_PAIRS.has(name))("迁移一致：ts 三列 == 手工表 ts 列（逐格）", () => {
         const hand = handTable.files[name]!;
         expect(ts.required).toEqual([...hand.ts.required].sort());
         expect(ts.optional).toEqual([...hand.ts.optional].sort());

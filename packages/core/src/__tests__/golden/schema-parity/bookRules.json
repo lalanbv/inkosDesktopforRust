@@ -1,0 +1,303 @@
+{
+  "columns": {
+    "always": [
+      "additionalAuditDimensions",
+      "allowedDeviations",
+      "chapterTypesOverride",
+      "enableFullCastTracking",
+      "fatigueWordsOverride",
+      "prohibitions",
+      "version"
+    ],
+    "conditional": [
+      "eraConstraints",
+      "fanficMode",
+      "genreLock",
+      "narrativePerson",
+      "numericalSystemOverrides",
+      "protagonist",
+      "sensitiveWords"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "AuditDimension": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "审计维度值：number | string（对齐 TS `z.union([z.number(), z.string()])`）。"
+      },
+      "EraConstraints": {
+        "properties": {
+          "enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "period": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "FanficMode": {
+        "description": "同人模式。对齐 TS `FanficModeSchema = z.enum([\"canon\",\"au\",\"ooc\",\"cp\"])`。",
+        "enum": [
+          "canon",
+          "au",
+          "ooc",
+          "cp"
+        ],
+        "type": "string"
+      },
+      "GenreLock": {
+        "properties": {
+          "forbidden": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "primary": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "HardCap": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "数值上限：number | string（对齐 TS `z.union([z.number(), z.string()])`）。"
+      },
+      "NarrativePerson": {
+        "description": "叙事人称。对齐 TS `z.enum([\"first\",\"third\"])`。",
+        "enum": [
+          "first",
+          "third"
+        ],
+        "type": "string"
+      },
+      "NumericalOverrides": {
+        "properties": {
+          "hardCap": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HardCap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resourceTypes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Protagonist": {
+        "properties": {
+          "behavioralConstraints": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "personalityLock": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "书籍规则（book_rules.md 的结构化规则面）。",
+    "properties": {
+      "additionalAuditDimensions": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/AuditDimension"
+        },
+        "type": "array"
+      },
+      "allowedDeviations": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "chapterTypesOverride": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enableFullCastTracking": {
+        "default": false,
+        "type": "boolean"
+      },
+      "eraConstraints": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EraConstraints"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "fanficMode": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FanficMode"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "fatigueWordsOverride": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "genreLock": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenreLock"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "narrativePerson": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/NarrativePerson"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "numericalSystemOverrides": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/NumericalOverrides"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prohibitions": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "protagonist": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Protagonist"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "sensitiveWords": {
+        "description": "R64/1700 号：自定义敏感词表（逐行一词；与 fatigue_words_override 同族解析）。\n空表=仅内置词表（analyze_sensitive_words 的 custom_words 接线点）。\nfork 自有增强用 skip_on_empty（同族 Vec 恒产出是 1.x shim 默认行为的\n忠实镜像；shim 无此键——空表缺省、非空才产出，leaf.json 冻结形态不破）。",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "version": {
+        "default": "1.0",
+        "type": "string"
+      }
+    },
+    "title": "BookRules",
+    "type": "object"
+  },
+  "name": "bookRules",
+  "nullableKeys": [
+    "eraConstraints",
+    "fanficMode",
+    "genreLock",
+    "narrativePerson",
+    "numericalSystemOverrides",
+    "protagonist"
+  ],
+  "probeMaximalKeys": [
+    "additionalAuditDimensions",
+    "allowedDeviations",
+    "chapterTypesOverride",
+    "enableFullCastTracking",
+    "eraConstraints",
+    "fanficMode",
+    "fatigueWordsOverride",
+    "genreLock",
+    "narrativePerson",
+    "numericalSystemOverrides",
+    "prohibitions",
+    "protagonist",
+    "sensitiveWords",
+    "version"
+  ],
+  "probeMinimalKeys": [
+    "additionalAuditDimensions",
+    "allowedDeviations",
+    "chapterTypesOverride",
+    "enableFullCastTracking",
+    "fatigueWordsOverride",
+    "prohibitions",
+    "version"
+  ],
+  "rustType": "inkos_engine::models::book_rules::BookRules",
+  "unknownKeys": "ignore"
+}

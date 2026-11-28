@@ -432,6 +432,8 @@ mod retry_tests {
     fn test_book() -> crate::models::book::BookConfig {
         crate::models::book::BookConfig {
             series_id: None,
+            min_chapter_length: None,
+            max_chapter_length: None,
             id: "b".to_string(),
             title: "t".to_string(),
             platform: crate::models::book::Platform::Other,
