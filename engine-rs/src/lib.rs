@@ -39,7 +39,11 @@ pub mod play_parser;
 pub mod play_runner;
 pub mod production;
 pub mod prompts;
+// R68：JSON Schema 单源导出（schemars+probe 序列化面→golden/schema-parity/）；
+// feature 门控——默认构建零成本（schemars 不进默认依赖图，沿 export-bindings 先例）。
 pub mod references;
+#[cfg(feature = "schema-export")]
+pub mod schema_export;
 pub mod server;
 pub mod skills;
 pub mod state;

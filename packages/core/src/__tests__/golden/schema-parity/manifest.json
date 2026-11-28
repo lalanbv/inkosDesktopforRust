@@ -1,0 +1,70 @@
+{
+  "columns": {
+    "always": [
+      "language",
+      "lastAppliedChapter",
+      "migrationWarnings",
+      "projectionVersion",
+      "schemaVersion"
+    ],
+    "conditional": [],
+    "never": []
+  },
+  "jsonSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "状态清单（schemaVersion 固定 2）。",
+    "properties": {
+      "language": {
+        "type": "string"
+      },
+      "lastAppliedChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "migrationWarnings": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "projectionVersion": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "schemaVersion": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "language",
+      "lastAppliedChapter",
+      "projectionVersion"
+    ],
+    "title": "StateManifest",
+    "type": "object"
+  },
+  "name": "manifest",
+  "nullableKeys": [],
+  "probeMaximalKeys": [
+    "language",
+    "lastAppliedChapter",
+    "migrationWarnings",
+    "projectionVersion",
+    "schemaVersion"
+  ],
+  "probeMinimalKeys": [
+    "language",
+    "lastAppliedChapter",
+    "migrationWarnings",
+    "projectionVersion",
+    "schemaVersion"
+  ],
+  "rustType": "inkos_engine::models::runtime_state::StateManifest",
+  "unknownKeys": "ignore"
+}

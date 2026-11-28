@@ -58,6 +58,23 @@ const steps = [
         // R61 出口立案 (a)/1695 号：跨腿路由 parity 机械守卫（1693 全仓扫机制化
         // ——新不对称 exit 1，基线表含 1693 定性的惰性/单腿设计项）。
         ["route-parity", ["node", ["scripts/check-route-parity.mjs"]]],
+        // R68（1708 号）：跨语言 schema 键面机械对拍——zod→JSON Schema vs
+        // schemars+probe 生成面（golden/schema-parity/），迁移一致=1704 手工表
+        // 逐格；serde 面新鲜度由 verify:engine-bindings 的 schema-export 腿咬。
+        [
+          "schema-parity",
+          [
+            "pnpm",
+            [
+              "--filter",
+              "@actalk/inkos-core",
+              "exec",
+              "vitest",
+              "run",
+              "src/__tests__/schema-parity.test.ts",
+            ],
+          ],
+        ],
       ]),
 ];
 

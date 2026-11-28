@@ -1,0 +1,61 @@
+{
+  "_comment": [
+    "R68 schema-parity 豁免基线（只许收缩，沿 1664 号惯例）。",
+    "比较器 = packages/core/src/__tests__/schema-parity.test.ts（TS 面推导 + 交叉规则）",
+    "+ engine-rs/tests/golden_schema_parity_diff.rs（Rust 面同读）；",
+    "Rust 生成面 = engine-rs/src/schema_export.rs（schemars+probe→golden/schema-parity/<Name>.json）。",
+    "每条豁免必须带 reason（语义不等价但有意为之的差异，或不可表示面）；",
+    "两腿对齐后逐条删除（如补 deny_unknown_fields / 放宽 TS strict）。",
+    "新增配对未登记（registry+PAIRINGS+本表）即红——1704 手工表惯例机械化。"
+  ],
+  "unknownKeyPolicy": [
+    {
+      "pair": "manifest",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "TS strict 拒未知键、serde 默认忽略——消费端容错姿态（1704/1429 家族教训：TS strict 面对产品引擎写入必须逐键容错，键面由交叉规则+迁移一致锁死，未知键本身不允许出现）"
+    },
+    {
+      "pair": "hookRecord",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "同 manifest：TS strict / serde 默认的有意不对称；statusRaw（rust never）由交叉规则 R3 钉死不进 TS 面"
+    },
+    {
+      "pair": "hooksState",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "同 manifest"
+    },
+    {
+      "pair": "chapterSummaryRow",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "同 manifest"
+    },
+    {
+      "pair": "chapterSummariesState",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "同 manifest"
+    },
+    {
+      "pair": "currentStateFact",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "同 manifest"
+    },
+    {
+      "pair": "currentStateState",
+      "rust": "ignore",
+      "ts": "deny",
+      "reason": "同 manifest"
+    }
+  ],
+  "nullability": [
+    {
+      "scope": "conditionalKeys",
+      "reason": "Rust Option+skip_serializing_if 的 schema 面容 null（Option=T|null）而 TS optional 只容缺席不收 null——实际写入面 skip_none 恒不产 null，观测面等价；nullability 交叉规则只咬 always 键（如 currentStateFact.validUntilChapter 双腿同 nullable）"
+    }
+  ]
+}

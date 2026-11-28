@@ -63,5 +63,29 @@ if (tsFiles.length === 0) {
   process.exit(1);
 }
 
+// 3) R68：schema-parity 生成面新鲜度门（feature `schema-export`：schemars
+//    + probe 序列化面 → golden/schema-parity/*.json；漂移=serde 面改了没
+//    重导出，重导出走 INKOS_SCHEMA_EXPORT_WRITE=1，见 schema_export.rs）。
+const schemaResult = spawnSync(
+  "cargo",
+  [
+    "test",
+    `--manifest-path=${manifestPath}`,
+    "--features=schema-export",
+    "--lib",
+    "--",
+    "schema_export",
+  ],
+  { stdio: "inherit", env: process.env },
+);
+if (schemaResult.status !== 0) {
+  process.stderr.write(
+    "FAIL: cargo test --features schema-export -- schema_export exited non-zero — schema-parity 生成面漂移（serde 面改了没重导出？）\n",
+  );
+  process.exit(schemaResult.status ?? 1);
+}
+
 const seconds = ((Date.now() - started) / 1000).toFixed(1);
-process.stderr.write(`OK: ${tsFiles.length} bindings 导出全绿（${seconds}s）\n`);
+process.stderr.write(
+  `OK: ${tsFiles.length} bindings + schema-parity 新鲜度全绿（${seconds}s）\n`,
+);

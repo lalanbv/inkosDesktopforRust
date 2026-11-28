@@ -1,0 +1,225 @@
+{
+  "columns": {
+    "always": [
+      "expectedPayoff",
+      "hookId",
+      "lastAdvancedChapter",
+      "notes",
+      "startChapter",
+      "status",
+      "type"
+    ],
+    "conditional": [
+      "advancedCount",
+      "coreHook",
+      "dependsOn",
+      "halfLifeChapters",
+      "kind",
+      "payoffTiming",
+      "paysOffInArc",
+      "promoted"
+    ],
+    "never": [
+      "statusRaw"
+    ]
+  },
+  "jsonSchema": {
+    "$defs": {
+      "HookKind": {
+        "description": "R23/393 号：伏笔类型规范分类（≤7 类不做数量战，对标蛙趣 8 类伏笔\n生命周期的取精版）。可选字段——存量 hook 无 kind 完全兼容（零迁移）；\n新 hook 由 settler/architect 产出到 `hook_kind.rs` 别名表归一化。",
+        "enum": [
+          "promise",
+          "suspense",
+          "crisis",
+          "artifact",
+          "information",
+          "emotion",
+          "worldview"
+        ],
+        "type": "string"
+      },
+      "HookPayoffTiming": {
+        "description": "伏笔回收节奏。对齐 TS 5 值枚举。",
+        "enum": [
+          "immediate",
+          "near-term",
+          "mid-arc",
+          "slow-burn",
+          "endgame"
+        ],
+        "type": "string"
+      },
+      "HookStatus": {
+        "description": "伏笔状态。对齐 TS `\"open\" | \"progressing\" | \"deferred\" | \"resolved\" | \"superseded\"`。",
+        "oneOf": [
+          {
+            "enum": [
+              "progressing",
+              "deferred",
+              "resolved"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "superseded",
+            "description": "805 号：显式撤回终态（对齐 TS harness v2 撤回生命周期）——前提被作者批准的\n设定/修订明确撤回，记录保留原内容+撤回依据供历史查证，不再是活跃正典或未来承诺；\n终态不可变（后续 upsert 忽略、resolve/defer 拒绝），且不得撤回 resolved 历史。",
+            "type": "string"
+          },
+          {
+            "const": "open",
+            "description": "默认变体；反序列化未知值（如 \"pressured\"、\"near_payoff\"）落入此处，\n原文由 [`HookRecord::status_raw`] 保留。",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "伏笔记录（持久化行）。\n\n`Deserialize` 为手写实现：status 原文（\"pressured\" 等非枚举值）归一化进枚举的\n同时保留到 `status_raw`，判定链仍可读原文（见字段注释）。",
+    "properties": {
+      "advancedCount": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "coreHook": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "dependsOn": {
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "expectedPayoff": {
+        "default": "",
+        "type": "string"
+      },
+      "halfLifeChapters": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "hookId": {
+        "type": "string"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HookKind"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "R23/393 号：规范类型分类（可选；存量无 kind 兼容，零迁移）。"
+      },
+      "lastAdvancedChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "notes": {
+        "default": "",
+        "type": "string"
+      },
+      "payoffTiming": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HookPayoffTiming"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "paysOffInArc": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "promoted": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "startChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "status": {
+        "$ref": "#/$defs/HookStatus"
+      },
+      "statusRaw": {
+        "description": "原始状态串（markdown/DB 单元格里的原文，如 \"pressured\"、\"near_payoff\"）。\n\nTS `StoredHook.status` 是 string，`recycleThreshold` / `isRecycleTerminalStatus`\n等回收判定直接吃原文；Rust 侧 `status` 归一化为 4 值枚举会丢掉这些非枚举值，\n因此用本字段保留原文，判定链经 [`crate::utils::hook_lifecycle::hook_status_text`]\n读取（空串时回退枚举规范名）。526 号：完全不序列化——TS StoredHook 无此键，\n原文只在内存判定链流转；反序列化走 default 空串（可由 status 重导出）。",
+        "type": "string",
+        "writeOnly": true
+      },
+      "type": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "hookId",
+      "startChapter",
+      "type",
+      "status",
+      "lastAdvancedChapter"
+    ],
+    "title": "HookRecord",
+    "type": "object"
+  },
+  "name": "hookRecord",
+  "nullableKeys": [
+    "advancedCount",
+    "coreHook",
+    "dependsOn",
+    "halfLifeChapters",
+    "kind",
+    "payoffTiming",
+    "paysOffInArc",
+    "promoted"
+  ],
+  "probeMaximalKeys": [
+    "advancedCount",
+    "coreHook",
+    "dependsOn",
+    "expectedPayoff",
+    "halfLifeChapters",
+    "hookId",
+    "kind",
+    "lastAdvancedChapter",
+    "notes",
+    "payoffTiming",
+    "paysOffInArc",
+    "promoted",
+    "startChapter",
+    "status",
+    "type"
+  ],
+  "probeMinimalKeys": [
+    "expectedPayoff",
+    "hookId",
+    "lastAdvancedChapter",
+    "notes",
+    "startChapter",
+    "status",
+    "type"
+  ],
+  "rustType": "inkos_engine::models::runtime_state::HookRecord",
+  "unknownKeys": "ignore"
+}

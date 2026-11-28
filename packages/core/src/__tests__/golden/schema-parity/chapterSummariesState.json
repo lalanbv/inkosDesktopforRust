@@ -1,0 +1,92 @@
+{
+  "columns": {
+    "always": [
+      "rows"
+    ],
+    "conditional": [],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "ChapterSummaryRow": {
+        "description": "章节摘要行（持久化；比 chapter_cadence 的输入行字段更全）。",
+        "properties": {
+          "chapter": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "chapterType": {
+            "default": "",
+            "type": "string"
+          },
+          "characters": {
+            "default": "",
+            "type": "string"
+          },
+          "conflictLevel": {
+            "description": "R2/359 号：张力评分（1–10）。writer 从 settle 输出的 TENSION_METRICS\n节解析后程序化注入——不进 LLM 的 delta JSON 模板，缺省 None 不渲染\n（skip_serializing_if 对齐 TS undefined 丢键语义）。",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "events": {
+            "default": "",
+            "type": "string"
+          },
+          "hookActivity": {
+            "default": "",
+            "type": "string"
+          },
+          "mood": {
+            "default": "",
+            "type": "string"
+          },
+          "revealLevel": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stateChanges": {
+            "default": "",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "rows": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/ChapterSummaryRow"
+        },
+        "type": "array"
+      }
+    },
+    "title": "ChapterSummariesState",
+    "type": "object"
+  },
+  "name": "chapterSummariesState",
+  "nullableKeys": [],
+  "probeMaximalKeys": [
+    "rows"
+  ],
+  "probeMinimalKeys": [
+    "rows"
+  ],
+  "rustType": "inkos_engine::models::runtime_state::ChapterSummariesState",
+  "unknownKeys": "ignore"
+}

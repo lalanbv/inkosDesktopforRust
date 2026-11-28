@@ -10,6 +10,7 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StateManifest {
     pub schema_version: u32, // z.literal(2)
@@ -23,6 +24,7 @@ pub struct StateManifest {
 /// 伏笔状态。对齐 TS `"open" | "progressing" | "deferred" | "resolved" | "superseded"`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[cfg_attr(
     feature = "export-bindings",
     ts(
@@ -51,6 +53,7 @@ pub enum HookStatus {
 /// 伏笔回收节奏。对齐 TS 5 值枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[cfg_attr(
     feature = "export-bindings",
     ts(
@@ -77,6 +80,7 @@ pub enum HookPayoffTiming {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum HookKind {
     Promise,
@@ -95,6 +99,7 @@ pub enum HookKind {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HookRecord {
     pub hook_id: String,
@@ -208,6 +213,7 @@ impl<'de> Deserialize<'de> for HookRecord {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub struct HooksState {
     #[serde(default)]
     pub hooks: Vec<HookRecord>,
@@ -217,6 +223,7 @@ pub struct HooksState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChapterSummaryRow {
     pub chapter: u32,
@@ -239,6 +246,7 @@ pub struct ChapterSummaryRow {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub struct ChapterSummariesState {
     #[serde(default)]
     pub rows: Vec<ChapterSummaryRow>,
@@ -248,6 +256,7 @@ pub struct ChapterSummariesState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentStateFact {
     pub subject: String,
@@ -289,6 +298,7 @@ pub fn facts_at(facts: &[CurrentStateFact], chapter: u32) -> Vec<&CurrentStateFa
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentStateState {
     pub chapter: u32,

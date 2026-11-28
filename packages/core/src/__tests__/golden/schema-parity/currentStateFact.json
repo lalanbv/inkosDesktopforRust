@@ -1,0 +1,78 @@
+{
+  "columns": {
+    "always": [
+      "object",
+      "predicate",
+      "sourceChapter",
+      "subject",
+      "validFromChapter",
+      "validUntilChapter"
+    ],
+    "conditional": [],
+    "never": []
+  },
+  "jsonSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "当前状态事实（SPO 三元组 + 章节有效性）。",
+    "properties": {
+      "object": {
+        "type": "string"
+      },
+      "predicate": {
+        "type": "string"
+      },
+      "sourceChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "subject": {
+        "type": "string"
+      },
+      "validFromChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "validUntilChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "subject",
+      "predicate",
+      "object",
+      "validFromChapter",
+      "sourceChapter"
+    ],
+    "title": "CurrentStateFact",
+    "type": "object"
+  },
+  "name": "currentStateFact",
+  "nullableKeys": [
+    "validUntilChapter"
+  ],
+  "probeMaximalKeys": [
+    "object",
+    "predicate",
+    "sourceChapter",
+    "subject",
+    "validFromChapter",
+    "validUntilChapter"
+  ],
+  "probeMinimalKeys": [
+    "object",
+    "predicate",
+    "sourceChapter",
+    "subject",
+    "validFromChapter",
+    "validUntilChapter"
+  ],
+  "rustType": "inkos_engine::models::runtime_state::CurrentStateFact",
+  "unknownKeys": "ignore"
+}
