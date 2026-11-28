@@ -305,6 +305,15 @@ export function docxDocumentXml(
  * word/document.xml → word/styles.xml）。 */
 export const DOCX_CONTENT_TYPES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>';
 
+/**
+ * R66/1711：EPUB 最小样式（正文字族 CJK 回退栈/行高/段首缩进/标题层级）——
+ * 与 engine-rs build_epub 的 OEBPS/style.css **同值常量**（Rust 侧
+ * `EPUB_STYLE_CSS`；两腿产物结构不同形〔epub-gen-memory vs 手写 stored-zip〕，
+ * 条目集 duel 不可比——腿内结构断言覆盖）。⚠ R72 边界：排版令牌单源未建，
+ * 硬编码，令牌落地时收敛为令牌消费面（v12 §2.5 修订原文）。
+ */
+export const EPUB_STYLE_CSS = "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n";
+
 export const DOCX_RELS_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
 
 export const DOCX_STYLES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style></w:styles>';
@@ -348,7 +357,16 @@ export async function buildExportArtifact(
       epubChapters.push({ title, content: html });
     }
     const epubInstance = new EPub(
-      { title: book.title, lang: book.language === "en" ? "en" : "zh-CN" },
+      {
+        title: book.title,
+        lang: book.language === "en" ? "en" : "zh-CN",
+        // R66/1711：EPUB 最小样式（正文字族 CJK 回退/行高/段首缩进/标题层级）
+        // ——与 engine-rs build_epub 的 OEBPS/style.css 同值常量（两腿产物
+        // 结构不同形〔epub-gen-memory vs 手写 stored-zip〕，条目集 duel 不可比
+        // ——腿内结构断言覆盖，见变更记录）。⚠ R72 边界：排版令牌单源未建，
+        // 此处硬编码，令牌落地时收敛。
+        css: EPUB_STYLE_CSS,
+      },
       epubChapters,
     );
     return {

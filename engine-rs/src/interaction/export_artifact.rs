@@ -790,8 +790,14 @@ impl StoredZipWriter {
     }
 }
 
+/// EPUB 最小样式（R66/1711）：正文字族（CJK 回退栈）、行高、段首缩进、标题
+/// 层级——两腿（Rust build_epub / TS epub-gen-memory `css` 选项）同值常量；
+/// ⚠ R72 边界：排版令牌单源未建，此处硬编码，令牌落地时收敛为令牌消费面。
+pub const EPUB_STYLE_CSS: &str = "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n";
+
 /// EPUB 3 最小结构：mimetype（首位 stored）→ container.xml → OEBPS/content.opf
-/// → OEBPS/nav.xhtml → 章节 xhtml。
+/// → OEBPS/nav.xhtml → 章节 xhtml + style.css（R66：样式 part，OPF manifest
+/// 引用 + 章节头 link）。
 fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, String)]) -> Vec<u8> {
     let mut zip = StoredZipWriter::new();
     zip.add("mimetype", b"application/epub+zip");
@@ -839,6 +845,7 @@ fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, Strin
             "  </metadata>\n",
             "  <manifest>\n",
             "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n",
+            "    <item id=\"style\" href=\"style.css\" media-type=\"text/css\"/>\n",
             "{chapter_items}  </manifest>\n",
             "  <spine>\n{spine_items}  </spine>\n",
             "</package>\n",
@@ -870,7 +877,7 @@ fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, Strin
             concat!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
                 "<html xmlns=\"http://www.w3.org/1999/xhtml\">\n",
-                "  <head><title>{title}</title></head>\n",
+                "  <head><title>{title}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n",
                 "  <body>\n{body}\n  </body>\n",
                 "</html>\n",
             ),
@@ -883,6 +890,7 @@ fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, Strin
         );
     }
 
+    zip.add("OEBPS/style.css", EPUB_STYLE_CSS.as_bytes());
     zip.finish()
 }
 
@@ -1061,6 +1069,74 @@ mod tests {
             panic!("expected SourceMismatch even for subset export, got {error:?}");
         };
         assert_eq!(m.missing_chapter_numbers, vec![2]);
+    }
+
+    /// R66/1711：EPUB 结构校验扩展——样式 part 在位、OPF manifest 引用、
+    /// 章节 head link、样式内容为共享常量、mimetype 恒首位。
+    #[test]
+    fn epub_includes_style_part_referenced_by_manifest_and_chapters() {
+        let bytes = build_epub(
+            "测试书",
+            "zh-CN",
+            "b1",
+            &[("第一章".to_string(), "<p>正文段落。</p>".to_string())],
+        );
+        let entries = stored_zip_entry_names(&bytes);
+        assert_eq!(
+            entries.first(),
+            Some(&"mimetype".to_string()),
+            "mimetype 恒首位（EPUB 规范）：{entries:?}"
+        );
+        assert!(
+            entries.iter().any(|n| n == "OEBPS/style.css"),
+            "样式 part 应在位：{entries:?}"
+        );
+        let entry = |name: &str| stored_zip_entry_bytes(&bytes, name);
+        let opf = String::from_utf8(entry("OEBPS/content.opf")).unwrap();
+        assert!(
+            opf.contains("<item id=\"style\" href=\"style.css\" media-type=\"text/css\"/>"),
+            "OPF manifest 应引用样式 part：{opf}"
+        );
+        let chapter = String::from_utf8(entry("OEBPS/chapter1.xhtml")).unwrap();
+        assert!(
+            chapter.contains("<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>"),
+            "章节 head 应 link 样式表：{chapter}"
+        );
+        let css = String::from_utf8(entry("OEBPS/style.css")).unwrap();
+        assert_eq!(css, EPUB_STYLE_CSS, "样式内容=共享常量");
+    }
+
+    /// stored zip 本地文件头扫描：条目名清单（R66 测试助手——StoredZipWriter
+    /// 无 extra/无 descriptor，30 字节定长头）。
+    fn stored_zip_entry_names(bytes: &[u8]) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut i = 0usize;
+        while i + 30 <= bytes.len() && bytes[i..i + 4] == 0x0403_4B50u32.to_le_bytes() {
+            let name_len = u16::from_le_bytes([bytes[i + 26], bytes[i + 27]]) as usize;
+            let size =
+                u32::from_le_bytes([bytes[i + 18], bytes[i + 19], bytes[i + 20], bytes[i + 21]])
+                    as usize;
+            names.push(String::from_utf8_lossy(&bytes[i + 30..i + 30 + name_len]).into_owned());
+            i += 30 + name_len + size;
+        }
+        names
+    }
+
+    /// 按名取条目内容（本地头扫描，同 [`stored_zip_entry_names`] 形态）。
+    fn stored_zip_entry_bytes(bytes: &[u8], want: &str) -> Vec<u8> {
+        let mut i = 0usize;
+        while i + 30 <= bytes.len() && bytes[i..i + 4] == 0x0403_4B50u32.to_le_bytes() {
+            let name_len = u16::from_le_bytes([bytes[i + 26], bytes[i + 27]]) as usize;
+            let size =
+                u32::from_le_bytes([bytes[i + 18], bytes[i + 19], bytes[i + 20], bytes[i + 21]])
+                    as usize;
+            let name = String::from_utf8_lossy(&bytes[i + 30..i + 30 + name_len]).into_owned();
+            if name == want {
+                return bytes[i + 30 + name_len..i + 30 + name_len + size].to_vec();
+            }
+            i += 30 + name_len + size;
+        }
+        panic!("条目 {want} 不在位");
     }
 
     /// 1678 号：同章双形态的择优不依赖目录顺序——显式列表正着给、倒着给，胜者都是正典。

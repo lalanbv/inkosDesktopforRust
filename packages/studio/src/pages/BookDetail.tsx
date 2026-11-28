@@ -157,7 +157,6 @@ interface BookData {
 }
 
 type ReviseMode = "spot-fix" | "polish" | "rewrite" | "rework" | "anti-detect";
-type ExportFormat = "txt" | "md" | "epub";
 
 interface Nav {
   toDashboard: () => void;
@@ -316,8 +315,6 @@ export function BookDetail({
     },
     [bookId, settingsWordCount, settingsTargetChapters, settingsStatus],
   );
-  const [exportFormat, setExportFormat] = useState<ExportFormat>("txt");
-  const [exportApprovedOnly, setExportApprovedOnly] = useState(false);
   const [bookActionPending, setBookActionPending] = useState<string | null>(null);
   // Auto (pipeline self-reviews) vs manual (write the draft and stop; you
   // run audit / revise / approve as checkpoint actions). This is scoped to
@@ -1132,45 +1129,8 @@ export function BookDetail({
             <Wand2 size={14} />
             {bookActionPending === "compose" ? t("common.loading") : t("book.composeNext")}
           </button>
-          <div className="flex items-center gap-2">
-            <select
-              aria-label={t("common.exportFormat")}
-              value={exportFormat}
-              onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
-              className="px-2 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg border border-border/50 outline-none"
-            >
-              <option value="txt">TXT</option>
-              <option value="md">MD</option>
-              <option value="epub">EPUB</option>
-            </select>
-            <label className="flex items-center gap-1.5 text-xs font-bold text-muted-foreground cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={exportApprovedOnly}
-                onChange={(e) => setExportApprovedOnly(e.target.checked)}
-                className="rounded border-border/50"
-              />
-              {t("book.approvedOnly")}
-            </label>
-            <button
-              onClick={async () => {
-                try {
-                  const data = await fetchJson<{ path?: string; chapters?: number }>(`/books/${bookId}/export-save`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ format: exportFormat, approvedOnly: exportApprovedOnly }),
-                  });
-                  notify(`${t("common.exportSuccess")} ${data.path ?? ""} (${data.chapters ?? 0} ${t("dash.chapters")})`);
-                } catch (e) {
-                  notifyError("Export failed")(e);
-                }
-              }}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-all border border-border/50"
-            >
-              <Download size={14} />
-              {t("book.export")}
-            </button>
-          </div>
+          {/* R66/1711：旧三格式导出下拉退役（R50/1645 号 ExportPreviewCard
+              五格式预览面为统一导出入口；export-save 端点保留供 CLI/测试消费）。 */}
       </div>
 
       {/* Book Settings */}

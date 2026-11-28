@@ -119,6 +119,7 @@ const strings = {
   // Chapter Reader
   "reader.backToList": { zh: "返回列表", en: "Back to List" },
   "reader.chapterList": { zh: "章节列表", en: "Chapter List" },
+  "reader.print": { zh: "打印", en: "Print" },
   "reader.characters": { zh: "字符", en: "characters" },
   "reader.edit": { zh: "编辑", en: "Edit" },
   "reader.preview": { zh: "预览", en: "Preview" },

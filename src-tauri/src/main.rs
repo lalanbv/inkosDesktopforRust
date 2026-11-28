@@ -201,6 +201,17 @@ fn build_main_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             Some("CmdOrCtrl+N"),
         )?)
+        // R66：打印双入口的壳侧入口——wry 的 print() 仅 macOS（Tauri 文档
+        // 「Currently only supported on macOS on wry」）；其他平台降级
+        // eval("window.print()")（Tauri 文档称该路径全平台可用，真壳未取证
+        // ——R59a 清单验证）。前端消费 print.css 纯阅读版式。
+        .item(&MenuItem::with_id(
+            app,
+            "menu:print",
+            "打印…",
+            true,
+            Some("CmdOrCtrl+P"),
+        )?)
         .build()?;
 
     // 编辑菜单交给系统预置（webview 内复制粘贴/全选由 macOS 自动补齐）
@@ -636,6 +647,22 @@ fn main() {
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
+            // R66：打印走壳能力面（不经 webview 命令注册表）——macOS 用 wry
+            // print()（NSPrintOperation）；其他平台降级 eval("window.print()")。
+            if event.id().as_ref() == "menu:print" {
+                #[cfg(target_os = "macos")]
+                {
+                    if let Err(e) = window.print() {
+                        eprintln!("[main] wry print 失败，降级 window.print: {e:#}");
+                        let _ = window.eval("window.print()");
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = window.eval("window.print()");
+                }
+                return;
+            }
             let _ = window.emit("menu://command", event.id().as_ref());
         })
         .build(tauri::generate_context!())

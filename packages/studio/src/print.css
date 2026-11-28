@@ -1,0 +1,70 @@
+/*
+ * R66（1711 号）：打印样式表——阅读视图「存储为 PDF」纯版式面。
+ *
+ * 双入口（v12 §2.5 修订）：浏览器 window.print()；壳内原生菜单「打印…」
+ * → wry print()（macOS）——两者共用本表。WKWebView 硬约束（v11 施工图）：
+ * 页幅由打印对话框选（不依赖 @page size）；不用页边距盒（页码另置）；
+ * 避头尾用 line-break: strict；标点间隙压缩不做（WebKit 未实现
+ * text-spacing-trim）；章起分页 break-before: page。
+ *
+ * ⚠ R72 边界：排版令牌单源未建——字号/行高/缩进/字族在此硬编码；R72 落地
+ * 时本表改为令牌消费面（v12 修订原文「打印样式表与 EPUB 样式改为消费 R72
+ * 的排版令牌」）。
+ */
+
+@media print {
+  /* 页面基调：去暗色与装饰底色（壳的 dark 主题不能带进纸面）。 */
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  /* 壳 chrome 隐藏：侧栏（aside）/页头（header）/骨架屏与托盘元素。
+     阅读工具条与字数页脚用 print:hidden 工具类在组件面隐藏。 */
+  aside,
+  header,
+  [data-slot="skeleton-sidebar"],
+  [data-slot="skeleton-header"] {
+    display: none !important;
+  }
+
+  /* 纯阅读版式：CJK 避头尾 + 段首缩进 + 行高（v11 WKWebView 约束表）。 */
+  article.prose p {
+    line-break: strict;
+    text-indent: 2em;
+    line-height: 1.9 !important;
+    font-size: 12pt !important;
+    color: #111111 !important;
+    margin-bottom: 0.8em !important;
+    /* 首字装饰与暗色主题装饰不进纸面。 */
+    color-adjust: exact;
+  }
+
+  article.prose p::first-letter {
+    color: #111111 !important;
+    font-weight: inherit !important;
+  }
+
+  /* 章起分页：阅读视图当前单章（从本页起打印）；按卷多章渲染的批量面
+     （reader-chapter-block 序列）预置 break-before——多章打印随后续轮
+     （R59a 反馈驱动）。 */
+  .reader-chapter-block,
+  article.prose {
+    break-before: page;
+  }
+
+  article.prose h1,
+  article.prose h2,
+  article.prose h3 {
+    break-after: avoid;
+    color: #111111 !important;
+  }
+
+  /* 链接去装饰（存储为 PDF 的纸面不需要超链接观感）。 */
+  a,
+  a:hover {
+    text-decoration: none !important;
+    color: inherit !important;
+  }
+}

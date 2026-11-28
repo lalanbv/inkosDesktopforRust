@@ -26,6 +26,7 @@ import {
   Pencil,
   Save,
   Eye,
+  Printer,
 } from "lucide-react";
 
 interface ChapterData {
@@ -242,7 +243,18 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
           </span>
         </nav>
 
-        <div className="flex gap-2">
+        {/* R66：打印双入口的浏览器侧入口（壳内另有文件菜单「打印…」→ wry
+            print()，macOS）——window.print 走 @media print 纯阅读版式（print.css）。
+            工具条本身 print:hidden 不进纸面。 */}
+        <div className="flex gap-2 print:hidden">
+          <button
+            onClick={() => window.print()}
+            data-testid="reader-print"
+            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-foreground hover:bg-secondary/80 transition-all border border-border/50"
+          >
+            <Printer size={14} />
+            {t("reader.print")}
+          </button>
           <button
             onClick={() => nav.toBook(bookId)}
             className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-foreground hover:bg-secondary/80 transition-all border border-border/50"
@@ -372,7 +384,7 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
           </article>
         )}
 
-        <footer className="mt-24 pt-12 border-t border-border/20 flex flex-col items-center gap-6 text-center">
+        <footer className="mt-24 pt-12 border-t border-border/20 flex flex-col items-center gap-6 text-center print:hidden">
           <div className="flex items-center gap-4 text-xs font-medium text-muted-foreground">
              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary/50">
                <Type size={14} className="text-primary/60" />

@@ -68,3 +68,30 @@ describe("export source-mismatch golden vectors (shared with engine-rs)", () => 
     });
   }
 });
+
+/**
+ * R66/1711：EPUB 最小样式 part 结构断言（腿内自洽——epub-gen-memory 与
+ * Rust build_epub 产物结构不同形，条目集 duel 不可比；两腿断言各自的
+ * style.css 在位 + OPF manifest 引用 + css 内容=共享常量）。
+ */
+describe("epub style part (R66/1711)", () => {
+  it("css 选项注入为 OEBPS/style.css 且 OPF manifest 引用、内容=共享常量", async () => {
+    const { EPub } = await import("epub-gen-memory");
+    const { EPUB_STYLE_CSS } = await import("../interaction/export-artifact.js");
+    const JSZip = (await import("jszip")).default;
+    const epub = new EPub(
+      { title: "测试书", lang: "zh-CN", css: EPUB_STYLE_CSS },
+      [{ title: "第一章", content: "<p>正文段落。</p>" }],
+    );
+    const bytes = await epub.genEpub();
+    const zip = await JSZip.loadAsync(bytes);
+    const names = Object.keys(zip.files);
+    const cssEntry = names.find((n) => n.endsWith(".css"));
+    expect(cssEntry, `应含 css 条目：${names.join(",")}`).toBeDefined();
+    const css = await zip.files[cssEntry!].async("string");
+    expect(css).toBe(EPUB_STYLE_CSS);
+    const opfEntry = names.find((n) => n.endsWith(".opf"))!;
+    const opf = await zip.files[opfEntry].async("string");
+    expect(opf).toContain('id="css" href="style.css" media-type="text/css"');
+  });
+});
