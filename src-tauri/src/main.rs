@@ -351,6 +351,9 @@ fn main() {
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        // R69：外链转系统浏览器（Rust 侧专用；capabilities 不授 opener 权限，
+        // 前端不可触达——shell_nav.rs ③）。
+        .plugin(tauri_plugin_opener::init())
         // P2-2：main 窗口状态记忆（退出保存 bounds+maximized，启动恢复）。
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -478,6 +481,29 @@ fn main() {
                 }
             });
             install_signal_hooks(cleanup);
+
+            // =========================================================
+            // R69：主窗口代码创建（此前由 tauri.conf.json app.windows 声明式
+            // 创建——WindowConfig 无导航/新窗口/下载三类处理器入口，迁移到
+            // shell_nav::build_app_window 统一挂载；窗口状态记忆插件对代码
+            // 创建的窗口同样生效）。必须在 spawn_sidecar_task 之前（auto 启动
+            // 路径消费 get_webview_window("main")）。
+            // =========================================================
+            app.manage(inkos_desktop::shell_nav::DownloadTargets::default());
+            if let Err(e) = inkos_desktop::shell_nav::build_app_window(
+                &app_handle,
+                inkos_desktop::shell_nav::WindowSpec {
+                    label: "main",
+                    url: tauri::WebviewUrl::App("index.html".into()),
+                    title: "inkosDesktop".into(),
+                    width: 1280.0,
+                    height: 800.0,
+                    min_size: None,
+                    policy: inkos_desktop::shell_nav::WindowPolicy::Main,
+                },
+            ) {
+                eprintln!("[main] 主窗口创建失败: {e:#}");
+            }
 
             // =========================================================
             // M3b（解 C2）：读 projects.json → 决策启动模式

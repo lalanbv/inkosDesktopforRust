@@ -11,6 +11,8 @@ pub mod plugin;
 pub mod project;
 pub mod projects;
 pub mod secrets;
+// R69：壳侧导航/新窗口/下载三类处理器+窗口代码创建收敛（真壳验收随 R59a）。
+pub mod shell_nav;
 pub mod supervisor;
 pub mod updater;
 pub mod util;

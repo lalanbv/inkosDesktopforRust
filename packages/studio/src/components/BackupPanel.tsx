@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson, invalidateApiPaths } from "../hooks/use-api";
 import { tr } from "../lib/app-language";
+import { downloadResponseAsFile } from "../lib/download-blob";
 
 interface Preview {
   readonly fileCount: number;
@@ -99,8 +100,26 @@ export function BackupPanel() {
     }
   };
 
-  const doExport = () => {
-    window.open(`${location.origin}/api/v1/backup/export`, "_blank");
+  // R69：`window.open` 在壳内被新窗口处理器拒绝创建窗口（回环 URL 不转外开）
+  // ——回环 API 面改走 fetch blob + `<a download>`（与 ExportPreviewCard 导出
+  // 同通道；浏览器直连形态本就是浏览器默认下载行为）。
+  const doExport = async () => {
+    try {
+      const response = await fetch(`${location.origin}/api/v1/backup/export`);
+      if (!response.ok) {
+        setNotice({
+          text: tr(`导出失败（${response.status}）`, `Export failed (${response.status})`),
+          error: true,
+        });
+        return;
+      }
+      await downloadResponseAsFile(response, "inkos-backup.tar.gz");
+    } catch (error) {
+      setNotice({
+        text: error instanceof Error ? error.message : String(error),
+        error: true,
+      });
+    }
   };
 
   const onFile = (file: File) => runExclusive(async () => {

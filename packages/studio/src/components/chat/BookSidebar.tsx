@@ -9,6 +9,7 @@ import { tr } from "../../lib/app-language";
 import { PanelRightClose, PanelRightOpen, ArrowLeft, Loader2, Pencil, Save, X } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { cjk } from "@streamdown/cjk";
+import { sdLinkComponents } from "../../lib/sd-link-components";
 import { ProgressSection } from "../sidebar/ProgressSection";
 import { FoundationSection } from "../sidebar/FoundationSection";
 import { SummarySection } from "../sidebar/SummarySection";
@@ -63,10 +64,16 @@ function renderTruthBody(
         )}
       </p>
     ) : (
-      <Streamdown plugins={streamdownPlugins} mode="static">{stateBody}</Streamdown>
+      <Streamdown plugins={streamdownPlugins} mode="static" components={sdLinkComponents}>
+        {stateBody}
+      </Streamdown>
     );
   }
-  return <Streamdown plugins={streamdownPlugins} mode="static">{content}</Streamdown>;
+  return (
+    <Streamdown plugins={streamdownPlugins} mode="static" components={sdLinkComponents}>
+      {content}
+    </Streamdown>
+  );
 }
 
 export function ArtifactView({ bookId }: { readonly bookId: string }) {

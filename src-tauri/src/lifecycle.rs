@@ -461,11 +461,20 @@ pub fn show_main_window(app: &AppHandle) {
         Some(u) => tauri::WebviewUrl::External(u),
         None => tauri::WebviewUrl::App("index.html".into()),
     };
-    match tauri::WebviewWindowBuilder::new(app, "main", target)
-        .title("inkosDesktop")
-        .inner_size(1280.0, 800.0)
-        .build()
-    {
+    // R69：重建走统一 builder（导航/新窗口/下载三类处理器+关拖放——与 setup
+    // 主窗同源，不得各自另起 WebviewWindowBuilder 使处理器静默缺位）。
+    match crate::shell_nav::build_app_window(
+        app,
+        crate::shell_nav::WindowSpec {
+            label: "main",
+            url: target,
+            title: "inkosDesktop".into(),
+            width: 1280.0,
+            height: 800.0,
+            min_size: None,
+            policy: crate::shell_nav::WindowPolicy::Main,
+        },
+    ) {
         Ok(_) => eprintln!("[lifecycle] show_main_window: 主窗口已重建"),
         Err(e) => eprintln!("[lifecycle] show_main_window: 重建主窗口失败: {e:#}"),
     }

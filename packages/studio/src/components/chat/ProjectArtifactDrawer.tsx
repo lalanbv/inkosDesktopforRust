@@ -4,6 +4,7 @@ import { AlertCircle, Loader2, Pencil, Save, X } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { fetchJson } from "../../hooks/use-api";
 import { tr } from "../../lib/app-language";
+import { sdLinkComponents } from "../../lib/sd-link-components";
 import { useChatStore } from "../../store/chat";
 
 interface ProjectArtifactPayload {
@@ -198,7 +199,11 @@ export function ProjectArtifactDrawer() {
               </pre>
             ) : (
               <article className="prose prose-neutral dark:prose-invert max-w-none text-[16px] leading-8 prose-headings:font-semibold prose-h1:text-[26px] prose-h2:text-[22px] prose-h3:text-[19px] prose-p:my-4 prose-li:my-1 prose-pre:whitespace-pre-wrap">
-                <Streamdown plugins={streamdownPlugins} mode="static">
+                <Streamdown
+                  plugins={streamdownPlugins}
+                  mode="static"
+                  components={sdLinkComponents}
+                >
                   {previewContent}
                 </Streamdown>
               </article>

@@ -12,6 +12,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
+# R69：外链转系统浏览器（shell_nav.rs Rust 侧专用——capabilities 不授 opener
+# 权限，前端不可触达，施工图 ③「只在壳侧 Rust 代码调用」）。
+tauri-plugin-opener = "2"
 # M3b：项目目录选择对话框（Rust 侧 DialogExt，不经 webview ACL）。
 tauri-plugin-dialog = "2"
 # P2-2：窗口状态记忆（位置/尺寸/最大化，退出保存、启动恢复）。

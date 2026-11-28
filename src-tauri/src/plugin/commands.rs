@@ -2,7 +2,7 @@
 
 use crate::plugin::{PluginManager, PluginMetadata};
 use std::sync::Arc;
-use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, State, WebviewUrl};
 use tokio::sync::Mutex;
 
 /// 应用状态（插件管理器）
@@ -24,16 +24,23 @@ pub fn open_manager_window(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("settings.html".into()))
-        // 1009 号：窗口标题为用户直显面，随桌面壳 locale 双语输出。
-        .title(crate::locale::pick(
-            "inkosDesktop · 插件管理",
-            "inkosDesktop · Plugin Manager",
-        ))
-        .inner_size(720.0, 560.0)
-        .min_inner_size(480.0, 360.0)
-        .build()
-        .map_err(|e| format!("创建插件管理窗口失败: {e}"))?;
+    // R69：统一 builder（AppOnly 策略=只放行应用协议；导航/新窗口/下载
+    // 处理器与关拖放由 shell_nav 挂载）。
+    crate::shell_nav::build_app_window(
+        app,
+        crate::shell_nav::WindowSpec {
+            label: LABEL,
+            url: WebviewUrl::App("settings.html".into()),
+            // 1009 号：窗口标题为用户直显面，随桌面壳 locale 双语输出。
+            title: crate::locale::pick("inkosDesktop · 插件管理", "inkosDesktop · Plugin Manager")
+                .into(),
+            width: 720.0,
+            height: 560.0,
+            min_size: Some((480.0, 360.0)),
+            policy: crate::shell_nav::WindowPolicy::AppOnly,
+        },
+    )
+    .map_err(|e| format!("创建插件管理窗口失败: {e}"))?;
     Ok(())
 }
 

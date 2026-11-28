@@ -24,6 +24,7 @@ import {
   useState,
 } from "react";
 import { Streamdown } from "streamdown";
+import { sdLinkComponents } from "../../lib/sd-link-components";
 
 import { Shimmer } from "./shimmer";
 
@@ -216,7 +217,7 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown plugins={streamdownPlugins}>{children}</Streamdown>
+      <Streamdown plugins={streamdownPlugins} components={sdLinkComponents}>{children}</Streamdown>
     </CollapsibleContent>
   )
 );

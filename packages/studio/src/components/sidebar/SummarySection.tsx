@@ -6,6 +6,7 @@ import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
 import { useChatStore } from "../../store/chat";
 import { fetchJson } from "../../hooks/use-api";
+import { sdLinkComponents } from "../../lib/sd-link-components";
 import { SidebarCard } from "./SidebarCard";
 import { tr } from "../../lib/app-language";
 import {
@@ -69,7 +70,11 @@ export function SummarySection({ bookId }: SummarySectionProps) {
     <>
       {worldOverview && (
         <SidebarCard title={tr("世界观", "World")}>
-          <Streamdown className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
+          <Streamdown
+            className={SIDEBAR_MD_CLASS}
+            plugins={streamdownPlugins}
+            components={sdLinkComponents}
+          >
             {worldOverview}
           </Streamdown>
           {openFull}
