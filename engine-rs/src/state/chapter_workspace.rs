@@ -259,7 +259,9 @@ fn plan_path(book_dir: &str, chapter_number: u32) -> String {
     )
 }
 
-fn versions_dir(book_dir: &str, chapter_number: u32) -> String {
+/// 版本目录（`{book_dir}/chapters/.versions/{pad4}`）。R67/1712 起路由层
+/// （versions stats/prune 全书枚举与 file_len 定位）同用此单源。
+pub(crate) fn versions_dir(book_dir: &str, chapter_number: u32) -> String {
     join_path(
         &join_path(book_dir, "chapters"),
         &format!(".versions/{}", pad_chapter(chapter_number)),

@@ -1,0 +1,632 @@
+{
+  "$comment": "R67/1712：版本保留计划共享 golden 向量（三参数并集：近 N 份全留+旧版按 UTC 日聚合+每章硬上限；两条不变量）。期望值由 TS 生产函数 versionPrunePlan 派生（一次性派生脚本，契约测试样例须生产派生纪律）；core __tests__/version-prune.test.ts golden 段与 engine-rs tests/golden_version_prune_diff.rs 读同一文件逐例断言——Rust 漂移即红即修。错误用例的 expectedError 两腿逐字同文。",
+  "cases": [
+    {
+      "name": "daily-aggregation-basic",
+      "params": {
+        "keepRecent": 2,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225603000_manual_00000000-0000-4000-8000-000000000003",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:03.000Z",
+          "characterCount": 103
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312001000_revision_00000000-0000-4000-8000-000000000001",
+          "source": "revision",
+          "createdAt": "2026-01-02T00:00:01.000Z",
+          "characterCount": 101
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767312001000_revision_00000000-0000-4000-8000-000000000001",
+              "1767225603000_manual_00000000-0000-4000-8000-000000000003",
+              "1767225602000_agent_00000000-0000-4000-8000-000000000002"
+            ],
+            "deleteIds": [
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 3,
+          "deleteCount": 1
+        }
+      }
+    },
+    {
+      "name": "keep-recent-full-retention",
+      "params": {
+        "keepRecent": 5,
+        "maxPerChapter": 5,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312001000_agent_00000000-0000-4000-8000-000000000001",
+          "source": "agent",
+          "createdAt": "2026-01-02T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767398401000_revision_00000000-0000-4000-8000-000000000001",
+          "source": "revision",
+          "createdAt": "2026-01-03T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767484801000_restore_00000000-0000-4000-8000-000000000001",
+          "source": "restore",
+          "createdAt": "2026-01-04T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767571201000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-05T00:00:01.000Z",
+          "characterCount": 101
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767571201000_manual_00000000-0000-4000-8000-000000000001",
+              "1767484801000_restore_00000000-0000-4000-8000-000000000001",
+              "1767398401000_revision_00000000-0000-4000-8000-000000000001",
+              "1767312001000_agent_00000000-0000-4000-8000-000000000001",
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": []
+          }
+        ],
+        "totals": {
+          "keepCount": 5,
+          "deleteCount": 0
+        }
+      }
+    },
+    {
+      "name": "structure-invariant",
+      "params": {
+        "keepRecent": 2,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_structure_00000000-0000-4000-8000-000000000001",
+          "source": "structure",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_manual_00000000-0000-4000-8000-000000000002",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225603000_agent_00000000-0000-4000-8000-000000000003",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:03.000Z",
+          "characterCount": 103
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312001000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-02T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312002000_manual_00000000-0000-4000-8000-000000000002",
+          "source": "manual",
+          "createdAt": "2026-01-02T00:00:02.000Z",
+          "characterCount": 102
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767312002000_manual_00000000-0000-4000-8000-000000000002",
+              "1767312001000_manual_00000000-0000-4000-8000-000000000001",
+              "1767225603000_agent_00000000-0000-4000-8000-000000000003",
+              "1767225601000_structure_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": [
+              "1767225602000_manual_00000000-0000-4000-8000-000000000002"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 4,
+          "deleteCount": 1
+        }
+      }
+    },
+    {
+      "name": "floor-invariant",
+      "params": {
+        "keepRecent": 0,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 2
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312003000_manual_00000000-0000-4000-8000-000000000003",
+          "source": "manual",
+          "createdAt": "2026-01-02T00:00:03.000Z",
+          "characterCount": 103
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767312003000_manual_00000000-0000-4000-8000-000000000003",
+              "1767225602000_agent_00000000-0000-4000-8000-000000000002"
+            ],
+            "deleteIds": [
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 2,
+          "deleteCount": 1
+        }
+      }
+    },
+    {
+      "name": "floor-beyond-aggregation",
+      "params": {
+        "keepRecent": 0,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 2
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312003000_manual_00000000-0000-4000-8000-000000000003",
+          "source": "manual",
+          "createdAt": "2026-01-02T00:00:03.000Z",
+          "characterCount": 103
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312004000_agent_00000000-0000-4000-8000-000000000004",
+          "source": "agent",
+          "createdAt": "2026-01-02T00:00:04.000Z",
+          "characterCount": 104
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767312004000_agent_00000000-0000-4000-8000-000000000004",
+              "1767312003000_manual_00000000-0000-4000-8000-000000000003",
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": []
+          }
+        ],
+        "totals": {
+          "keepCount": 3,
+          "deleteCount": 0
+        }
+      }
+    },
+    {
+      "name": "hard-cap",
+      "params": {
+        "keepRecent": 2,
+        "maxPerChapter": 3,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312001000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-02T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312002000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-02T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767398401000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-03T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767398402000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-03T00:00:02.000Z",
+          "characterCount": 102
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767398402000_agent_00000000-0000-4000-8000-000000000002",
+              "1767398401000_manual_00000000-0000-4000-8000-000000000001",
+              "1767312002000_agent_00000000-0000-4000-8000-000000000002"
+            ],
+            "deleteIds": [
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+              "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+              "1767312001000_manual_00000000-0000-4000-8000-000000000001"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 3,
+          "deleteCount": 3
+        }
+      }
+    },
+    {
+      "name": "hard-cap-keeps-structure",
+      "params": {
+        "keepRecent": 1,
+        "maxPerChapter": 1,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_structure_00000000-0000-4000-8000-000000000001",
+          "source": "structure",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_manual_00000000-0000-4000-8000-000000000002",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225603000_agent_00000000-0000-4000-8000-000000000003",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:03.000Z",
+          "characterCount": 103
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225604000_manual_00000000-0000-4000-8000-000000000004",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:04.000Z",
+          "characterCount": 104
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767225604000_manual_00000000-0000-4000-8000-000000000004",
+              "1767225601000_structure_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": [
+              "1767225602000_manual_00000000-0000-4000-8000-000000000002",
+              "1767225603000_agent_00000000-0000-4000-8000-000000000003"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 2,
+          "deleteCount": 2
+        }
+      }
+    },
+    {
+      "name": "multi-chapter",
+      "params": {
+        "keepRecent": 1,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 2,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 2,
+          "id": "1767225602000_manual_00000000-0000-4000-8000-000000000002",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": []
+          },
+          {
+            "chapterNumber": 2,
+            "keepIds": [
+              "1767225602000_manual_00000000-0000-4000-8000-000000000002",
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": []
+          }
+        ],
+        "totals": {
+          "keepCount": 4,
+          "deleteCount": 0
+        }
+      }
+    },
+    {
+      "name": "tie-break-same-timestamp",
+      "params": {
+        "keepRecent": 1,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767225600000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225600000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "characterCount": 102
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767312001000_revision_00000000-0000-4000-8000-000000000001",
+          "source": "revision",
+          "createdAt": "2026-01-02T00:00:01.000Z",
+          "characterCount": 101
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767312001000_revision_00000000-0000-4000-8000-000000000001",
+              "1767225600000_manual_00000000-0000-4000-8000-000000000001"
+            ],
+            "deleteIds": [
+              "1767225600000_agent_00000000-0000-4000-8000-000000000002"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 2,
+          "deleteCount": 1
+        }
+      }
+    },
+    {
+      "name": "disordered-input",
+      "params": {
+        "keepRecent": 2,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [
+        {
+          "chapterNumber": 1,
+          "id": "1767312001000_revision_00000000-0000-4000-8000-000000000001",
+          "source": "revision",
+          "createdAt": "2026-01-02T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225601000_manual_00000000-0000-4000-8000-000000000001",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:01.000Z",
+          "characterCount": 101
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225603000_manual_00000000-0000-4000-8000-000000000003",
+          "source": "manual",
+          "createdAt": "2026-01-01T00:00:03.000Z",
+          "characterCount": 103
+        },
+        {
+          "chapterNumber": 1,
+          "id": "1767225602000_agent_00000000-0000-4000-8000-000000000002",
+          "source": "agent",
+          "createdAt": "2026-01-01T00:00:02.000Z",
+          "characterCount": 102
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "chapterNumber": 1,
+            "keepIds": [
+              "1767312001000_revision_00000000-0000-4000-8000-000000000001",
+              "1767225603000_manual_00000000-0000-4000-8000-000000000003",
+              "1767225602000_agent_00000000-0000-4000-8000-000000000002"
+            ],
+            "deleteIds": [
+              "1767225601000_manual_00000000-0000-4000-8000-000000000001"
+            ]
+          }
+        ],
+        "totals": {
+          "keepCount": 3,
+          "deleteCount": 1
+        }
+      }
+    },
+    {
+      "name": "empty-list",
+      "params": {
+        "keepRecent": 2,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [],
+      "expected": {
+        "chapters": [],
+        "totals": {
+          "keepCount": 0,
+          "deleteCount": 0
+        }
+      }
+    },
+    {
+      "name": "err-min-keep-zero",
+      "params": {
+        "keepRecent": 1,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 0
+      },
+      "versions": [],
+      "expectedError": "Invalid prune params: minKeepPerChapter must be an integer >= 1"
+    },
+    {
+      "name": "err-keep-recent-negative",
+      "params": {
+        "keepRecent": -1,
+        "maxPerChapter": 4,
+        "minKeepPerChapter": 1
+      },
+      "versions": [],
+      "expectedError": "Invalid prune params: keepRecent must be an integer >= 0"
+    },
+    {
+      "name": "err-max-below-min",
+      "params": {
+        "keepRecent": 1,
+        "maxPerChapter": 0,
+        "minKeepPerChapter": 1
+      },
+      "versions": [],
+      "expectedError": "Invalid prune params: maxPerChapter must be an integer >= minKeepPerChapter"
+    }
+  ]
+}

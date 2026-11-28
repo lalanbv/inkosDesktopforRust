@@ -125,6 +125,9 @@ import {
   deleteLatestChapter,
   executeEditTransaction,
   listChapterVersions,
+  versionPrunePlan,
+  VersionPruneParamsError,
+  type VersionPruneInput,
   readChapterPlanDocument,
   readChapterUserBrief,
   readChapterVersion,
@@ -3514,6 +3517,130 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
     } finally {
       await releaseLock();
+    }
+  });
+
+  // --- R67/1712 版本保留（首版恒 dry-run：只报告不清理，存量书零行为变化） ---
+  //
+  // 共享契约（engine-rs books_state_routes.rs versions_stats/versions_prune 镜像）：
+  // GET …/versions/stats?keepRecent=&maxPerChapter=&minKeepPerChapter= 与
+  // POST …/versions/prune（body 同三参数）。参数经 versionPrunePlan 校验
+  // （VersionPruneParamsError → 400，消息两腿同文、校验顺序同位——三全缺落
+  // minKeep 消息）；字节=stat.size（文件字节数）；deletableBytes=deleteIds
+  // 集合字节和。prune 响应额外 executed:false + reason；同输入同计划
+  // （dry-run 确定性由共享 golden 向量双端钉死）。默认值按施工图「等磁盘
+  // 占用反馈后再定」——不发明默认，三参数显式传入。
+
+  const versionPruneStats = async (
+    bookId: string,
+    params: { keepRecent: unknown; maxPerChapter: unknown; minKeepPerChapter: unknown },
+  ) => {
+    const bookDir = state.bookDir(bookId);
+    const versionsRoot = join(bookDir, "chapters", ".versions");
+    const dirEntries = await readdir(versionsRoot).catch(() => [] as string[]);
+    const chapterNumbers = dirEntries
+      .filter((entry) => /^\d+$/.test(entry))
+      .map((entry) => Number(entry))
+      .filter((n) => Number.isInteger(n) && n >= 1)
+      .sort((a, b) => a - b);
+    const totals = { versionCount: 0, totalBytes: 0, keepCount: 0, deleteCount: 0, deletableBytes: 0 };
+    const chapters: Array<{
+      chapterNumber: number;
+      versionCount: number;
+      bytes: number;
+      keepIds: string[];
+      deleteIds: string[];
+      deletableBytes: number;
+    }> = [];
+    const pruneInputs: VersionPruneInput[] = [];
+    const bytesById = new Map<string, number>();
+    for (const chapterNumber of chapterNumbers) {
+      const dir = join(versionsRoot, String(chapterNumber).padStart(4, "0"));
+      const versions = await listChapterVersions(bookDir, chapterNumber);
+      let bytes = 0;
+      for (const version of versions) {
+        const size = await stat(join(dir, `${version.id}.md`)).then((s) => s.size).catch(() => 0);
+        bytes += size;
+        bytesById.set(version.id, size);
+        pruneInputs.push({
+          chapterNumber: version.chapterNumber,
+          id: version.id,
+          source: version.source,
+          createdAt: version.createdAt,
+          characterCount: version.characterCount,
+        });
+      }
+      chapters.push({ chapterNumber, versionCount: versions.length, bytes, keepIds: [], deleteIds: [], deletableBytes: 0 });
+      totals.versionCount += versions.length;
+      totals.totalBytes += bytes;
+    }
+    const plan = versionPrunePlan(pruneInputs, {
+      keepRecent: params.keepRecent as number,
+      maxPerChapter: params.maxPerChapter as number,
+      minKeepPerChapter: params.minKeepPerChapter as number,
+    });
+    const planByChapter = new Map(plan.chapters.map((chapter) => [chapter.chapterNumber, chapter]));
+    // 空章（目录在但零有效版本）plan 无此章——不进响应（与 Rust 侧查表同形）。
+    const enriched: typeof chapters = [];
+    for (const row of chapters) {
+      const chapterPlan = planByChapter.get(row.chapterNumber);
+      if (!chapterPlan) continue;
+      row.keepIds = [...chapterPlan.keepIds];
+      row.deleteIds = [...chapterPlan.deleteIds];
+      row.deletableBytes = row.deleteIds.reduce((sum, id) => sum + (bytesById.get(id) ?? 0), 0);
+      totals.keepCount += row.keepIds.length;
+      totals.deleteCount += row.deleteIds.length;
+      totals.deletableBytes += row.deletableBytes;
+      enriched.push(row);
+    }
+    return {
+      bookId,
+      params: {
+        keepRecent: params.keepRecent,
+        maxPerChapter: params.maxPerChapter,
+        minKeepPerChapter: params.minKeepPerChapter,
+      },
+      totals,
+      chapters: enriched,
+    };
+  };
+
+  app.get("/api/v1/books/:id/versions/stats", async (c) => {
+    try {
+      const payload = await versionPruneStats(c.req.param("id"), {
+        keepRecent: Number(c.req.query("keepRecent")),
+        maxPerChapter: Number(c.req.query("maxPerChapter")),
+        minKeepPerChapter: Number(c.req.query("minKeepPerChapter")),
+      });
+      return c.json(payload);
+    } catch (e) {
+      if (e instanceof VersionPruneParamsError) return c.json({ error: e.message }, 400);
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  });
+
+  app.post("/api/v1/books/:id/versions/prune", async (c) => {
+    // TS c.req.json().catch(() => ({})) 惯例：无效 JSON 视同缺参数 → 400。
+    let body: Record<string, unknown> = {};
+    try {
+      body = await c.req.json<Record<string, unknown>>();
+    } catch {
+      body = {};
+    }
+    try {
+      const payload = await versionPruneStats(c.req.param("id"), {
+        keepRecent: body.keepRecent,
+        maxPerChapter: body.maxPerChapter,
+        minKeepPerChapter: body.minKeepPerChapter,
+      });
+      return c.json({
+        executed: false,
+        reason: "first version reports only; no versions are deleted",
+        ...payload,
+      });
+    } catch (e) {
+      if (e instanceof VersionPruneParamsError) return c.json({ error: e.message }, 400);
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
     }
   });
 

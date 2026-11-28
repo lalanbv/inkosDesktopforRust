@@ -21,4 +21,5 @@ pub mod state_bootstrap;
 pub mod store;
 pub mod trash;
 pub mod validator;
+pub mod version_prune;
 pub mod volumes;

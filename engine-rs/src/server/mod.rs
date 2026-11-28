@@ -504,6 +504,15 @@ pub fn router_books(
             "/api/v1/books/:id/chapters/:num/versions/:versionId/restore",
             post(books_state_routes::restore_chapter_version).with_state(books.clone()),
         )
+        // R67/1712 号：版本保留统计与清理计划（首版恒 dry-run 只报告不清理）。
+        .route(
+            "/api/v1/books/:id/versions/stats",
+            get(books_state_routes::versions_stats).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/:id/versions/prune",
+            post(books_state_routes::versions_prune).with_state(books.clone()),
+        )
         // R48a/1641 号：章节结构操作三事务（staging 两相原子 + revision 乐观并发）。
         .route(
             "/api/v1/books/:id/chapters/:num/split",

@@ -43,6 +43,16 @@ pub trait StateStore: Send + Sync {
 
     /// 路径是否存在（文件或目录）。
     async fn exists(&self, path: &str) -> Result<bool>;
+
+    /// 文件字节长度；文件不存在 → None。默认实现读全文计长（`String::len`
+    /// = UTF-8 字节数）——版本统计这类「本来就要读内容」的报告面够用；
+    /// 大文件消费方可覆写为 metadata 直查（当前无此需求，零实现方负担）。
+    async fn file_len(&self, path: &str) -> Result<Option<u64>> {
+        Ok(self
+            .read_to_string(path)
+            .await?
+            .map(|content| content.len() as u64))
+    }
 }
 
 /// 生产实现：基于 `tokio::fs` 操作真实磁盘。

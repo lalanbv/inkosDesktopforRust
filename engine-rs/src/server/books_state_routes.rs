@@ -28,6 +28,11 @@
 //!   错误 404（含非法 id）
 //! - `POST .../versions/:versionId/restore`（L3291）：版本恢复经
 //!   chapter-replace 事务 + SSE chapter:restored；错误 500
+//! - `GET /books/:id/versions/stats`（L3464 后，R67/1712）：全书版本保留
+//!   统计+计划（数量/字节/keep-delete 清单）；三参数显式传入，缺/非法 →
+//!   400（VersionPruneParamsError 消息两腿同文、校验顺序同位）
+//! - `POST /books/:id/versions/prune`（同上）：恒 dry-run `executed:false`
+//!   + reason——首版只报告不清理，存量书零行为变化
 //! - `DELETE .../chapters/:num`（L3324）：deleteLatestChapter（trash 保留 +
 //!   回滚链）；错误 400 + SSE chapter:deleted
 //! - `PUT .../chapters/:num`（L3341）：chapter-replace（manual 来源归档）
@@ -37,6 +42,7 @@
 //! - `POST .../workspace/inspiration`（L3206）：LLM 灵感卡（0.9/600，默认
 //!   端点）；`{chapterNumber, card}`；非法参数 400 / 缺章 404
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use axum::body::Bytes;
@@ -57,9 +63,14 @@ use crate::server::books_routes::BooksRuntime;
 use crate::state::chapter_delete::{delete_latest_chapter, DeleteRequest};
 use crate::state::chapter_workspace::{
     list_chapter_versions, read_chapter_plan_document, read_chapter_user_brief,
-    read_chapter_version, save_chapter_user_brief, ChapterVersionSource,
+    read_chapter_version, save_chapter_user_brief, versions_dir, ChapterVersion,
+    ChapterVersionSource,
 };
-use crate::state::store::FsStateStore;
+use crate::state::store::{join_path, FsStateStore, StateStore};
+use crate::state::version_prune::{
+    version_prune_plan, VersionPruneInput, VersionPruneParams, VersionPruneParamsError,
+    VersionPrunePlanChapter,
+};
 use crate::utils::book_id::is_safe_book_id;
 use crate::utils::detection_insights::{analyze_detection_insights, load_detection_history};
 use crate::utils::language::WritingLanguage;
@@ -719,6 +730,203 @@ pub async fn restore_chapter_version(
             )
         }
         Err(error) => internal_error(error),
+    }
+}
+
+// ── R67/1712 版本保留（首版恒 dry-run：只报告不清理，存量书零行为变化）──
+//
+// 共享契约（TS server.ts versionPruneStats + 两路由镜像）：参数经
+// version_prune_plan 校验（VersionPruneParamsError → 400，消息两腿同文、
+// 校验顺序同位）；字节=file_len（String::len=UTF-8 字节数，对齐 TS
+// stat.size）；deletableBytes=deleteIds 集合字节和。prune 响应额外
+// executed:false + reason（与 TS 逐字同串）；dry-run 确定性由共享 golden
+// 向量双端钉死。默认值按施工图「等磁盘占用反馈后再定」——不发明默认。
+
+/// 全书版本清单+字节面：枚举 `chapters/.versions/` 下数字章目录（与 TS
+/// `/^\d+$/` 同规则），逐章 list_chapter_versions + file_len。
+async fn gather_book_version_rows(
+    store: &dyn StateStore,
+    book_dir: &str,
+) -> crate::Result<Vec<(u32, Vec<ChapterVersion>, Vec<u64>)>> {
+    let versions_root = join_path(&join_path(book_dir, "chapters"), ".versions");
+    let mut chapter_numbers: Vec<u32> = store
+        .list_dir(&versions_root)
+        .await?
+        .into_iter()
+        .filter_map(|entry| entry.parse::<u32>().ok())
+        .filter(|number| *number >= 1)
+        .collect();
+    chapter_numbers.sort_unstable();
+    let mut rows = Vec::with_capacity(chapter_numbers.len());
+    for number in chapter_numbers {
+        let versions = list_chapter_versions(store, book_dir, number).await?;
+        let mut bytes = Vec::with_capacity(versions.len());
+        for version in &versions {
+            let path = join_path(
+                &versions_dir(book_dir, number),
+                &format!("{}.md", version.id),
+            );
+            bytes.push(store.file_len(&path).await?.unwrap_or(0));
+        }
+        rows.push((number, versions, bytes));
+    }
+    Ok(rows)
+}
+
+/// 共享装配：版本行 → VersionPruneInput 借视图 → version_prune_plan →
+/// 响应 JSON（stats 与 prune 两路由共用； prune 外层加 executed/reason）。
+async fn versions_stats_payload(
+    runtime: &BooksRuntime,
+    book_id: &str,
+    params: VersionPruneParams,
+) -> Result<Value, VersionPruneError> {
+    let store = FsStateStore;
+    let book_dir = runtime
+        .state
+        .book_dir(book_id)
+        .to_string_lossy()
+        .into_owned();
+    let rows = gather_book_version_rows(&store, &book_dir)
+        .await
+        .map_err(VersionPruneError::Internal)?;
+    let mut totals = serde_json::json!({
+        "versionCount": 0usize,
+        "totalBytes": 0u64,
+        "keepCount": 0usize,
+        "deleteCount": 0usize,
+        "deletableBytes": 0u64,
+    });
+    let mut inputs: Vec<VersionPruneInput> = Vec::new();
+    let mut bytes_by_id: HashMap<String, u64> = HashMap::new();
+    for (_number, versions, bytes) in &rows {
+        for (version, size) in versions.iter().zip(bytes.iter()) {
+            inputs.push(VersionPruneInput {
+                chapter_number: version.chapter_number,
+                id: &version.id,
+                source: version.source.as_id_segment(),
+                created_at: &version.created_at,
+                character_count: version.character_count,
+            });
+            bytes_by_id.insert(version.id.clone(), *size);
+        }
+    }
+    let plan = version_prune_plan(&inputs, &params).map_err(VersionPruneError::Params)?;
+    let plan_by_chapter: std::collections::BTreeMap<u32, &VersionPrunePlanChapter> = plan
+        .chapters
+        .iter()
+        .map(|chapter| (chapter.chapter_number, chapter))
+        .collect();
+    let mut chapters = Vec::with_capacity(rows.len());
+    // rows 含「目录在但零有效版本」的空章（plan 无此章）——按章节号查表对齐，
+    // 空章只计 versionCount=0 行（与 TS 侧 rows→plan 查表同形）。
+    for (number, versions, _bytes) in &rows {
+        let Some(chapter) = plan_by_chapter.get(number) else {
+            continue;
+        };
+        let version_count = versions.len();
+        let chapter_total_bytes: u64 = versions.iter().filter_map(|v| bytes_by_id.get(&v.id)).sum();
+        let deletable_bytes: u64 = chapter
+            .delete_ids
+            .iter()
+            .filter_map(|id| bytes_by_id.get(id))
+            .sum();
+        totals["versionCount"] =
+            json!(totals["versionCount"].as_u64().unwrap_or(0) + version_count as u64);
+        totals["totalBytes"] =
+            json!(totals["totalBytes"].as_u64().unwrap_or(0) + chapter_total_bytes);
+        totals["keepCount"] =
+            json!(totals["keepCount"].as_u64().unwrap_or(0) + chapter.keep_ids.len() as u64);
+        totals["deleteCount"] =
+            json!(totals["deleteCount"].as_u64().unwrap_or(0) + chapter.delete_ids.len() as u64);
+        totals["deletableBytes"] =
+            json!(totals["deletableBytes"].as_u64().unwrap_or(0) + deletable_bytes);
+        chapters.push(json!({
+            "chapterNumber": chapter.chapter_number,
+            "versionCount": version_count,
+            "bytes": chapter_total_bytes,
+            "keepIds": chapter.keep_ids,
+            "deleteIds": chapter.delete_ids,
+            "deletableBytes": deletable_bytes,
+        }));
+    }
+    Ok(json!({
+        "bookId": book_id,
+        "params": {
+            "keepRecent": params.keep_recent,
+            "maxPerChapter": params.max_per_chapter,
+            "minKeepPerChapter": params.min_keep_per_chapter,
+        },
+        "totals": totals,
+        "chapters": chapters,
+    }))
+}
+
+/// 端点双态错误：参数错误 → 400（消息逐字同文），内部错误 → 500。
+enum VersionPruneError {
+    Params(VersionPruneParamsError),
+    Internal(crate::EngineError),
+}
+
+fn version_prune_error_response(error: VersionPruneError) -> (StatusCode, Json<Value>) {
+    match error {
+        VersionPruneError::Params(VersionPruneParamsError(message)) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": message })))
+        }
+        VersionPruneError::Internal(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        ),
+    }
+}
+
+// ── GET /api/v1/books/:id/versions/stats ─────────────────────────
+
+pub async fn versions_stats(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    raw: axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let params = VersionPruneParams {
+        // 缺席/非整数 → None：对齐 TS Number(undefined)=NaN → 校验同序同文 400。
+        keep_recent: raw.get("keepRecent").and_then(|v| v.parse::<i64>().ok()),
+        max_per_chapter: raw.get("maxPerChapter").and_then(|v| v.parse::<i64>().ok()),
+        min_keep_per_chapter: raw
+            .get("minKeepPerChapter")
+            .and_then(|v| v.parse::<i64>().ok()),
+    };
+    match versions_stats_payload(&runtime, &book_id, params).await {
+        Ok(payload) => (StatusCode::OK, Json(payload)),
+        Err(error) => version_prune_error_response(error),
+    }
+}
+
+// ── POST /api/v1/books/:id/versions/prune ────────────────────────
+
+pub async fn versions_prune(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    // TS c.req.json().catch(() => ({})) 惯例：无效 JSON 视同缺参数 → 400。
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let field = |key: &str| parsed.get(key).and_then(Value::as_i64);
+    let params = VersionPruneParams {
+        keep_recent: field("keepRecent"),
+        max_per_chapter: field("maxPerChapter"),
+        min_keep_per_chapter: field("minKeepPerChapter"),
+    };
+    match versions_stats_payload(&runtime, &book_id, params).await {
+        Ok(mut payload) => {
+            // 首版恒 dry-run：只报告不清理（存量书零行为变化）。执行面留后续版本。
+            let object = payload.as_object_mut().expect("payload object");
+            object.insert("executed".to_string(), Value::Bool(false));
+            object.insert(
+                "reason".to_string(),
+                Value::String("first version reports only; no versions are deleted".to_string()),
+            );
+            (StatusCode::OK, Json(payload))
+        }
+        Err(error) => version_prune_error_response(error),
     }
 }
 
@@ -2291,6 +2499,14 @@ mod tests {
                 "/api/v1/books/:id/chapters/:num/versions/:versionId/restore",
                 axum::routing::post(restore_chapter_version),
             )
+            .route(
+                "/api/v1/books/:id/versions/stats",
+                axum::routing::get(versions_stats),
+            )
+            .route(
+                "/api/v1/books/:id/versions/prune",
+                axum::routing::post(versions_prune),
+            )
             .route("/api/v1/books/:id/truth", axum::routing::get(truth_list))
             .route(
                 "/api/v1/books/:id/timeline",
@@ -3202,6 +3418,168 @@ mod tests {
                 "{method} {uri} 应 404 而非 panic"
             );
         }
+    }
+
+    /// R67/1712：versions stats——全书版本数量/字节/保留计划（共享策略与
+    /// golden daily-aggregation 例同水位：同 UTC 日候选留最后一份）。
+    #[tokio::test]
+    async fn versions_stats_reports_plan_counts_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let v1 = "1767225601000_manual_00000000-0000-4000-8000-000000000001";
+        let v2 = "1767225602000_agent_00000000-0000-4000-8000-000000000002";
+        let v3 = "1767312001000_revision_00000000-0000-4000-8000-000000000003";
+        let sv = "1767225605000_structure_00000000-0000-4000-8000-000000000004";
+        let base = dir
+            .path()
+            .join("books")
+            .join("b1")
+            .join("chapters")
+            .join(".versions");
+        std::fs::create_dir_all(base.join("0001")).unwrap();
+        std::fs::create_dir_all(base.join("0002")).unwrap();
+        // 字节面夹具：UTF-8 中文=3 字节/字。
+        std::fs::write(base.join("0001").join(format!("{v1}.md")), "正文一").unwrap();
+        std::fs::write(base.join("0001").join(format!("{v2}.md")), "正文二字数多").unwrap();
+        std::fs::write(base.join("0001").join(format!("{v3}.md")), "次日版本").unwrap();
+        std::fs::write(base.join("0002").join(format!("{sv}.md")), "结构存档").unwrap();
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/versions/stats?keepRecent=1&maxPerChapter=4&minKeepPerChapter=1",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["bookId"], "b1");
+        assert_eq!(body["params"]["keepRecent"], 1);
+        let chapters = body["chapters"].as_array().unwrap();
+        assert_eq!(chapters.len(), 2);
+        // 第1章：asc=[v1,v2,v3]，recent1={v3}，候选 {v1,v2} 同日 keeper=v2 → delete=[v1]。
+        assert_eq!(chapters[0]["chapterNumber"], 1);
+        assert_eq!(chapters[0]["versionCount"], 3);
+        assert_eq!(chapters[0]["bytes"], 9 + 18 + 12);
+        assert_eq!(chapters[0]["deleteIds"], json!([v1]));
+        assert_eq!(chapters[0]["deletableBytes"], 9);
+        // 第2章：单份 structure 全留。
+        assert_eq!(chapters[1]["chapterNumber"], 2);
+        assert_eq!(chapters[1]["deleteIds"], json!([]));
+        assert_eq!(chapters[1]["bytes"], 12);
+        assert_eq!(
+            body["totals"],
+            json!({
+                "versionCount": 4,
+                "totalBytes": 51,
+                "keepCount": 3,
+                "deleteCount": 1,
+                "deletableBytes": 9,
+            })
+        );
+        // dry-run 确定性：同输入再打一次，响应逐字一致。
+        let again = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/versions/stats?keepRecent=1&maxPerChapter=4&minKeepPerChapter=1",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(json_body(again).await, body);
+    }
+
+    /// R67/1712：prune 恒 dry-run——executed:false + reason，deleteIds 只在
+    /// 计划里，盘上文件一个不动（存量书零行为变化）。
+    #[tokio::test]
+    async fn versions_prune_reports_without_deleting() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let v1 = "1767225601000_manual_00000000-0000-4000-8000-000000000001";
+        let v2 = "1767225602000_agent_00000000-0000-4000-8000-000000000002";
+        let v3 = "1767312001000_revision_00000000-0000-4000-8000-000000000003";
+        let base = dir
+            .path()
+            .join("books")
+            .join("b1")
+            .join("chapters")
+            .join(".versions")
+            .join("0001");
+        std::fs::create_dir_all(&base).unwrap();
+        for (id, content) in [(v1, "正文一"), (v2, "正文二字数多"), (v3, "次日版本")] {
+            std::fs::write(base.join(format!("{id}.md")), content).unwrap();
+        }
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/versions/prune",
+                Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["executed"], false);
+        assert_eq!(
+            body["reason"],
+            "first version reports only; no versions are deleted"
+        );
+        assert_eq!(body["chapters"][0]["deleteIds"], json!([v1]));
+        for id in [v1, v2, v3] {
+            assert!(
+                base.join(format!("{id}.md")).exists(),
+                "dry-run 不得删 {id}"
+            );
+        }
+    }
+
+    /// R67/1712：参数缺/非法 → 400，消息与 TS 逐字同文；三全缺按校验顺序
+    /// 落 minKeep 消息（对齐 TS NaN 首撞同位）。
+    #[tokio::test]
+    async fn versions_stats_rejects_missing_params_with_ts_message() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request("GET", "/api/v1/books/b1/versions/stats", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Invalid prune params: minKeepPerChapter must be an integer >= 1"
+        );
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/versions/prune",
+                Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":0}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Invalid prune params: minKeepPerChapter must be an integer >= 1"
+        );
+    }
+
+    /// R67/1712：无版本书 → 200 空统计（存量书零行为变化面的空态）。
+    #[tokio::test]
+    async fn versions_stats_on_book_without_versions_is_empty_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/versions/stats?keepRecent=2&maxPerChapter=4&minKeepPerChapter=1",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["chapters"], json!([]));
     }
 }
 

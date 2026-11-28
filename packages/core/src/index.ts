@@ -605,6 +605,15 @@ export {
   type ChapterVersion,
   type ChapterVersionSource,
 } from "./state/chapter-workspace.js";
+// ── R67/1712 号：版本保留计划纯函数（engine-rs state/version_prune.rs 镜像，
+// golden/version-prune-vectors.json 双端同读）──
+export {
+  versionPrunePlan,
+  VersionPruneParamsError,
+  type VersionPruneInput,
+  type VersionPruneParams,
+  type VersionPrunePlan,
+} from "./state/version-prune.js";
 // ── R49/1644 号：卷/幕元数据纯函数（engine-rs state/volumes.rs 镜像）──
 export {
   migrateChaptersOnVolumeDelete,
