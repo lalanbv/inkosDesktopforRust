@@ -123,6 +123,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   configureEditorDraftDb(null);
 });
@@ -221,4 +222,50 @@ describe("ChapterReader 编辑会话耐久性（R91/1729 号）", () => {
     await user.click(screen.getByTestId("discard-cancel"));
     expect(screen.queryByTestId("discard-confirm-bar")).toBeNull();
   });
+  it("409 差异预览：toggle diff 展开收起（kind=added/removed 色标）", async () => {
+    const user = userEvent.setup();
+    render(<ChapterReader bookId="b1" chapterNumber={1} nav={nav} theme="light" t={t} />);
+    await user.click(await screen.findByText("reader.edit"));
+    fireEvent.change(editorTextarea(), { target: { value: `${chapterOne}\n\n新追加的段落。` } });
+    await user.click(screen.getByText("book.save"));
+
+    await screen.findByTestId("baseline-conflict-banner");
+    expect(screen.queryByTestId("baseline-conflict-diff")).toBeNull();
+
+    await user.click(screen.getByTestId("baseline-conflict-toggle-diff"));
+    const diffBlock = screen.getByTestId("baseline-conflict-diff");
+    expect(diffBlock.textContent).toContain("+");
+    expect(diffBlock.textContent).toContain("新追加的段落");
+
+    await user.click(screen.getByTestId("baseline-conflict-toggle-diff"));
+    expect(screen.queryByTestId("baseline-conflict-diff")).toBeNull();
+  });
+
+  it("beforeunload 脏守卫：dirty 时注册 beforeunload 事件", async () => {
+    let handlerRegistered = false;
+    const origAdd = window.addEventListener;
+    window.addEventListener = vi.fn((event: string, handler: unknown) => {
+      if (event === "beforeunload") handlerRegistered = true;
+    }) as typeof window.addEventListener;
+    const user = userEvent.setup();
+    render(<ChapterReader bookId="b1" chapterNumber={1} nav={nav} theme="light" t={t} />);
+    await user.click(await screen.findByText("reader.edit"));
+    fireEvent.change(editorTextarea(), { target: { value: `${chapterOne}改` } });
+    expect(handlerRegistered).toBe(true);
+    window.addEventListener = origAdd;
+  });
+
+  it("last-position：打开章时 localStorage 写入 bookId+chapterNumber", async () => {
+    const user = userEvent.setup();
+    render(<ChapterReader bookId="b1" chapterNumber={1} nav={nav} theme="light" t={t} />);
+    await screen.findByText("reader.edit");
+    const raw = localStorage.getItem("inkos:studio:last-position");
+    expect(raw).toBeTruthy();
+    const parsed = JSON.parse(raw ?? "{}") as { bookId: string; chapterNumber: number };
+    expect(parsed.bookId).toBe("b1");
+    expect(parsed.chapterNumber).toBe(1);
+  });
+
+
+
 });

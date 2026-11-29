@@ -55,6 +55,7 @@ interface Nav {
   toServices: () => void;
   toOnboarding: () => void;
   toImport: (tab?: "chapters" | "canon" | "fanfic" | "spinoff" | "imitation" | "backfill") => void;
+  toChapter: (bookId: string, chapterNumber: number) => void;
 }
 
 function BookMenu({ bookId, bookTitle, nav, t, onDelete, onOpenChange }: {
@@ -140,11 +141,15 @@ function BookMenu({ bookId, bookTitle, nav, t, onDelete, onOpenChange }: {
   );
 }
 
+import { readLastPosition } from "../lib/last-position";
+
 export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: ReadonlyArray<SSEMessage> }; theme: Theme; t: TFunction }) {
   const c = useColors(theme);
   const [menuOpenBookId, setMenuOpenBookId] = useState<string | null>(null);
   // 1655 号：write-next 失败通知条（壳内 alert 静默——wry 全哑族批三）。
   const [writeNotice, setWriteNotice] = useState<{ text: string; error: boolean } | null>(null);
+  // R91 批二/1730 号：上次编辑位置恢复链接。
+  const lastPosition = useMemo(() => readLastPosition(localStorage), []);
   const { data, loading, error, refetch } = useApi<{ books: ReadonlyArray<BookSummary> }>("/books");
   const worksQuery = useApi<{ works: ReadonlyArray<{
     readonly id: string;
@@ -228,6 +233,24 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
 
   return (
     <div className="space-y-12">
+      {lastPosition && lastPosition.bookId && (
+        <div
+          data-testid="last-position-restore"
+          className="rounded-xl border border-primary/20 bg-primary/5 px-5 py-3 flex items-center justify-between gap-3 flex-wrap"
+        >
+          <span className="text-sm text-muted-foreground">{t("dash.lastPosition")}</span>
+          <button
+            type="button"
+            onClick={() => {
+              nav.toBook(lastPosition.bookId);
+              nav.toChapter(lastPosition.bookId, lastPosition.chapterNumber);
+            }}
+            className="text-sm font-bold text-primary cursor-pointer hover:underline"
+          >
+            {lastPosition.bookId} · {t("chapter.label").replace("{n}", String(lastPosition.chapterNumber))}
+          </button>
+        </div>
+      )}
       {writeNotice ? (
         <div
           role="status"

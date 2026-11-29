@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { findQueryMatch, queryTokens } from "@actalk/inkos-core/retrieval/global-search";
 import { shouldOfferDraft, editorBaselineHash } from "@actalk/inkos-core/state/editor-draft";
+import { diffChapterText, diffSummary } from "@actalk/inkos-core/utils/text-diff";
 import {
   loadEditorDraft,
   saveEditorDraft,
   deleteEditorDraft,
   registerDraftFlusher,
 } from "../lib/editor-draft-store";
+import { saveLastPosition } from "../lib/last-position";
 import { takeChapterFocus } from "../lib/chapter-focus";
 import { fetchJson, postApi, useApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
@@ -198,20 +200,53 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
     readonly draftContent: string;
     readonly stale: boolean;
   } | null>(null);
+  const [externalModified, setExternalModified] = useState(false);
+  const [conflictDiffVisible, setConflictDiffVisible] = useState(false);
   const draftSaveTimerRef = useRef<number | null>(null);
   // R91/1729 号：编辑内容最新值 ref（退出 flush 的注册闭包要读到非过期值）。
   const editContentRef = useRef("");
-  // 章切换后重置编辑会话切片（草稿本身已随节流写盘，重开可恢复）。
+  // 章切换：flush 未落盘草稿后再重置（切章守卫——2s 节流可能还有未写盘内容）。
   useEffect(() => {
-    setEditorDirty(false);
-    setBaselineConflict(null);
-    setDiscardConfirming(false);
-    setDraftOffer(null);
-    if (draftSaveTimerRef.current !== null) {
-      window.clearTimeout(draftSaveTimerRef.current);
-      draftSaveTimerRef.current = null;
-    }
+    return () => {
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+        if (editBaseHashRef.current && editContentRef.current) {
+          writeDraftNow(editContentRef.current);
+        }
+      }
+    };
   }, [bookId, chapterNumber]);
+
+  // R91/1730 号：beforeunload 脏守卫——浏览器刷新/关标签时原生确认。
+  useEffect(() => {
+    if (!editorDirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [editorDirty]);
+
+  // R91/1730 号：外部修改主动检测——编辑态每 15 秒 refetch 一次并与基线
+  // 指纹比对，盘面被人改动即提前提示（无需等到保存 409 才发现）。
+  useEffect(() => {
+    if (!editing || !bookId) return;
+    const interval = window.setInterval(() => {
+      void fetchJson(`/books/${bookId}/chapters/${chapterNumber}`)
+        .then((payload: unknown) => {const p = payload as { content: string };
+          const diskHash = editorBaselineHash(p.content);
+          if (diskHash !== editBaseHashRef.current) {
+            setExternalModified(true);
+          } else {
+            setExternalModified(false);
+          }
+        })
+        .catch(() => {});
+    }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [editing, bookId, chapterNumber]);
 
   // 打开章（非编辑态）时查草稿：shouldOfferDraft 三态判定 → 恢复横幅。
   useEffect(() => {
@@ -359,6 +394,11 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
       setSaving(false);
     }
   };
+
+  // R91 批二/1730 号：打开章时持久化最后编辑位置（Dashboard 恢复链接读）。
+  useEffect(() => {
+    saveLastPosition(bookId, chapterNumber);
+  }, [bookId, chapterNumber]);
 
   if (loading && !data) return (
     <div data-loading="skeleton" className="space-y-10 py-4">
@@ -588,6 +628,16 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
                 </div>
               </div>
             )}
+            {externalModified && !baselineConflict && (
+              <div
+                data-testid="external-modified-banner"
+                className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-2.5 text-xs"
+              >
+                <span className="text-amber-600 dark:text-amber-400">
+                  {t("reader.externalModified")}
+                </span>
+              </div>
+            )}
             {discardConfirming && (
               <div
                 data-testid="discard-confirm-bar"
@@ -627,6 +677,47 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
               >
                 <p className="text-destructive font-medium">{t("reader.baselineConflict")}</p>
                 <p className="text-muted-foreground">{t("reader.baselineConflictHint")}</p>
+                {conflictDiffVisible && (
+                  <div data-testid="baseline-conflict-diff" className="rounded-md border border-border/40 bg-background p-3 space-y-0.5 max-h-64 overflow-y-auto font-mono text-[11px] leading-relaxed">
+                    {(() => {
+                      const diff = diffChapterText(baselineConflict.serverContent, editContent);
+                      const summary = diffSummary(diff);
+                      return (
+                        <>
+                          <p className="text-muted-foreground mb-1">
+                            {t("reader.diffSummary")}: +{summary.added} −{summary.removed}
+                          </p>
+                          {diff.map((line, i) => (
+                            <p
+                              key={i}
+                              className={
+                                line.kind === "added"
+                                  ? "bg-green-500/10 text-green-700 dark:text-green-400 px-2 rounded"
+                                  : line.kind === "removed"
+                                    ? "bg-red-500/10 text-red-700 dark:text-red-400 px-2 rounded"
+                                    : "text-muted-foreground px-2"
+                              }
+                            >
+                              {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : " "}
+                              {" "}
+                              {line.text}
+                            </p>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  data-testid="baseline-conflict-toggle-diff"
+                  onClick={() => setConflictDiffVisible((v) => !v)}
+                  className="text-primary underline cursor-pointer"
+                >
+                  {conflictDiffVisible
+                    ? t("reader.baselineHideDiff")
+                    : t("reader.baselineShowDiff")}
+                </button>
                 <div className="flex gap-2 flex-wrap">
                   <button
                     type="button"
