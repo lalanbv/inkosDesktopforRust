@@ -43,6 +43,10 @@ const steps = [
   ["audit:npm", ["node", ["scripts/audit-npm.mjs"]]],
   // 1666 号：语义/模板模式审计入常驻（检测器不在门禁里=红了几十轮没人看）。
   ["audit:semantic-patterns", ["node", ["scripts/audit-semantic-patterns.mjs"]]],
+  // R81（1727 号）：模型卡外源化守卫——预设窗口值/收录面 vs OpenRouter 快照
+  // （离线跑快照；基线只许收缩；改一个窗口值即红）。快照刷新=手动
+  // `node scripts/model-catalog-diff.mjs --fetch`（外网），门禁不联网。
+  ["model-catalog-diff", ["node", ["scripts/model-catalog-diff.mjs"]]],
   ...(fast
     ? []
     : [

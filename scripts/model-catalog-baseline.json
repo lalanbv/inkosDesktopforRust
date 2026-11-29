@@ -1,0 +1,364 @@
+{
+  "_comment": "R81/1727：模型卡对照基线——已裁决差异（值级锚定，只许收缩）。contextMismatch 条目 {repo, catalog, reason}：本仓值或 OR 值任一漂移即红；missingInCatalog 条目 {reason}：目录重新出现该 id 即红。只许删除条目（收缩），不许新增（新增走对照红→裁决→登记）。",
+  "contextMismatch": {
+    "deepseek:deepseek-v4-flash": {
+      "repo": 1000000,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "deepseek:deepseek-v4-pro": {
+      "repo": 1000000,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "deepseek:deepseek-chat": {
+      "repo": 1000000,
+      "catalog": 163840,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-3.1-flash-image-preview": {
+      "repo": 163840,
+      "catalog": 65536,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-3.1-pro-preview": {
+      "repo": 1114112,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-3.1-flash-lite-preview": {
+      "repo": 1114112,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-3-flash-preview": {
+      "repo": 1114112,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-3-pro-image-preview": {
+      "repo": 163840,
+      "catalog": 65536,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-2.5-pro": {
+      "repo": 1114112,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-2.5-flash": {
+      "repo": 1114112,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-2.5-flash-image": {
+      "repo": 98304,
+      "catalog": 32768,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemini-2.5-flash-lite": {
+      "repo": 1114112,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemma-3-4b-it": {
+      "repo": 40960,
+      "catalog": 131072,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemma-3-12b-it": {
+      "repo": 40960,
+      "catalog": 131072,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "google:gemma-3-27b-it": {
+      "repo": 139264,
+      "catalog": 131072,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "minimax:MiniMax-M3": {
+      "repo": 1000000,
+      "catalog": 1048576,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "minimax:MiniMax-M2.7": {
+      "repo": 204800,
+      "catalog": 196608,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "minimax:MiniMax-M2.5": {
+      "repo": 204800,
+      "catalog": 65536,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "mistral:mistral-small-2603": {
+      "repo": 256000,
+      "catalog": 262144,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "mistral:mistral-large-2512": {
+      "repo": 256000,
+      "catalog": 262144,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    },
+    "openai:gpt-4": {
+      "repo": 8192,
+      "catalog": 8191,
+      "reason": "OR 展示口径与本仓窗口口径的已知差；待官方文档逐条核证后决定对齐或保留（1727 号初始裁决=锁定现状）"
+    }
+  },
+  "missingInCatalog": {
+    "deepseek:deepseek-reasoner": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-pro-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-flash-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-flash-lite-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-2.5-flash-lite-preview-09-2025": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-2.0-flash": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-2.0-flash-001": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-2.0-flash-lite": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-2.0-flash-lite-001": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-1.5-flash-002": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-1.5-pro-002": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemini-1.5-flash-8b-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemma-3-1b-it": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemma-3n-e2b-it": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "google:gemma-3n-e4b-it": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M2.7-highspeed": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M2.5-highspeed": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:M2-her": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M2.1": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M2.1-highspeed": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M2": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M2-Stable": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-M1": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "minimax:MiniMax-Text-01": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:labs-devstral-small-2512": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:mistral-medium-2508": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:magistral-medium-2509": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:magistral-small-2509": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:open-mistral-nemo": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:mistral-small-2506": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:mistral-large-2411": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:codestral-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:pixtral-large-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:pixtral-12b-2409": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:ministral-3b-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:ministral-8b-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:open-codestral-mamba": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "mistral:labs-leanstral-2603": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:kimi-k2-thinking": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:kimi-k2-thinking-turbo": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:kimi-k2-0905-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:kimi-k2-0711-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:kimi-k2-turbo-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-auto": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-8k": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-32k": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-128k": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-8k-vision-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-32k-vision-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "moonshot:moonshot-v1-128k-vision-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-5.3-chat-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-5.2-chat-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-5.1-chat-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-5-codex": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-5-chat-latest": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:o4-mini-deep-research": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:o3-deep-research": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:o1-pro": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:o1": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4o-mini-search-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4o-search-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4o-audio-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4o-mini-audio-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4-turbo-2024-04-09": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4-turbo-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4-0125-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4-1106-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-4-0613": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-3.5-turbo": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-3.5-turbo-0125": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-3.5-turbo-1106": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:gpt-3.5-turbo-instruct": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "openai:computer-use-preview": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4.20-beta-0309-reasoning": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4.20-beta-0309-non-reasoning": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4.20-multi-agent-beta-0309": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4-1-fast-non-reasoning": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4-1-fast-reasoning": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4-fast-non-reasoning": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4-fast-reasoning": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-code-fast-1": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-4": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-3": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    },
+    "xai:grok-3-mini": {
+      "reason": "目录已下架/改名；预设保留服务存量配置（1727 号初始裁决=保留）"
+    }
+  }
+}
