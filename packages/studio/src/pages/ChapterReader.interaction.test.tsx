@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChapterReader } from "@/pages/ChapterReader";
+import {
+  DEFAULT_READING_SETTINGS,
+  READING_SETTINGS_STORAGE_KEY,
+  READING_THEME_PALETTES,
+  readStoredReadingSettings,
+} from "@/lib/reading-settings";
+import { usePreferencesStore } from "@/store/preferences";
 import type { Nav } from "@/lib/nav";
 import type { TFunction } from "@/hooks/use-i18n";
 
@@ -180,3 +187,121 @@ describe("ChapterReader 光标拆分（R48b/1643 号）", () => {
     expect(notice.textContent).toBe("reader.splitAtCursorBoundary");
   });
 });
+
+// ── R72 批二（1718 号）：阅读视图排版设置面板与 ChapterReader CSS 变量消费 ──
+describe("ChapterReader 阅读设置（R72 批二/1718 号）", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem(READING_SETTINGS_STORAGE_KEY);
+    usePreferencesStore.getState().resetReadingSettings();
+  });
+
+  afterEach(() => {
+    window.localStorage.removeItem(READING_SETTINGS_STORAGE_KEY);
+    usePreferencesStore.getState().resetReadingSettings();
+  });
+
+  it("打开/关闭面板（按钮与 Esc）且主文稿携带默认排版令牌 CSS 变量", async () => {
+    const user = userEvent.setup();
+    render(<ChapterReader bookId="b1" chapterNumber={1} nav={nav} theme="light" t={t} />);
+
+    const paper = screen.getByTestId("reader-paper");
+    expect(paper.getAttribute("data-reader-theme")).toBe("default");
+    expect(paper.style.getPropertyValue("--reader-font-size")).toBe("18px");
+    expect(paper.style.getPropertyValue("--reader-max-width")).toBe("720px");
+    expect(paper.style.getPropertyValue("--reader-line-height")).toBe("1.9");
+    expect(paper.style.getPropertyValue("--reader-para-indent")).toBe("2em");
+    expect(paper.style.filter).toBe("");
+
+    expect(screen.queryByTestId("reading-settings-panel")).toBeNull();
+    await user.click(screen.getByTestId("reader-settings-toggle"));
+    expect(screen.getByTestId("reading-settings-panel")).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("reading-settings-panel")).toBeNull();
+  });
+
+  it("三主题切换（default / sepia / dark）即时作用于主纸面与对照分屏", async () => {
+    const user = userEvent.setup();
+    render(<ChapterReader bookId="b1" chapterNumber={2} nav={nav} theme="light" t={t} />);
+    await user.click(screen.getByTestId("reader-split-toggle"));
+    await user.click(screen.getByTestId("reader-settings-toggle"));
+
+    const paper = screen.getByTestId("reader-paper");
+    const splitPane = screen.getByTestId("reader-split-pane");
+
+    await user.click(screen.getByTestId("reading-option-sepia"));
+    expect(paper.getAttribute("data-reader-theme")).toBe("sepia");
+    expect(splitPane.getAttribute("data-reader-theme")).toBe("sepia");
+    expect(paper.style.getPropertyValue("--reader-bg")).toBe(READING_THEME_PALETTES.sepia.bg);
+    expect(paper.style.getPropertyValue("--reader-fg")).toBe(READING_THEME_PALETTES.sepia.fg);
+    expect(splitPane.style.getPropertyValue("--reader-bg")).toBe(READING_THEME_PALETTES.sepia.bg);
+
+    await user.click(screen.getByTestId("reading-option-dark"));
+    expect(paper.getAttribute("data-reader-theme")).toBe("dark");
+    expect(splitPane.getAttribute("data-reader-theme")).toBe("dark");
+    expect(paper.style.getPropertyValue("--reader-bg")).toBe(READING_THEME_PALETTES.dark.bg);
+    expect(paper.style.getPropertyValue("--reader-fg")).toBe(READING_THEME_PALETTES.dark.fg);
+
+    await user.click(screen.getByTestId("reading-option-default"));
+    expect(paper.getAttribute("data-reader-theme")).toBe("default");
+    expect(paper.style.getPropertyValue("--reader-bg")).toBe(READING_THEME_PALETTES.default.bg);
+  });
+
+  it("字号/字体族/行高/段间距/宽度/亮度/首行缩进即时生效、持久化到 localStorage 并可重置", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<ChapterReader bookId="b1" chapterNumber={1} nav={nav} theme="light" t={t} />);
+    await user.click(screen.getByTestId("reader-settings-toggle"));
+
+    fireEvent.change(screen.getByTestId("reading-font-size"), { target: { value: "22" } });
+    await user.click(screen.getByTestId("reading-option-sans"));
+    fireEvent.change(screen.getByTestId("reading-line-height"), { target: { value: "2.2" } });
+    fireEvent.change(screen.getByTestId("reading-para-spacing"), { target: { value: "1.4" } });
+    fireEvent.change(screen.getByTestId("reading-page-width"), { target: { value: "880" } });
+    fireEvent.change(screen.getByTestId("reading-brightness"), { target: { value: "85" } });
+    await user.click(screen.getByTestId("reading-option-sepia"));
+    await user.click(screen.getByTestId("reading-para-indent"));
+
+    const paper = screen.getByTestId("reader-paper");
+    expect(paper.style.getPropertyValue("--reader-font-size")).toBe("22px");
+    expect(paper.style.getPropertyValue("--reader-font-family")).toBe("var(--font-sans)");
+    expect(paper.style.getPropertyValue("--reader-line-height")).toBe("2.2");
+    expect(paper.style.getPropertyValue("--reader-para-spacing")).toBe("1.4em");
+    expect(paper.style.getPropertyValue("--reader-max-width")).toBe("880px");
+    expect(paper.style.getPropertyValue("--reader-para-indent")).toBe("0");
+    expect(paper.style.filter).toBe("brightness(85%)");
+
+    // 持久化断言：localStorage 写入完整配置，模拟刷新重读后恢复
+    const raw = window.localStorage.getItem(READING_SETTINGS_STORAGE_KEY);
+    expect(raw).not.toBeNull();
+    const restored = readStoredReadingSettings(window.localStorage);
+    expect(restored).toEqual({
+      fontSize: 22,
+      fontFamily: "sans",
+      lineHeight: 2.2,
+      paragraphSpacing: 1.4,
+      paragraphIndent: false,
+      pageWidth: 880,
+      theme: "sepia",
+      brightness: 85,
+    });
+
+    unmount();
+    usePreferencesStore.setState({ readingSettings: readStoredReadingSettings(window.localStorage) });
+    render(<ChapterReader bookId="b1" chapterNumber={1} nav={nav} theme="light" t={t} />);
+    const paperAfterReload = screen.getByTestId("reader-paper");
+    expect(paperAfterReload.getAttribute("data-reader-theme")).toBe("sepia");
+    expect(paperAfterReload.style.getPropertyValue("--reader-font-size")).toBe("22px");
+    expect(paperAfterReload.style.getPropertyValue("--reader-max-width")).toBe("880px");
+
+    // 恢复默认：还原所有令牌值并清除存储键
+    await user.click(screen.getByTestId("reader-settings-toggle"));
+    await user.click(screen.getByTestId("reading-reset"));
+    expect(usePreferencesStore.getState().readingSettings).toEqual(DEFAULT_READING_SETTINGS);
+    expect(window.localStorage.getItem(READING_SETTINGS_STORAGE_KEY)).toBeNull();
+    expect(paperAfterReload.getAttribute("data-reader-theme")).toBe("default");
+    expect(paperAfterReload.style.getPropertyValue("--reader-font-size")).toBe("18px");
+    expect(paperAfterReload.style.getPropertyValue("--reader-para-indent")).toBe("2em");
+    expect(paperAfterReload.style.filter).toBe("");
+  });
+});
+

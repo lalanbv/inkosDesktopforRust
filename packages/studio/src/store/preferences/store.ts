@@ -1,6 +1,14 @@
 import { create } from "zustand";
 import type { PreferencesStore } from "./types";
 import type { NavSectionId } from "@/lib/nav-sections";
+import {
+  DEFAULT_READING_SETTINGS,
+  normalizeReadingSettings,
+  readStoredReadingSettings,
+  writeStoredReadingSettings,
+  READING_SETTINGS_STORAGE_KEY,
+  type ReadingSettings,
+} from "@/lib/reading-settings";
 
 // Same storage convention as the theme preference (`inkos:studio:theme`).
 export const TOOL_DETAILS_STORAGE_KEY = "inkos:studio:tool-details-default-open";
@@ -8,6 +16,7 @@ export const NAV_LAYOUT_V2_STORAGE_KEY = "inkos:studio:nav-layout-v2";
 export const ACTIVE_NAV_SECTION_STORAGE_KEY = "inkos:studio:active-nav-section";
 export const FOCUS_MODE_STORAGE_KEY = "inkos:studio:focus-mode";
 export const DENSITY_STORAGE_KEY = "inkos:studio:density";
+export { READING_SETTINGS_STORAGE_KEY, readStoredReadingSettings };
 
 interface PreferenceStorageLike {
   getItem(key: string): string | null;
@@ -127,5 +136,25 @@ export const usePreferencesStore = create<PreferencesStore>()((set) => ({
       // 同上
     }
     set({ density });
+  },
+
+  readingSettings: readStoredReadingSettings(getPreferenceStorage()),
+
+  updateReadingSettings: (patch: Partial<ReadingSettings>) => {
+    set((state) => {
+      const next = normalizeReadingSettings({ ...state.readingSettings, ...patch });
+      writeStoredReadingSettings(getPreferenceStorage(), next);
+      return { readingSettings: next };
+    });
+  },
+
+  resetReadingSettings: () => {
+    const next = { ...DEFAULT_READING_SETTINGS };
+    try {
+      getPreferenceStorage()?.removeItem(READING_SETTINGS_STORAGE_KEY);
+    } catch {
+      // 同上
+    }
+    set({ readingSettings: next });
   },
 }));

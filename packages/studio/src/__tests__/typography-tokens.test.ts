@@ -20,6 +20,8 @@ describe("typography tokens 消费面钉定（print.css / index.css）", () => {
   ) as {
     tokens: {
       bodyFontSize: string;
+      readingFontSize: number;
+      readingPageWidth: number;
       lineHeight: number;
       paragraphIndent: string;
       paragraphSpacing: string;
@@ -60,5 +62,21 @@ describe("typography tokens 消费面钉定（print.css / index.css）", () => {
     // CJK 回退确实接入（④的缺口本体：拉丁栈缺中文字形）。
     expect(tokens.uiFontStacks.serif).toContain("'Songti SC'");
     expect(tokens.uiFontStacks.sans).toContain("'PingFang SC'");
+  });
+
+  it("index.css 阅读视图排版面回退值与渐进增强属性==令牌并带 Safari 版本注（R72 批二/1718 号）", () => {
+    expect(indexCss).toContain(`max-width: var(--reader-max-width, ${tokens.readingPageWidth}px);`);
+    expect(indexCss).toContain(`font-size: var(--reader-font-size, ${tokens.readingFontSize}px);`);
+    expect(indexCss).toContain(`line-height: var(--reader-line-height, ${tokens.lineHeight});`);
+    expect(indexCss).toContain(`text-indent: var(--reader-para-indent, ${tokens.paragraphIndent});`);
+    expect(indexCss).toContain(`margin-bottom: var(--reader-para-spacing, ${tokens.paragraphSpacing});`);
+    expect(indexCss).toMatch(/\.reader-manuscript p[\s\S]*?line-break: strict;[^\n]*Safari 8/);
+    expect(indexCss).toMatch(/\.reader-manuscript p[\s\S]*?text-autospace: normal;[^\n]*Safari 18\.4/);
+    // 负清单：两禁写属性不得作为声明出现在 index.css
+    expect(indexCss).not.toContain("hanging-punctuation:");
+    expect(indexCss).not.toContain("text-spacing-trim:");
+    // 打印面：确保暗色阅读主题与亮度滤镜不会泄漏到纸面 PDF
+    expect(printCss).toContain(".reader-paper");
+    expect(printCss).toContain("filter: none !important;");
   });
 });

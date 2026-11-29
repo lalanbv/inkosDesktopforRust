@@ -1,13 +1,13 @@
-// R72/1715 批一：排版令牌单源（v12 §2.5 修订原文「打印样式表与 EPUB 样式改为
-// 消费 R72 的排版令牌」）。真源=本常量；转输件=__tests__/golden/
+// R72/1715 批一 + 1718 批二：排版令牌单源（v12 §2.5 修订原文「打印样式表与
+// EPUB 样式改为消费 R72 的排版令牌」）。真源=本常量；转输件=__tests__/golden/
 // typography-tokens.json（tokens 段由 core freshness 测试钉定 JSON==本常量；
 // epubStyleCssCanonical 字段由 engine-rs golden_typography_tokens 测试钉定
 // Rust EPUB_STYLE_CSS==canonical 字节）。消费面：两腿 EPUB 样式生成器
 // （buildEpubStyleCss——输出字节=canonical，跨腿逐字节相同）；print.css 与
-// index.css UI 字体栈（studio typography-tokens.test.ts 值钉定）；阅读设置
-// 面板（R72 批二——页面宽度令牌随批二 Koodo 9 项验收表一起定，不预发无
-// 消费面的令牌）。令牌值=1711 既有形态零行为变化（EPUB 输出字节不变由既有
-// golden-export 与 Rust export 腿内测试咬住）。
+// index.css UI 字体栈与阅读视图回退（studio typography-tokens.test.ts 值钉定）；
+// 阅读设置面板（R72 批二——readingFontSize / readingPageWidth 随 Koodo 9 项
+// 验收表落地，默认设置直接派生自本真源）。EPUB 与打印令牌值维持 1711 既有形态
+// 零行为变化（由既有 golden-export 与 Rust export 腿内测试咬住）。
 
 export interface TypographyHeadingTokens {
   readonly level: 1 | 2 | 3;
@@ -20,6 +20,10 @@ export interface TypographyTokens {
   readonly fontFamilyBody: string;
   /** 打印面正文字号（EPUB 不设字号——随阅读器字号缩放） */
   readonly bodyFontSize: string;
+  /** 屏幕阅读视图默认字号（px；R72 批二阅读设置默认真源） */
+  readonly readingFontSize: number;
+  /** 屏幕阅读视图默认页面宽度（px；R72 批二页面宽度令牌） */
+  readonly readingPageWidth: number;
   readonly lineHeight: number;
   readonly paragraphIndent: string;
   /** 段间距（canonical `.8em` 形态——字节钉定不写 `0.8em`） */
@@ -42,6 +46,8 @@ export interface TypographyTokens {
 export const TYPOGRAPHY_TOKENS: TypographyTokens = {
   fontFamilyBody: '"Songti SC","Noto Serif CJK SC","SimSun",serif',
   bodyFontSize: "12pt",
+  readingFontSize: 18,
+  readingPageWidth: 720,
   lineHeight: 1.9,
   paragraphIndent: "2em",
   paragraphSpacing: ".8em",

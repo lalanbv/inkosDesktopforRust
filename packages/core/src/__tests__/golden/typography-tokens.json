@@ -1,8 +1,10 @@
 {
-  "comment": "R72/1715 排版令牌单源——转输件。真源=packages/core/src/state/typography.ts TYPOGRAPHY_TOKENS；双向 freshness：core __tests__/typography.test.ts 钉 tokens==TS 真源+canonical==EPUB_STYLE_CSS，engine-rs tests/golden_typography_tokens.rs 钉 Rust EPUB_STYLE_CSS==canonical 字节。改令牌须同步：本文件+typography.ts+print.css/index.css（studio typography-tokens.test.ts 值钉定）。页面宽度令牌随 R72 批二阅读设置面板定（Koodo 9 项验收表）。",
+  "comment": "R72/1715+1718 排版令牌单源——转输件。真源=packages/core/src/state/typography.ts TYPOGRAPHY_TOKENS；双向 freshness：core __tests__/typography.test.ts 钉 tokens==TS 真源+canonical==EPUB_STYLE_CSS，engine-rs tests/golden_typography_tokens.rs 钉 Rust EPUB_STYLE_CSS==canonical 字节。改令牌须同步：本文件+typography.ts+print.css/index.css（studio typography-tokens.test.ts 值钉定）。R72 批二（1718）补齐 readingFontSize 与 readingPageWidth 令牌，阅读设置面板直接消费。",
   "tokens": {
     "fontFamilyBody": "\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif",
     "bodyFontSize": "12pt",
+    "readingFontSize": 18,
+    "readingPageWidth": 720,
     "lineHeight": 1.9,
     "paragraphIndent": "2em",
     "paragraphSpacing": ".8em",

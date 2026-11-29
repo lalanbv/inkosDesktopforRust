@@ -17,11 +17,14 @@
  */
 
 @media print {
-  /* 页面基调：去暗色与装饰底色（壳的 dark 主题不能带进纸面）。 */
+  /* 页面基调：去暗色与装饰底色（壳的 dark 主题与 R72 阅读主题/亮度滤镜均不能带进纸面）。 */
   html,
-  body {
+  body,
+  .paper-sheet,
+  .reader-paper {
     background: #ffffff !important;
     color: #111111 !important;
+    filter: none !important;
   }
 
   /* 壳 chrome 隐藏：侧栏（aside）/页头（header）/骨架屏与托盘元素。

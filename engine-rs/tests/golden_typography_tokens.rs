@@ -50,6 +50,18 @@ fn epub_style_css_matches_shared_typography_tokens() {
         Some(3),
         "EPUB 模板恰消费 h1–h3 三级（增级须两腿模板与 canonical 同步）"
     );
+    assert!(
+        tokens["readingFontSize"]
+            .as_u64()
+            .is_some_and(|v| (12..=32).contains(&v)),
+        "R72 批二：readingFontSize 令牌须在合理像素范围"
+    );
+    assert!(
+        tokens["readingPageWidth"]
+            .as_u64()
+            .is_some_and(|v| (480..=1200).contains(&v)),
+        "R72 批二：readingPageWidth 令牌须在合理像素范围"
+    );
     let canonical = file["epubStyleCssCanonical"]
         .as_str()
         .expect("epubStyleCssCanonical");

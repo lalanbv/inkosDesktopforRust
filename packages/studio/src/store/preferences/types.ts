@@ -1,4 +1,5 @@
 import type { NavSectionId } from "@/lib/nav-sections";
+import type { ReadingSettings } from "@/lib/reading-settings";
 
 export interface PreferencesStore {
   /**
@@ -31,4 +32,11 @@ export interface PreferencesStore {
   density: "comfortable" | "compact";
 
   setDensity: (density: "comfortable" | "compact") => void;
+
+  /** R72 批二：阅读视图排版设置（默认派生自共享排版令牌，localStorage 持久化）。 */
+  readingSettings: ReadingSettings;
+
+  updateReadingSettings: (patch: Partial<ReadingSettings>) => void;
+
+  resetReadingSettings: () => void;
 }

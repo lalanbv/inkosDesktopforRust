@@ -24,6 +24,8 @@ describe("typography tokens 共享 golden freshness（engine-rs 同读）", () =
 
   it("转输件 tokens==TS 真源（令牌漂移即红）", () => {
     expect(file.tokens).toEqual(TYPOGRAPHY_TOKENS);
+    expect(file.tokens.readingFontSize).toBe(18);
+    expect(file.tokens.readingPageWidth).toBe(720);
   });
 
   it("canonical==生成器输出==EPUB_STYLE_CSS（字节钉定）", () => {

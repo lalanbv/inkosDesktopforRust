@@ -266,6 +266,53 @@ h3 { font-size: 1.25rem; }
   border-color: var(--primary);
 }
 
+/* ── R72 批二（1718 号）：阅读视图排版面 ─────────────────────────
+   消费 --reader-* 自定义属性（默认值派生自共享排版令牌 typography.ts，由
+   studio typography-tokens.test.ts 钉定回退值与令牌一致）。
+   Safari 支持版本注（W6 清单，v12 深化二）：
+   - line-break: strict（CJK 避头尾）：Safari 8+
+   - text-autospace: normal（CJK/拉丁自动间距）：Safari 18.4+（更早系统静默忽略=渐进增强）
+   - CSS custom properties：Safari 9.1+
+   负清单禁写属性：hanging-punctuation（26.5 移除）与 text-spacing-trim（WebKit 未实现）。 */
+.reader-paper {
+  background-color: var(--reader-bg, var(--card));
+  color: var(--reader-fg, var(--foreground));
+  border-color: var(--reader-border, var(--border));
+}
+
+.reader-manuscript {
+  max-width: var(--reader-max-width, 720px);
+  margin-inline: auto;
+  font-family: var(--reader-font-family, var(--font-serif));
+  font-size: var(--reader-font-size, 18px);
+  line-height: var(--reader-line-height, 1.9);
+  color: var(--reader-fg, var(--foreground));
+}
+
+.reader-manuscript p {
+  line-break: strict; /* Safari 8+ */
+  text-autospace: normal; /* Safari 18.4+（更早静默忽略） */
+  text-indent: var(--reader-para-indent, 2em);
+  margin-bottom: var(--reader-para-spacing, .8em);
+  color: inherit;
+}
+
+/* 对照分屏文稿面：沿用字体族/行高/段间距/缩进与主题，字号随主稿等比收敛且占满栏宽。 */
+.reader-manuscript-split {
+  font-family: var(--reader-font-family, var(--font-serif));
+  font-size: calc(var(--reader-font-size, 18px) * 0.85);
+  line-height: var(--reader-line-height, 1.9);
+  color: var(--reader-fg, var(--foreground));
+}
+
+.reader-manuscript-split p {
+  line-break: strict; /* Safari 8+ */
+  text-autospace: normal; /* Safari 18.4+（更早静默忽略） */
+  text-indent: var(--reader-para-indent, 2em);
+  margin-bottom: var(--reader-para-spacing, .8em);
+  color: inherit;
+}
+
 /* ── ChatPanel Animations ── */
 
 /* Header sparkle glow pulse */

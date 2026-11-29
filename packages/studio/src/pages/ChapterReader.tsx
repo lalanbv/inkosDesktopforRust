@@ -11,6 +11,12 @@ import { SkeletonParagraphs } from "../components/skeletons";
 import { usePreferencesStore } from "../store/preferences";
 import { usePanelWidth } from "../hooks/use-panel-width";
 import { ChapterWorkspacePanel } from "../components/ChapterWorkspacePanel";
+import { ReadingSettingsPanel } from "../components/ReadingSettingsPanel";
+import {
+  buildReadingSurfaceStyle,
+  type ReadingSurfaceStyle,
+  type ReadingTheme,
+} from "../lib/reading-settings";
 import {
   ChevronLeft,
   ChevronRight,
@@ -27,6 +33,7 @@ import {
   Save,
   Eye,
   Printer,
+  SlidersHorizontal,
 } from "lucide-react";
 
 interface ChapterData {
@@ -56,6 +63,10 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
   const c = useColors(theme);
   // P4-1 打字机模式：专注开启时正文段落降透明，点击段落聚焦
   const focusMode = usePreferencesStore((state) => state.focusMode);
+  // R72 批二（1718 号）：阅读视图排版设置（默认派生自共享排版令牌，localStorage 持久化）
+  const readingSettings = usePreferencesStore((state) => state.readingSettings);
+  const readingSurfaceStyle = buildReadingSurfaceStyle(readingSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeParagraph, setActiveParagraph] = useState<number | null>(null);
   // 读写对照分屏（UI 优化方案目标布局「可分屏 ≤2 组」）：右侧只读对照章，
   // 宽度拖拽钳制 260~720 + 记忆（P3-2 use-panel-width 参数化复用，贴右缘）。
@@ -245,8 +256,25 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
 
         {/* R66：打印双入口的浏览器侧入口（壳内另有文件菜单「打印…」→ wry
             print()，macOS）——window.print 走 @media print 纯阅读版式（print.css）。
-            工具条本身 print:hidden 不进纸面。 */}
-        <div className="flex gap-2 print:hidden">
+            R72 批二：阅读设置浮层挂于同一工具条，工具条与浮层均 print:hidden。 */}
+        <div className="relative flex flex-wrap gap-2 print:hidden">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            aria-expanded={settingsOpen}
+            data-testid="reader-settings-toggle"
+            className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-all border border-border/50 ${
+              settingsOpen
+                ? "bg-primary/10 text-primary"
+                : "bg-secondary text-muted-foreground hover:text-foreground hover:bg-secondary/80"
+            }`}
+          >
+            <SlidersHorizontal size={14} />
+            {t("reader.settings")}
+          </button>
+          {settingsOpen ? (
+            <ReadingSettingsPanel t={t} onClose={() => setSettingsOpen(false)} />
+          ) : null}
           <button
             onClick={() => window.print()}
             data-testid="reader-print"
@@ -335,7 +363,12 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
       {/* 分屏组：左=主稿（读/写），右=只读对照章（拖宽/换章/关闭） */}
       <div className={splitOpen ? "flex items-stretch gap-0" : undefined}>
         <div className={splitOpen ? "flex-1 min-w-0" : undefined}>
-      <div className="paper-sheet rounded-2xl p-8 md:p-16 lg:p-24 shadow-2xl shadow-primary/5 min-h-[80vh] relative overflow-hidden">
+      <div
+        data-testid="reader-paper"
+        data-reader-theme={readingSettings.theme}
+        style={readingSurfaceStyle}
+        className="paper-sheet reader-paper rounded-2xl p-8 md:p-16 lg:p-24 shadow-2xl shadow-primary/5 min-h-[80vh] relative overflow-hidden"
+      >
         {/* Physical Paper Details */}
         <div className="absolute top-0 left-8 w-px h-full bg-primary/5 hidden md:block" />
         <div className="absolute top-0 right-8 w-px h-full bg-primary/5 hidden md:block" />
@@ -346,10 +379,16 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
             <BookOpen size={20} />
             <div className="h-px w-12 bg-border/40" />
           </div>
-          <h1 className="text-4xl md:text-5xl font-serif font-medium italic text-foreground tracking-tight leading-tight">
+          <h1
+            style={{ color: "var(--reader-fg, var(--foreground))" }}
+            className="text-4xl md:text-5xl font-serif font-medium italic tracking-tight leading-tight"
+          >
             {title}
           </h1>
-          <div className="mt-8 flex items-center justify-center gap-4 text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground/60">
+          <div
+            style={{ color: "var(--reader-muted, var(--muted-foreground))" }}
+            className="mt-8 flex items-center justify-center gap-4 text-[10px] font-bold uppercase tracking-[0.2em] opacity-80"
+          >
             <span>{t("reader.manuscriptPage")}</span>
             <span className="text-border">·</span>
             <span>{chapterNumber.toString().padStart(2, '0')}</span>
@@ -370,13 +409,16 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
             />
           </div>
         ) : (
-          <article className="prose prose-zinc dark:prose-invert max-w-none">
+          <article
+            data-testid="reader-manuscript"
+            className="prose prose-zinc dark:prose-invert max-w-none reader-manuscript"
+          >
             {paragraphs.map((para, i) => (
               <p
                 key={i}
                 onClick={focusMode ? () => setActiveParagraph(i) : undefined}
                 data-search-hit={i === focusParagraph ? "true" : undefined}
-                className={`font-serif text-lg md:text-xl leading-[1.8] text-foreground/90 mb-8 first-letter:text-2xl first-letter:font-bold first-letter:text-primary/40 ${focusMode && activeParagraph !== null && i !== activeParagraph ? "typewriter-dim" : ""} ${i === focusParagraph ? "bg-primary/10 ring-1 ring-primary/30 rounded-lg px-4 py-3 transition-colors" : ""}`}
+                className={`${focusMode && activeParagraph !== null && i !== activeParagraph ? "typewriter-dim" : ""} ${i === focusParagraph ? "bg-primary/10 ring-1 ring-primary/30 rounded-lg px-4 py-3 transition-colors" : ""}`.trim() || undefined}
               >
                 {para}
               </p>
@@ -419,6 +461,8 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
               onChapterChange={setSplitChapter}
               onClose={() => setSplitOpen(false)}
               width={split.width}
+              readerTheme={readingSettings.theme}
+              surfaceStyle={readingSurfaceStyle}
               t={t}
             />
           </>
@@ -453,6 +497,8 @@ function SplitChapterPane({
   onChapterChange,
   onClose,
   width,
+  readerTheme,
+  surfaceStyle,
   t,
 }: {
   bookId: string;
@@ -460,6 +506,8 @@ function SplitChapterPane({
   onChapterChange: (next: number | null) => void;
   onClose: () => void;
   width: number;
+  readerTheme: ReadingTheme;
+  surfaceStyle: ReadingSurfaceStyle;
   t: TFunction;
 }) {
   const [jump, setJump] = useState("");
@@ -483,8 +531,9 @@ function SplitChapterPane({
   return (
     <aside
       data-testid="reader-split-pane"
-      style={{ width }}
-      className="shrink-0 overflow-hidden rounded-2xl border border-border/40 bg-secondary/20 p-6 flex flex-col min-h-[80vh]"
+      data-reader-theme={readerTheme}
+      style={{ ...surfaceStyle, width }}
+      className="reader-paper shrink-0 overflow-hidden rounded-2xl border border-border/40 bg-secondary/20 p-6 flex flex-col min-h-[80vh]"
     >
       <div className="flex items-center justify-between gap-2 pb-3 border-b border-border/30">
         <div className="flex items-center gap-1 min-w-0">
@@ -542,12 +591,18 @@ function SplitChapterPane({
           </p>
         ) : (
           <>
-            <h2 className="font-serif text-base font-medium italic text-foreground/80 mb-6 text-center">
+            <h2
+              style={{ color: "var(--reader-fg, var(--foreground))" }}
+              className="font-serif text-base font-medium italic opacity-85 mb-6 text-center"
+            >
               {title}
             </h2>
-            <article className="prose prose-zinc dark:prose-invert max-w-none">
+            <article
+              data-testid="reader-split-manuscript"
+              className="prose prose-zinc dark:prose-invert max-w-none reader-manuscript-split"
+            >
               {paragraphs.map((para, i) => (
-                <p key={i} className="font-serif text-sm leading-[1.9] text-foreground/75 mb-5">
+                <p key={i}>
                   {para}
                 </p>
               ))}

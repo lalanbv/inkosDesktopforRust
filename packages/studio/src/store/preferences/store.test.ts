@@ -3,11 +3,14 @@ import {
   readStoredToolDetailsDefaultOpen,
   readStoredNavLayoutV2,
   readStoredActiveNavSection,
+  readStoredReadingSettings,
   usePreferencesStore,
   TOOL_DETAILS_STORAGE_KEY,
   NAV_LAYOUT_V2_STORAGE_KEY,
   ACTIVE_NAV_SECTION_STORAGE_KEY,
+  READING_SETTINGS_STORAGE_KEY,
 } from "./store";
+import { DEFAULT_READING_SETTINGS } from "@/lib/reading-settings";
 
 function fakeStorage(entries: Record<string, string>) {
   return {
@@ -83,5 +86,25 @@ describe("usePreferencesStore", () => {
 
     usePreferencesStore.getState().setActiveNavSection(null);
     expect(usePreferencesStore.getState().activeNavSection).toBeNull();
+  });
+
+  it("updateReadingSettings and resetReadingSettings normalize and restore defaults", () => {
+    usePreferencesStore.getState().resetReadingSettings();
+    expect(usePreferencesStore.getState().readingSettings).toEqual(DEFAULT_READING_SETTINGS);
+
+    usePreferencesStore.getState().updateReadingSettings({ fontSize: 24, theme: "sepia", pageWidth: 9999 });
+    expect(usePreferencesStore.getState().readingSettings.fontSize).toBe(24);
+    expect(usePreferencesStore.getState().readingSettings.theme).toBe("sepia");
+    // 越界页面宽度被安全钳制到上限 1040
+    expect(usePreferencesStore.getState().readingSettings.pageWidth).toBe(1040);
+
+    expect(
+      readStoredReadingSettings(
+        fakeStorage({ [READING_SETTINGS_STORAGE_KEY]: JSON.stringify({ theme: "dark", fontSize: 20 }) }),
+      ),
+    ).toMatchObject({ theme: "dark", fontSize: 20 });
+
+    usePreferencesStore.getState().resetReadingSettings();
+    expect(usePreferencesStore.getState().readingSettings).toEqual(DEFAULT_READING_SETTINGS);
   });
 });
