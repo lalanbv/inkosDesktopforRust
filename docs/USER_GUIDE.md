@@ -156,6 +156,52 @@ my-novel/
 - 部分技能为**模型专用**（不出现在用户列表，仅供 Agent 自主调用）；导入的技能带删除按钮可随时移除。
 - **外部来源信任**（768/769 号）：`INKOS_SKILL_DIRS` 环境变量目录中的技能需先确认信任才会载入——未确认的来源出现在诊断列表（附「信任此来源」一键确认按钮），确认后自动热刷新载入；项目内 `skills/` 目录默认信任。已信任清单在「外部 Skill 来源信任」区管理，可随时撤销。
 
+### 语义检索与嵌入模型（可选；R90/1728 号文档节）
+
+**用途**：语义检索召回回忆素材（与关键词检索互补——语义层负责「意思相近」，关键词层负责「字面命中」）。**不配置则自动降级为纯关键词检索**，写作链完全可用，本节是可选增强。
+
+**中文嵌入模型推荐**（离线本地优先）：
+
+| 模型 | 获取方式 | 说明 |
+| --- | --- | --- |
+| **bge-m3**（BAAI，首选） | `ollama pull bge-m3` | 中英多语、8292 上下文、1024 维；Ollama 一行拉取，中文召回质量经过广泛验证 |
+| **qwen3-embedding**（阿里） | Ollama / LM Studio 下载 GGUF | 中文语料训练，与 Qwen 聊天模型同生态 |
+| nomic-embed-text | `ollama pull nomic-embed-text` | 英文为主；中文书不推荐 |
+
+**接入配置**（项目根 `inkos.json` 的 `llm.embedding` 节；改完重启应用生效）：
+
+```jsonc
+// 方式一：Ollama 本地回环（免 API Key，推荐）
+{
+  "llm": {
+    "embedding": {
+      "provider": "ollama",
+      "baseUrl": "http://127.0.0.1:11434",
+      "model": "bge-m3"
+    }
+  }
+}
+```
+
+```jsonc
+// 方式二：OpenAI 兼容 HTTP 端点（LM Studio / 硅基流动 / vLLM 等；
+// 密钥走环境变量名引用，不直接写值）
+{
+  "llm": {
+    "embedding": {
+      "provider": "openai-compatible",
+      "baseUrl": "https://api.siliconflow.cn/v1",
+      "model": "BAAI/bge-m3",
+      "apiKeyEnv": "SILICONFLOW_API_KEY"
+    }
+  }
+}
+```
+
+- `apiKeyEnv` 指向**环境变量名**（如写入 `.env` 或 shell 导出），不是密钥本身。
+- 验证：配置后发起一次「召回测试」（书籍详情 → 召回测试），语义+词法双源标记出现即嵌入链路已生效；配置不完整或服务不可达时检索自动回退关键词，不阻断写作。
+- 回环地址（127.0.0.1/localhost）请求自动绕过系统代理，无需额外设置。
+
 ## 上下文计量
 
 聊天输入框右下角的 **「N tok」徽章**显示本轮请求的上下文体量：

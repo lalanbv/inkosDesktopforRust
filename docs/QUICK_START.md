@@ -131,6 +131,9 @@ security unlock-keychain ~/Library/Keychains/login.keychain-db
 
 ---
 
+
+**想要更聪明的回忆检索？** 配置可选的语义检索嵌入模型（Ollama + bge-m3 一行拉取即可）——见 [USER_GUIDE · 语义检索与嵌入模型](USER_GUIDE.md#语义检索与嵌入模型可选r901728-号文档节)。
+
 ## 下一步
 
 - 📖 完整 [用户指南](./USER_GUIDE.md)

@@ -132,7 +132,7 @@ cd src-tauri && cargo run
 - Windows：`.msi` / `.exe`
 - Linux：`.deb` / `.AppImage`
 
-システム要件：macOS 11+（Big Sur）/ Windows 10 1809+ / Ubuntu 20.04+、Debian 11+、Fedora 35+ など主要ディストリビューション。
+システム要件：macOS 11+（Big Sur）/ Windows 10 1809+ / Ubuntu 22.04+、Debian 12+、Fedora 35+ など主要ディストリビューション（Linux は webkit2gtk-4.1 が必要：Ubuntu 22.04 以降 / Debian 12 以降で提供；Fedora のバージョンは個別検証未実施）。
 
 インストール後はパッケージ内の Rust エンジンを既定で使用し、**Node.js は不要**です。Node バックエンドへフォールバックした場合のみ、初回起動時に Node ブートストラップをダウンロードします。
 

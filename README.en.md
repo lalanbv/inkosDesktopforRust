@@ -132,7 +132,7 @@ Download from [GitHub Releases](https://github.com/lalanbv/inkosDesktopforRust/r
 - Windows: `.msi` / `.exe`
 - Linux: `.deb` / `.AppImage`
 
-System requirements: macOS 11+ (Big Sur) / Windows 10 1809+ / Ubuntu 20.04+, Debian 11+, Fedora 35+ and other mainstream distributions.
+System requirements: macOS 11+ (Big Sur) / Windows 10 1809+ / Ubuntu 22.04+, Debian 12+, Fedora 35+ and other mainstream distributions (Linux builds need webkit2gtk-4.1, available since Ubuntu 22.04 and Debian 12; Fedora versions not verified per-release).
 
 After install the bundled Rust engine is used by default — **no Node.js required**; the Node bootstrap is only downloaded when falling back to the Node backend.
 

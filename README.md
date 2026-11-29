@@ -142,7 +142,7 @@ cd src-tauri && cargo run
 - Windows：`.msi` / `.exe`
 - Linux：`.deb` / `.AppImage`
 
-系统要求：macOS 11+（Big Sur）/ Windows 10 1809+ / Ubuntu 20.04+、Debian 11+、Fedora 35+ 等主流发行版。
+系统要求：macOS 11+（Big Sur）/ Windows 10 1809+ / Ubuntu 22.04+、Debian 12+、Fedora 35+ 等主流发行版（Linux 依赖 webkit2gtk-4.1：Ubuntu 自 22.04、Debian 自 12 起提供；Fedora 版本未逐版核证）。
 
 安装后默认使用包内 Rust 引擎，**无需安装 Node.js**；仅在回退 Node 后端时首启下载 Node bootstrap。
 

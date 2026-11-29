@@ -7,6 +7,7 @@
 ## 目录
 
 - [启动问题](#启动问题)
+- [Linux 依赖缺失](#linux-依赖缺失)
 - [引擎问题](#引擎问题)
 - [任务与写作问题](#任务与写作问题)
 - [权限问题](#权限问题)
@@ -178,6 +179,37 @@ cd /path/to/project/.inkos/engine/ && node dist/cli/index.js studio --port 4567
 ### CORS / 远程访问
 
 - 引擎带**回环守卫 + CORS 回环反射**（170/173 号）：仅回环 Origin（localhost / 127.0.0.1 / [::1]）或 `INKOS_ENGINE_ALLOWED_ORIGINS` 白名单可访问；远端 Origin 直接 403。从局域网其他设备访问被拒属**预期安全行为**；确需放行时设置白名单环境变量（值为允许的完整 Origin，逗号分隔）。
+
+---
+
+## Linux 依赖缺失
+
+### 应用装完启动即退或白屏（缺 webkit2gtk-4.1）
+
+**背景**：Linux 桌面壳依赖 `webkit2gtk-4.1`，该包 **Ubuntu 自 22.04、Debian 自 12 起**才提供（README 系统要求据此声明）；更老的发行版装不上依赖，属系统不支持而非应用缺陷。Fedora 的逐版本可用性未核证（Tauri 官方依赖清单为准）。
+
+**症状识别**：
+
+- 命令行启动（`.deb` 安装后 `inkos-desktop` / `.AppImage` 直接运行）立刻退出，stderr 提示 `error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file`——典型的缺 `webkit2gtk-4.1`。
+- 图标点击无反应/闪退且无窗口：先在终端启动看 stderr（桌面启动器会吞输出）。
+- 应用能启动但网页内容空白、右键「检查」打不开：WebView 运行时缺位（同因），而非引擎问题（引擎问题见上节）。
+
+**依赖检查与安装**：
+
+```bash
+# 1. 确认缺哪个库（找 not found 行）
+ldd /usr/bin/inkos-desktop 2>&1 | grep "not found"
+# （AppImage 解包后对 AppRun 同理）
+
+# 2. Debian / Ubuntu（22.04+/12+）安装 Tauri 运行时依赖
+sudo apt update
+sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+# 3. 验证
+ldd /usr/bin/inkos-desktop 2>&1 | grep -c "not found"   # 应为 0
+```
+
+**仍无法启动**：确认发行版版本（`lsb_release -a`）——Ubuntu 20.04 / Debian 11 及更早版本不提供 webkit2gtk-4.1，请升级发行版或改用其他平台。
 
 ---
 

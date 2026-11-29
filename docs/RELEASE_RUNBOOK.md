@@ -62,3 +62,17 @@ static 面会带着数月前的旧引擎二进制打包（当时 watchdog 特性
   备案（earendil 出口联动）；
 - testgate 2120+599 / gate:ts 十腿 / clippy / fmt:gate / bench 全绿
   （1487-1491 终证链；1496 npm 刷新后 gate:ts 复绿）。
+
+
+## 待办三：变更日志生成（R90/1728 号）
+
+发版前在仓库根执行：
+
+```bash
+node scripts/generate-changelog.mjs            # 缺省自最新 v*.*.* 标签起
+node scripts/generate-changelog.mjs --from v1.8.0   # 显式指定起点
+```
+
+- 生成器解析提交标题双形态（现行 `type(scope): NNNN——标题` 与旧式 `（NNNN 号）`），按类型分组写入 `CHANGELOG.md` 的「未发布」段（置顶，既有历史段不动）。
+- 正式发版时把「## 未发布（自 vX.Y.Z）」改写为「## vX.Y.Z（日期）」，并打标签。
+- 生成器为零依赖 Node 脚本（施工图原文 git-cliff，本机未装且本仓提交标题需自定义配置——自写解析器裁决见 1728 号变更记录）。
