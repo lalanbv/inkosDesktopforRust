@@ -103,6 +103,26 @@ ls -lt ~/Library/Application\ Support/inkosDesktop/crashes/
   netstat -ano | findstr 4567   # Windows
   ```
 
+### 网页版（浏览器直连）
+
+**关键语义**：4567 上的服务**只在启动方运行期间存在**——桌面壳活着时是壳拉起的引擎，`pnpm web` 活着时是网页版进程；两者都退出后端口无人监听，浏览器开 `localhost:4567` 必然 `ERR_CONNECTION_REFUSED`（这不是故障，是「没有服务在跑」）。先启动，再开浏览器。
+
+**一键网页版（推荐）**：
+
+```bash
+pnpm web        # 仓库根执行；端口从 4567 起自动探测，实际地址启动后打印
+pnpm web -- --port 4570 --root /path/to/project   # 显式指定端口与项目根
+```
+
+**直接跑引擎二进制**（同效；打包布局 `engine-rust/` 内 `static/` 与二进制同目录，引擎会自动挂网页面）：
+
+```bash
+./src-tauri/target/release/engine-rust/inkos-engine-server
+# INKOS_PORT（默认 4567）/ INKOS_PROJECT_ROOT（默认 CWD）/ INKOS_STATIC_DIR（未设时探测二进制同目录 static/）
+```
+
+**仍拒绝连接时**：先确认启动方进程在跑（`lsof -i :4567` 有 LISTEN 行）；壳的窗口关掉是**隐藏保活**（托盘图标仍在，引擎不下线），彻底退出（托盘 → 退出）引擎才随壳停止。
+
 ### Rust 引擎启动失败（默认链路）
 
 **症状**： 窗口打开但停在 picker/加载页，诊断页 `engine_backend` 显示 `unknown` 或告警提示已回退 Node

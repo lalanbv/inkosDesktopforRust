@@ -38,10 +38,27 @@ pub fn migrate_from_phase2(app_data_dir: &Path) -> anyhow::Result<bool> {
         return Ok(false);
     }
 
-    // 读取旧格式
+    // 1719 号守卫：非 Phase 2 形态 → 按「无旧数据」跳过。projects.json 这
+    // 个文件名先后承载过两种 schema——Phase 2 的 {projects:[...]} 与现役
+    // RecentProjects 的 {recent,last_opened}（projects.rs）；现役格式/损坏
+    // JSON 都不是本迁移的输入（损坏面的用户提示归 RecentProjects::read 的
+    // 降级路径），不跳过就会每次启动各误报一次「解析 projects.json 失败」
+    // 的迁移 WARN，且永不自愈（workspaces.json 不会出现，守卫恒不短路）。
     let old_json = std::fs::read(&old_path).context("读取 projects.json 失败")?;
+    let old_json = std::fs::read(&old_path).context("读取 projects.json 失败")?;
+    let value: serde_json::Value = match serde_json::from_slice(&old_json) {
+        Ok(v) => v,
+        Err(_) => return Ok(false), // 损坏/异形 JSON：非 Phase 2 数据，交运行时读面处理
+    };
+    if !value
+        .get("projects")
+        .map(serde_json::Value::is_array)
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
     let old_list: Phase2ProjectList =
-        serde_json::from_slice(&old_json).context("解析 projects.json 失败")?;
+        serde_json::from_value(value).context("解析 projects.json 失败")?;
 
     // 创建默认工作区
     let mut ws_list = WorkspaceList::default();
@@ -123,5 +140,47 @@ mod tests {
         // 无任何文件
         let migrated = migrate_from_phase2(app_data).unwrap();
         assert!(!migrated); // 不需要迁移
+    }
+
+    /// 1719 号守卫回归：现役格式（{recent,last_opened}，projects.rs
+    /// RecentProjects 同形）不得再触发 Phase 2 迁移，也不得改名/删改文件
+    /// （此前每次启动误报一次「解析 projects.json 失败」WARN）。
+    #[test]
+    fn test_current_format_projects_json_skips_migration() {
+        let temp = TempDir::new().unwrap();
+        let app_data = temp.path();
+
+        let current_json = r#"{
+  "recent": [
+    {
+      "path": "/Users/demo/我的项目",
+      "name": "我的项目"
+    }
+  ],
+  "last_opened": "/Users/demo/我的项目"
+}"#;
+        std::fs::write(app_data.join("projects.json"), current_json).unwrap();
+
+        let migrated = migrate_from_phase2(app_data).unwrap();
+        assert!(!migrated); // 现役格式 → 不迁移
+                            // 原文件原位保留（RecentProjects 读面继续可用）
+        assert!(app_data.join("projects.json").exists());
+        assert!(!app_data.join("projects.json.phase2-backup").exists());
+        assert!(!app_data.join("workspaces.json").exists());
+    }
+
+    /// 损坏 JSON 同样跳过（非 Phase 2 数据；用户提示归 RecentProjects 读面
+    /// 降级路径，迁移层不再每次启动重复报错）。
+    #[test]
+    fn test_garbage_projects_json_skips_migration() {
+        let temp = TempDir::new().unwrap();
+        let app_data = temp.path();
+
+        std::fs::write(app_data.join("projects.json"), b"{not valid json").unwrap();
+
+        let migrated = migrate_from_phase2(app_data).unwrap();
+        assert!(!migrated);
+        assert!(app_data.join("projects.json").exists());
+        assert!(!app_data.join("workspaces.json").exists());
     }
 }

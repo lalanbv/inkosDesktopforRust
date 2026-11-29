@@ -10,11 +10,13 @@
 //! - `INKOS_PROJECT_ROOT`：项目根（books/、inkos.json；默认 CWD）
 //! - `INKOS_LLM_BASE_URL` / `INKOS_LLM_API_KEY` / `INKOS_LLM_MODEL`：默认端点
 //! - `INKOS_LLM_MAX_TOKENS`：默认 max_tokens（默认 8192）
-//! - `INKOS_PORT`：监听端口（默认 8787，与 Node sidecar 同位替换时由壳层指定）
+//! - `INKOS_PORT`：监听端口（默认 4567 = 壳层 `DEFAULT_STUDIO_PORT` 与 TS 腿
+//!   studio 默认端口；壳 sidecar 路径恒显式注入，默认值只服务直跑/网页版场景）
 //! - `INKOS_BUILTIN_GENRES_DIR`：内置题材目录（默认 `assets/genres`）
 //! - `INKOS_STATIC_DIR`：静态前端面目录（`/assets/*` + SPA 回退；浏览器直连
-//!   模式 = `packages/studio/dist`；未设为纯 API 服务——TS sidecar 无此开关、
-//!   恒挂 dist，Rust 侧显式化供 Tauri 壳内嵌前端场景）
+//!   模式 = `packages/studio/dist`；未设时先探测可执行文件同目录 `static/`
+//!   ——打包布局 `engine-rust/{inkos-engine-server, static/}` 直跑即得完整
+//!   网页版面，对齐 TS 腿直跑恒挂 dist；两处都无才退为纯 API）
 //! - R70 诊断日志：`INKOS_LOG`（级别 env-filter，缺省 `info`）、
 //!   `INKOS_LOG_FORMAT=json`（逐行 JSON）、`INKOS_LOG_MAX_BYTES`（单文件
 //!   上限，缺省 8 MiB）、`INKOS_LOG_RETAIN_DAYS`（保留期，缺省 14 天）、
@@ -195,9 +197,20 @@ fn build_router_with_root(project_root: &std::path::Path) -> (axum::Router, Arc<
     };
     // 静态前端面（124 号）：INKOS_STATIC_DIR 指向前端产物目录（浏览器直连
     // 模式 = packages/studio/dist）；未设为纯 API 服务（Tauri 壳内嵌前端）。
+    // 1719 号网页版兜底：env 未设时探测可执行文件同目录 static/（打包布局
+    // engine-rust/{inkos-engine-server, static/}）——直跑二进制也能得到完整
+    // 网页版面，与 TS 腿直跑恒挂 dist 对齐。壳路径恒显式注入（rustbin.rs
+    // env 契约）不受兜底影响；cargo 产物目录（engine-rs/target/…）无相邻
+    // static/ → 保持纯 API，duel/单测零扰动。
     let static_dir = std::env::var("INKOS_STATIC_DIR")
         .ok()
-        .map(std::path::PathBuf::from);
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let candidate = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("static")))?;
+            candidate.is_dir().then_some(candidate)
+        });
     let app = inkos_engine::server::static_routes::router_books_with_static(
         // 编译期宏（非运行时 env()——CARGO_PKG_VERSION 仅构建期存在，
         // 运行时读取恒 miss 导致版本恒为 fallback，发布冒烟已证实）。
@@ -292,7 +305,10 @@ async fn main() -> Result<(), std::io::Error> {
     // parent-watchdog（1459）：壳被 SIGKILL 时本进程自退（env 缺失=关闭）。
     // 置于 bind 之前——父亡时连端口都不必占。
     inkos_engine::server::parent_watchdog::spawn_from_env();
-    let port: u16 = env("INKOS_PORT", "8787").parse().unwrap_or(8787);
+    // 1719 号：默认端口 8787 → 4567（DEFAULT_STUDIO_PORT / TS 腿 studio
+    // 默认端口对齐——此前直跑引擎落 8787，浏览器按文档开 4567 恒拒绝连接；
+    // 壳 sidecar 路径恒显式注入 INKOS_PORT，默认值零影响）。
+    let port: u16 = env("INKOS_PORT", "4567").parse().unwrap_or(4567);
     // R60 第三批/1685 号：启动清扫——过保留期的书级条目与回滚批次自动真空删除
     //（读端点零写，1682 号定线：清空只在装配点做）。bind 之前跑完，清扫慢/失败
     // 都不占端口也不阻启动。
