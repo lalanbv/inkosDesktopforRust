@@ -128,7 +128,7 @@ fn build_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     fn test_manifest() -> PluginManifest {
         toml::from_str(
@@ -153,7 +153,7 @@ entrypoint = "plugin.wasm"
     fn build_entry_produces_verifiable_registry_entry() {
         let manifest = test_manifest();
         let bundle = b"fake plugin bundle bytes for signing";
-        let signing = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let signing = ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng));
         let entry = build_entry(
             bundle,
             &manifest,
@@ -178,7 +178,7 @@ entrypoint = "plugin.wasm"
         let mut manifest = test_manifest();
         manifest.plugin.id = "../pwned".to_string();
         let bundle = b"x";
-        let signing = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let signing = ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng));
         assert!(build_entry(
             bundle,
             &manifest,
@@ -194,7 +194,7 @@ entrypoint = "plugin.wasm"
     fn build_entry_rejects_non_https_url() {
         let manifest = test_manifest();
         let bundle = b"x";
-        let signing = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let signing = ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng));
         assert!(build_entry(
             bundle,
             &manifest,

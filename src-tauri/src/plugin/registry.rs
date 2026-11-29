@@ -655,7 +655,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use flate2::write::GzEncoder;
     use flate2::Compression;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::io::Write;
@@ -936,7 +936,7 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_signature_accepts_valid() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let raw = valid_registry_toml();
         let sig_hex = sig::encode_hex(&signing.sign(raw.as_bytes()).to_bytes());
         let pubkey = signing.verifying_key().to_bytes();
@@ -945,7 +945,7 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_signature_rejects_tampered() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let raw = valid_registry_toml();
         let sig_hex = sig::encode_hex(&signing.sign(raw.as_bytes()).to_bytes());
         let pubkey = signing.verifying_key().to_bytes();
@@ -957,8 +957,8 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_signature_rejects_wrong_key() {
-        let signing_a = SigningKey::generate(&mut OsRng);
-        let signing_b = SigningKey::generate(&mut OsRng);
+        let signing_a = SigningKey::generate(&mut UnwrapErr(SysRng));
+        let signing_b = SigningKey::generate(&mut UnwrapErr(SysRng));
         let raw = valid_registry_toml();
         let sig_hex = sig::encode_hex(&signing_a.sign(raw.as_bytes()).to_bytes());
         // 用 B 的公钥验 A 的签名 → 失败
@@ -972,7 +972,7 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_signature_rejects_bad_hex() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let raw = valid_registry_toml();
         let pubkey = signing.verifying_key().to_bytes();
         // 非 hex 签名
@@ -1050,7 +1050,11 @@ capabilities = []{deps_line}
     /// 篡改，不证明发布方未提交超长/含控制字符的字段）。与 manifest 侧同一守卫。
     #[test]
     fn test_entry_validate_rejects_oversized_and_control_char_fields() {
-        let base = entry_from_bundle("p", b"bundle", &SigningKey::generate(&mut OsRng));
+        let base = entry_from_bundle(
+            "p",
+            b"bundle",
+            &SigningKey::generate(&mut UnwrapErr(SysRng)),
+        );
         assert!(base.validate().is_ok(), "基线条目应合法");
 
         let long = "A".repeat(MAX_DISPLAY_FIELD_LEN + 1);
@@ -1122,7 +1126,11 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_is_compatible_with() {
-        let entry = entry_from_bundle("p", b"bundle", &SigningKey::generate(&mut OsRng));
+        let entry = entry_from_bundle(
+            "p",
+            b"bundle",
+            &SigningKey::generate(&mut UnwrapErr(SysRng)),
+        );
         let host_0_1 = Version::parse("0.1.0").unwrap();
         let host_0_0_5 = Version::parse("0.0.5").unwrap();
         assert!(entry.is_compatible_with(&host_0_1, "1")); // 满足 min + abi
@@ -1132,7 +1140,7 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_bundle_accepts_valid() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let bundle = b"plugin bundle bytes";
         let entry = entry_from_bundle("p", bundle, &signing);
         entry
@@ -1142,7 +1150,7 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_bundle_rejects_tampered() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let bundle = b"plugin bundle bytes";
         let entry = entry_from_bundle("p", bundle, &signing);
         let mut tampered = bundle.to_vec();
@@ -1154,8 +1162,8 @@ capabilities = []{deps_line}
 
     #[test]
     fn test_verify_bundle_rejects_wrong_pubkey() {
-        let signing_a = SigningKey::generate(&mut OsRng);
-        let signing_b = SigningKey::generate(&mut OsRng);
+        let signing_a = SigningKey::generate(&mut UnwrapErr(SysRng));
+        let signing_b = SigningKey::generate(&mut UnwrapErr(SysRng));
         let bundle = b"plugin bundle bytes";
         let entry = entry_from_bundle("p", bundle, &signing_a);
         // 用 B 的公钥验 A 签的包 → 签名失败
@@ -1183,7 +1191,7 @@ capabilities = []{deps_line}
 
     #[tokio::test]
     async fn test_fetch_registry_accepts_valid() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let toml = valid_registry_toml();
         let sig_hex = sig::encode_hex(&signing.sign(toml.as_bytes()).to_bytes());
         let pubkey = signing.verifying_key().to_bytes();
@@ -1199,7 +1207,7 @@ capabilities = []{deps_line}
 
     #[tokio::test]
     async fn test_fetch_registry_rejects_bad_signature() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let toml = valid_registry_toml();
         // 用「别的数据」的签名 → verify_signature 失败
         let sig_hex = sig::encode_hex(&signing.sign(b"totally different bytes").to_bytes());
@@ -1215,7 +1223,7 @@ capabilities = []{deps_line}
 
     #[tokio::test]
     async fn test_fetch_registry_rejects_bad_toml() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         // 非法 TOML——但用正确密钥对它签名（验签过、parse 挂）
         let bad_toml = "invalid toml [[[";
         let sig_hex = sig::encode_hex(&signing.sign(bad_toml.as_bytes()).to_bytes());
@@ -1231,7 +1239,7 @@ capabilities = []{deps_line}
 
     #[tokio::test]
     async fn test_fetch_registry_rejects_fetch_error() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let pubkey = signing.verifying_key().to_bytes();
         let fetch_err = |_url: &str| -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<Vec<u8>>>>,

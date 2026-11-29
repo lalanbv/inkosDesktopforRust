@@ -89,7 +89,9 @@ wasmtime-wasi = "50.0.2"
 bsdiff = "0.2"
 # Phase 6.5：Ed25519 签名验证——engine bundle 来源认证（防 MITM 替换）。
 # 与 shell 通道（tauri-plugin-updater 的 Ed25519）对称，纯 Rust。
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+# 3.0：解 curve25519-dalek ^5 升级路径（RUSTSEC-2026-0620 修复需 >=5.1.0；
+# 2.x 钉 ^4），1718 号供应链升级。
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 # Phase 6 网络白名单：插件 host_api 的 HTTP 代理（域名白名单校验）。
 # 纯同步——reqwest::blocking 在 tokio 上下文（WASM execute 经 async manager 调用）
 # 会因嵌套 runtime panic；ureq 无 runtime，安全用于同步 Host trait。
@@ -113,7 +115,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 assert_cmd = "2.0"
 predicates = "3.0"
 # Phase 6.5：sig 模块测试需要生成 Ed25519 密钥对（OsRng）。
-rand = "0.8"
+# 0.10：rand_core 0.9 trait 面=ed25519-dalek 3.0 同源（rand 0.8 的 OsRng
+# 实现 rand_core 0.6 trait，跨版 trait 不匹配 E0277），1718 号供应链升级。
+rand = "0.10"
 # 性能精细 bench（async_tokio：scanner.scan 是 async）。
 # perf_scanner/perf_plugin_wasm 提供回归断言；criterion 提供统计分析（最优解）。
 criterion = { version = "0.5", features = ["async_tokio"] }

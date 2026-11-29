@@ -88,7 +88,7 @@ fn run() -> Result<String> {
 mod tests {
     use super::*;
     use inkos_desktop::updater::sig::verify;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     /// 端到端：sign-bundle 产出的 .sig 能被客户端 verify 接受
     #[test]
@@ -99,7 +99,7 @@ mod tests {
         fs::write(&bundle, data).unwrap();
 
         // 生成测试私钥（CI 侧会有真实密钥）
-        let signing = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let signing = ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng));
         let key_hex = encode_hex(&signing.to_bytes());
 
         // 模拟 main 流程（不走进程 argv，直接调 run 的核心逻辑）

@@ -46,7 +46,8 @@ entrypoint=\"plugin.wasm\"\n";
 
     // 2. sha256 + Ed25519 签名 bundle
     let bundle_sha = sig::encode_hex(&Sha256::digest(&bundle));
-    let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing =
+        ed25519_dalek::SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let bundle_sig = sig::encode_hex(&signing.sign(&bundle).to_bytes());
     let pubkey = signing.verifying_key().to_bytes();
 
@@ -129,7 +130,8 @@ fn marketplace_rejects_tampered_bundle() {
 description=\"\"\nauthor=\"\"\nlicense=\"MIT\"\nabi_version=\"1\"\nentrypoint=\"plugin.wasm\"\n";
     let bundle = build_tar_gz(&[("plugin.toml", plugin_toml), ("plugin.wasm", b"WASM")]);
     let bundle_sha = sig::encode_hex(&Sha256::digest(&bundle));
-    let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+    let signing =
+        ed25519_dalek::SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let bundle_sig = sig::encode_hex(&signing.sign(&bundle).to_bytes());
     let pubkey = signing.verifying_key().to_bytes();
 

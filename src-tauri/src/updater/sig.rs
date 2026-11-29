@@ -94,11 +94,11 @@ fn hex_val(c: u8) -> Result<u8> {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     #[test]
     fn test_verify_accepts_valid_signature() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let data = b"engine bundle v1.7.3 content";
         let sig = signing.sign(data);
         let pubkey = signing.verifying_key().to_bytes();
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn test_verify_rejects_tampered_data() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let sig = signing.sign(b"original bundle");
         let pubkey = signing.verifying_key().to_bytes();
 
@@ -119,8 +119,8 @@ mod tests {
 
     #[test]
     fn test_verify_rejects_wrong_key() {
-        let signing_a = SigningKey::generate(&mut OsRng);
-        let signing_b = SigningKey::generate(&mut OsRng);
+        let signing_a = SigningKey::generate(&mut UnwrapErr(SysRng));
+        let signing_b = SigningKey::generate(&mut UnwrapErr(SysRng));
         let data = b"bundle";
         let sig = signing_a.sign(data);
 
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn test_verify_handles_empty_data() {
         // 空数据也是合法签名输入（边界）
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let sig = signing.sign(b"");
         let pubkey = signing.verifying_key().to_bytes();
         verify(b"", &sig.to_bytes(), &pubkey).unwrap();
@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn test_sign_then_verify_roundtrip() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
         let data = b"engine bundle v1.7.3";
         let sig_bytes = sign(data, &signing);
         let pubkey = signing.verifying_key().to_bytes();

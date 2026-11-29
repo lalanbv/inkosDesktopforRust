@@ -11,7 +11,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use inkos_desktop::updater::delta::{apply_delta, sha256};
 use inkos_desktop::updater::sig;
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
 /// 发布方准备一次安全更新：返回 (delta, expected_sha256, signature, pubkey)
 struct Release {
@@ -26,7 +26,7 @@ fn prepare_release(old: &[u8], new: &[u8]) -> Release {
     let mut delta = Vec::new();
     bsdiff::diff(old, new, &mut delta).expect("bsdiff::diff");
 
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
     let sig = signing.sign(new);
     let pubkey = signing.verifying_key();
 
@@ -81,7 +81,7 @@ fn secure_update_rejects_wrong_signature() {
     let mut rel = prepare_release(&old, &new);
 
     // 用另一把密钥重新签名（模拟攻击者用私钥伪造签名，但客户端公钥是原发布方的）
-    let attacker = SigningKey::generate(&mut OsRng);
+    let attacker = SigningKey::generate(&mut UnwrapErr(SysRng));
     rel.sig = attacker.sign(&new).to_bytes();
     // rel.pubkey 仍是原发布方公钥
 

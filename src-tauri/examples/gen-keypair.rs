@@ -11,10 +11,10 @@
 
 use ed25519_dalek::SigningKey;
 use inkos_desktop::updater::sig::encode_hex;
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
 fn main() {
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
     let pubkey = signing.verifying_key();
     let sk = encode_hex(&signing.to_bytes());
     let pk = encode_hex(&pubkey.to_bytes());

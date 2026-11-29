@@ -244,7 +244,9 @@ mod tests {
         assert!(cfg.validate().is_err());
 
         // 合法：url + 真实 Ed25519 公钥（64 hex；M3 要求合法点，故用真实 key 而非占位 hex）
-        let signing = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let signing = ed25519_dalek::SigningKey::generate(&mut rand::rand_core::UnwrapErr(
+            rand::rngs::SysRng,
+        ));
         let valid_pubkey = crate::updater::sig::encode_hex(&signing.verifying_key().to_bytes());
         let mut cfg = AppConfig::default();
         cfg.registry.url = Some("https://x.com/r.toml".to_string());
