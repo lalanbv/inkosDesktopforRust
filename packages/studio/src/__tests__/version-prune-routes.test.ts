@@ -102,6 +102,66 @@ describe("version prune routes (R67/1712)", () => {
     );
   });
 
+  it("参数解析=JS Number/Number.isInteger 语义（R67/1713 双腿对拍钉定）", async () => {
+    await seedVersions();
+    const app = createStudioServer({} as never, root);
+    // GET：空串→0、指数→1000、进制字面量→16、尾点→3（Number 语义合法——
+    // engine-rs parse::<i64> 曾对这批形态误 400，1713 号修）。
+    for (const [raw, expected] of [
+      ["", 0],
+      ["1e3", 1000],
+      ["0x10", 16],
+      ["3.", 3],
+    ] as const) {
+      const response = await app.request(
+        `/api/v1/books/b1/versions/stats?keepRecent=${raw}&maxPerChapter=4&minKeepPerChapter=1`,
+      );
+      expect(response.status, `keepRecent=${raw}`).toBe(200);
+      const body = await response.json();
+      expect(body.params.keepRecent, `keepRecent=${raw}`).toBe(expected);
+    }
+    // 非整数形态 → 400 keepRecent 消息（isInteger false）。
+    const invalid = await app.request(
+      "/api/v1/books/b1/versions/stats?keepRecent=3.5&maxPerChapter=4&minKeepPerChapter=1",
+    );
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error).toBe(
+      "Invalid prune params: keepRecent must be an integer >= 0",
+    );
+    // POST：f64 形态整数（JSON.parse 后即 Number）合法；字符串 "3" 非法
+    // （原始值判型不强制转换）；字面 null body → 500（body.keepRecent 属性
+    // 访问 TypeError，V8 原话）。
+    const floatForm = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"keepRecent":1,"maxPerChapter":4.0,"minKeepPerChapter":1e0}',
+    });
+    expect(floatForm.status).toBe(200);
+    expect((await floatForm.json()).params).toEqual({
+      keepRecent: 1,
+      maxPerChapter: 4,
+      minKeepPerChapter: 1,
+    });
+    const stringForm = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"keepRecent":"3","maxPerChapter":4,"minKeepPerChapter":1}',
+    });
+    expect(stringForm.status).toBe(400);
+    expect((await stringForm.json()).error).toBe(
+      "Invalid prune params: keepRecent must be an integer >= 0",
+    );
+    const nullBody = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "null",
+    });
+    expect(nullBody.status).toBe(500);
+    expect((await nullBody.json()).error).toBe(
+      "Cannot read properties of null (reading 'keepRecent')",
+    );
+  });
+
   it("无版本书 → 200 空统计", async () => {
     const app = createStudioServer({} as never, root);
     const response = await app.request(

@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -515,6 +515,138 @@ fn ts_parse_int(raw: &str) -> Option<i64> {
     digits.parse::<i64>().ok()
 }
 
+/// TS `Number.isInteger(Number(s))` 语义对齐（R67/1713）：GET 查询参数在 TS
+/// 腿经 `Number(query)` 解析，`parse::<i64>` 与 JS `Number` 语义在
+/// `""`/`"1e3"`/`" 3 "`/`"0x10"`/`"3."` 等形态分歧（TS 腿 200、Rust 腿 400
+/// 的跨腿状态码分歧，1713 号修）。`Some` = TS 合法整数（超 i64 范围饱和
+/// 钳制——TS 侧大数后续算术天然饱和，观测行为等价）；`None` =
+/// NaN/±Infinity/非整数（3.5）→ 落参数校验同文 400 路径（对齐 TS
+/// `Number.isInteger` false）。
+fn ts_number_to_opt_i64(raw: &str) -> Option<i64> {
+    // StringToNumber 先剥两端空白（ECMA-262 WhiteSpace ∪ LineTerminator
+    // 全集——含 NBSP/ZWNBSP 等非 ASCII 空白，逐字符枚举）。
+    fn is_js_whitespace(c: char) -> bool {
+        matches!(
+            c,
+            '\t' | '\n'
+                | '\u{000b}'
+                | '\u{000c}'
+                | '\r'
+                | ' '
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'
+                ..='\u{200a}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202f}'
+                    | '\u{205f}'
+                    | '\u{3000}'
+                    | '\u{feff}'
+        )
+    }
+    let s = raw.trim_matches(is_js_whitespace);
+    // 空串 → +0；进制字面量按基数解析（JS 无符号——Number("-0x10") = NaN，
+    // 带符号形态不进进制分支、落 f64 解析失败同回 None）。
+    let value: f64 = if s.is_empty() {
+        0.0
+    } else if let Some(digits) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return saturating_radix(digits, 16);
+    } else if let Some(digits) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+        return saturating_radix(digits, 8);
+    } else if let Some(digits) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        return saturating_radix(digits, 2);
+    } else {
+        // 小数/指数/符号形态（"3."、".5"、"1e3"、"+3"、"03"）。Rust f64
+        // 解析器独有形态（"inf"/"infinity"/"nan"）由 is_finite 守卫拦下
+        // （JS 对这些拼法是 NaN）。
+        match s.parse::<f64>() {
+            Ok(v) if v.is_finite() => v,
+            _ => return None,
+        }
+    };
+    if value.trunc() != value {
+        return None; // 非整数（3.5）→ TS isInteger false 同位
+    }
+    Some(value as i64) // Rust as 转换本就饱和（NaN/±inf 已排除）
+}
+
+/// 进制字面量尾段（0x/0o/0b 之后）→ i64：空串/非法数字 → None（JS NaN）；
+/// 溢出 u64 的数学整数在 JS 侧是更大的有限整数（isInteger true）→ 饱和
+/// i64::MAX 等价。
+fn saturating_radix(digits: &str, radix: u32) -> Option<i64> {
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    match u64::from_str_radix(digits, radix) {
+        Ok(v) => Some(v.min(i64::MAX as u64) as i64),
+        Err(_) => Some(i64::MAX),
+    }
+}
+
+/// TS `Number.isInteger(JSON.parse(body)[key])` 语义对齐（R67/1713）：只有
+/// JSON **数字**是合法候选（TS 对原始值判型、不强制转换——字符串 `"3"`、
+/// 布尔、null、缺席在 TS 同为非法）；f64 形态整数（`1000.0`/`1e3`）= TS
+/// `JSON.parse` 后即 JS Number、`isInteger` true 合法（`as_i64` 对 f64 形态
+/// 回 None 的误判已修）；超 i64 范围饱和钳制（TS 大数算术天然饱和等价）。
+fn json_number_to_opt_i64(value: Option<&Value>) -> Option<i64> {
+    let number = value?.as_number()?;
+    if let Some(v) = number.as_i64() {
+        return Some(v);
+    }
+    if let Some(v) = number.as_u64() {
+        return Some(v.min(i64::MAX as u64) as i64);
+    }
+    let v = number.as_f64()?;
+    if !v.is_finite() || v.trunc() != v {
+        return None;
+    }
+    Some(v as i64)
+}
+
+/// Hono `_getQueryParam`（单值形态）语义镜像（R67/1713）：键在**原始（编码
+/// 形态）**串上匹配（Hono 直接扫 URL 串、不解码键名），重复键取**首个**
+/// （axum `Query<HashMap>` 末个胜出——重复键跨腿分歧，一并收敛）；值按
+/// `decodeURIComponent` 解码（`+` 不转空格——Hono 用 decodeURIComponent
+/// 而非 URLSearchParams）。
+fn hono_query_get(raw_query: &str, key: &str) -> Option<String> {
+    for segment in raw_query.split('&') {
+        let (k, v) = match segment.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (segment, ""),
+        };
+        if k == key {
+            return Some(try_decode_uri_component(v));
+        }
+    }
+    None
+}
+
+/// `decodeURIComponent` 字节级解码：非法 % 序列或解码后非法 UTF-8 → **整串**
+/// 回退原串（对齐 decodeURIComponent 抛错 → Hono tryDecode catch 回退）。
+fn try_decode_uri_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(hex) = bytes.get(i + 1..i + 3) else {
+                return raw.to_string();
+            };
+            if !hex.iter().all(|b| b.is_ascii_hexdigit()) {
+                return raw.to_string();
+            }
+            let value = u8::from_str_radix(std::str::from_utf8(hex).unwrap_or(""), 16).unwrap_or(0); // hexdigit 守卫后不可达，零值仅满足类型
+            decoded.push(value);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| raw.to_string())
+}
+
 fn internal_error(message: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -789,13 +921,12 @@ async fn versions_stats_payload(
     let rows = gather_book_version_rows(&store, &book_dir)
         .await
         .map_err(VersionPruneError::Internal)?;
-    let mut totals = serde_json::json!({
-        "versionCount": 0usize,
-        "totalBytes": 0u64,
-        "keepCount": 0usize,
-        "deleteCount": 0usize,
-        "deletableBytes": 0u64,
-    });
+    // totals 用标量累积（每行 5 次 json! 往返的写回面已收口——1713 号审查面）。
+    let mut totals_version_count: u64 = 0;
+    let mut totals_total_bytes: u64 = 0;
+    let mut totals_keep_count: u64 = 0;
+    let mut totals_delete_count: u64 = 0;
+    let mut totals_deletable_bytes: u64 = 0;
     let mut inputs: Vec<VersionPruneInput> = Vec::new();
     let mut bytes_by_id: HashMap<String, u64> = HashMap::new();
     for (_number, versions, bytes) in &rows {
@@ -830,16 +961,11 @@ async fn versions_stats_payload(
             .iter()
             .filter_map(|id| bytes_by_id.get(id))
             .sum();
-        totals["versionCount"] =
-            json!(totals["versionCount"].as_u64().unwrap_or(0) + version_count as u64);
-        totals["totalBytes"] =
-            json!(totals["totalBytes"].as_u64().unwrap_or(0) + chapter_total_bytes);
-        totals["keepCount"] =
-            json!(totals["keepCount"].as_u64().unwrap_or(0) + chapter.keep_ids.len() as u64);
-        totals["deleteCount"] =
-            json!(totals["deleteCount"].as_u64().unwrap_or(0) + chapter.delete_ids.len() as u64);
-        totals["deletableBytes"] =
-            json!(totals["deletableBytes"].as_u64().unwrap_or(0) + deletable_bytes);
+        totals_version_count += version_count as u64;
+        totals_total_bytes += chapter_total_bytes;
+        totals_keep_count += chapter.keep_ids.len() as u64;
+        totals_delete_count += chapter.delete_ids.len() as u64;
+        totals_deletable_bytes += deletable_bytes;
         chapters.push(json!({
             "chapterNumber": chapter.chapter_number,
             "versionCount": version_count,
@@ -856,7 +982,13 @@ async fn versions_stats_payload(
             "maxPerChapter": params.max_per_chapter,
             "minKeepPerChapter": params.min_keep_per_chapter,
         },
-        "totals": totals,
+        "totals": {
+            "versionCount": totals_version_count,
+            "totalBytes": totals_total_bytes,
+            "keepCount": totals_keep_count,
+            "deleteCount": totals_delete_count,
+            "deletableBytes": totals_deletable_bytes,
+        },
         "chapters": chapters,
     }))
 }
@@ -884,15 +1016,21 @@ fn version_prune_error_response(error: VersionPruneError) -> (StatusCode, Json<V
 pub async fn versions_stats(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-    raw: axum::extract::Query<std::collections::HashMap<String, String>>,
+    RawQuery(raw_query): RawQuery,
 ) -> impl IntoResponse {
+    // 缺席/非整数 → None：对齐 TS Number(undefined)=NaN → 校验同序同文 400。
+    // 查询串按 Hono 语义取值（键不解码、首键胜出）+ Number() 语义解析
+    // （1713 号：parse::<i64> 与 TS Number 在空串/指数/进制/尾点形态分歧）。
+    let query_value = |key: &str| {
+        raw_query
+            .as_deref()
+            .and_then(|query| hono_query_get(query, key))
+    };
     let params = VersionPruneParams {
-        // 缺席/非整数 → None：对齐 TS Number(undefined)=NaN → 校验同序同文 400。
-        keep_recent: raw.get("keepRecent").and_then(|v| v.parse::<i64>().ok()),
-        max_per_chapter: raw.get("maxPerChapter").and_then(|v| v.parse::<i64>().ok()),
-        min_keep_per_chapter: raw
-            .get("minKeepPerChapter")
-            .and_then(|v| v.parse::<i64>().ok()),
+        keep_recent: query_value("keepRecent").and_then(|v| ts_number_to_opt_i64(&v)),
+        max_per_chapter: query_value("maxPerChapter").and_then(|v| ts_number_to_opt_i64(&v)),
+        min_keep_per_chapter: query_value("minKeepPerChapter")
+            .and_then(|v| ts_number_to_opt_i64(&v)),
     };
     match versions_stats_payload(&runtime, &book_id, params).await {
         Ok(payload) => (StatusCode::OK, Json(payload)),
@@ -908,8 +1046,18 @@ pub async fn versions_prune(
     body: Bytes,
 ) -> impl IntoResponse {
     // TS c.req.json().catch(() => ({})) 惯例：无效 JSON 视同缺参数 → 400。
+    // 字面 null body 例外——TS `body.keepRecent` 属性访问在 null 上抛
+    // TypeError → 500（V8 原话逐字镜像，1713 号补；node -e 实跑取原话）。
     let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-    let field = |key: &str| parsed.get(key).and_then(Value::as_i64);
+    if parsed.is_null() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Cannot read properties of null (reading 'keepRecent')"
+            })),
+        );
+    }
+    let field = |key: &str| json_number_to_opt_i64(parsed.get(key));
     let params = VersionPruneParams {
         keep_recent: field("keepRecent"),
         max_per_chapter: field("maxPerChapter"),
@@ -3580,6 +3728,214 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(json_body(response).await["chapters"], json!([]));
+    }
+
+    /// R67/1713：`ts_number_to_opt_i64` 与 JS `Number()`+`Number.isInteger`
+    /// 语义逐形态对齐（期望值经 node -e 生产语义实跑取证）。
+    #[test]
+    fn ts_number_to_opt_i64_matches_js_number_semantics() {
+        let cases: &[(&str, Option<i64>)] = &[
+            ("", Some(0)),   // Number("") = 0
+            ("  ", Some(0)), // 全空白 → 0
+            ("3", Some(3)),
+            ("03", Some(3)),
+            ("+3", Some(3)),
+            ("-0", Some(0)),  // -0 与 0 同值
+            ("-3", Some(-3)), // 负数由校验层（>=0 门）拒
+            ("1e3", Some(1000)),
+            ("3e2", Some(300)),
+            ("1E+3", Some(1000)),
+            ("3.", Some(3)),
+            (".5", None), // 0.5 非整数
+            ("3.5", None),
+            (" 3 ", Some(3)), // 空白包裹
+            ("0x10", Some(16)),
+            ("0X10", Some(16)),
+            ("0b101", Some(5)),
+            ("0o17", Some(15)),
+            ("0b2", None),      // 非法二进制数字
+            ("0x", None),       // 空尾段
+            ("-0x10", None),    // 进制字面量无符号（JS NaN）
+            ("1_000", None),    // JS NaN
+            ("Infinity", None), // isInteger false
+            ("-Infinity", None),
+            ("inf", None), // JS NaN（Rust f64 解析器独有形态）
+            ("NaN", None),
+            ("abc", None),
+            ("e5", None),
+            ("1 2", None),                            // 内部空白
+            ("99999999999999999999", Some(i64::MAX)), // 1e20 饱和（TS 大数算术天然饱和等价）
+            ("-99999999999999999999", Some(i64::MIN)),
+            ("\u{00a0}7\u{00a0}", Some(7)), // JS StringToNumber 剥 NBSP
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                ts_number_to_opt_i64(input),
+                *expected,
+                "input={input:?} 应与 JS Number 语义一致"
+            );
+        }
+    }
+
+    /// R67/1713：`json_number_to_opt_i64` 与 TS `Number.isInteger(JSON 原始值)`
+    /// 语义对齐——只有 JSON 数字合法（字符串/布尔/null 不强制转换）；f64
+    /// 形态整数合法。
+    #[test]
+    fn json_number_to_opt_i64_matches_number_is_integer() {
+        let cases = [
+            (json!(3), Some(3)),
+            (json!(-7), Some(-7)),       // 负数由校验层拒
+            (json!(1000.0), Some(1000)), // f64 形态整数——此前 as_i64 误判 None
+            (json!(3.5), None),
+            (json!("3"), None), // TS 字符串不强制转换
+            (json!(null), None),
+            (json!(true), None),
+            (json!([]), None),
+            (json!({}), None),
+            (json!(18446744073709551615u64), Some(i64::MAX)), // u64 越界饱和
+            (json!(1e300), Some(i64::MAX)),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(
+                json_number_to_opt_i64(Some(&value)),
+                expected,
+                "value={value} 应与 TS Number.isInteger 语义一致"
+            );
+        }
+        assert_eq!(json_number_to_opt_i64(None), None); // 键缺席
+    }
+
+    /// R67/1713：`hono_query_get` 与 Hono `_getQueryParam` 语义对齐——首键
+    /// 胜出、键名不解码、值 decodeURIComponent（非法转义整串回退、`+` 不转
+    /// 空格）。
+    #[test]
+    fn hono_query_get_mirrors_hono_get_query_param() {
+        // 重复键取首个（axum Query<HashMap> 是末个——跨腿分歧已收敛）。
+        assert_eq!(
+            hono_query_get("keepRecent=1&keepRecent=2", "keepRecent"),
+            Some("1".to_string())
+        );
+        // 键在原始（编码形态）串上匹配：编码过的键不算（Hono 扫原始串）。
+        assert_eq!(hono_query_get("%6b%65epRecent=3", "keepRecent"), None);
+        // 无 '=' 的裸键 = 空串值（TS Number("") = 0 路径）。
+        assert_eq!(
+            hono_query_get("keepRecent&x=1", "keepRecent"),
+            Some("".to_string())
+        );
+        // 值解码：百分号/十六进制形态。
+        assert_eq!(
+            hono_query_get("keepRecent=%20%33%20", "keepRecent"),
+            Some(" 3 ".to_string())
+        );
+        // `+` 不转空格（decodeURIComponent ≠ URLSearchParams）。
+        assert_eq!(
+            hono_query_get("keepRecent=1%2B2", "keepRecent"),
+            Some("1+2".to_string())
+        );
+        // 非法转义整串回退。
+        assert_eq!(
+            hono_query_get("keepRecent=%ZZ", "keepRecent"),
+            Some("%ZZ".to_string())
+        );
+        // UTF-8 多字节解码。
+        assert_eq!(
+            hono_query_get("x=1&keepRecent=%E6%AD%A3", "keepRecent"),
+            Some("正".to_string())
+        );
+        // 缺席。
+        assert_eq!(hono_query_get("a=1&b=2", "keepRecent"), None);
+        assert_eq!(hono_query_get("", "keepRecent"), None);
+    }
+
+    /// R67/1713：GET 查询参数 TS Number() 语义端点级钉定——空串/指数/空白
+    /// 包裹/进制字面量/尾点在 TS 腿是合法整数（此前 Rust 误 400 的分歧面）；
+    /// 非整数形态两腿同文 400。
+    #[tokio::test]
+    async fn versions_stats_query_params_match_ts_number_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let get = |uri: String| {
+            let app = app(runtime_for(dir.path()));
+            async move { app.oneshot(request("GET", &uri, None)).await.unwrap() }
+        };
+        // 空串 → keepRecent=0（TS Number("") = 0 合法）。
+        let response = get(
+            "/api/v1/books/b1/versions/stats?keepRecent=&maxPerChapter=4&minKeepPerChapter=1"
+                .to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["params"]["keepRecent"], 0);
+        // 指数/空白包裹/进制字面量/尾点 → 各自的 JS Number 值。
+        for (raw, expected) in [("1e3", 1000), ("%203%20", 3), ("0x10", 16), ("3.", 3)] {
+            let uri = format!(
+                "/api/v1/books/b1/versions/stats?keepRecent={raw}&maxPerChapter=4&minKeepPerChapter=1"
+            );
+            let response = get(uri).await;
+            assert_eq!(response.status(), StatusCode::OK, "keepRecent={raw:?}");
+            assert_eq!(
+                json_body(response).await["params"]["keepRecent"],
+                expected,
+                "keepRecent={raw:?}"
+            );
+        }
+        // 非整数形态 → 400 keepRecent 消息（TS isInteger false 同位）。
+        let response = get(
+            "/api/v1/books/b1/versions/stats?keepRecent=3.5&maxPerChapter=4&minKeepPerChapter=1"
+                .to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Invalid prune params: keepRecent must be an integer >= 0"
+        );
+    }
+
+    /// R67/1713：POST body 数字语义端点级钉定——f64 形态整数合法（此前
+    /// as_i64 误 400）、字符串 "3" 两腿同判非法、字面 null body → 500（TS
+    /// 属性访问 TypeError 的 V8 原话逐字镜像）。
+    #[tokio::test]
+    async fn versions_prune_body_number_semantics_and_null_body_500() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let prune = |payload: String| {
+            let app = app(runtime_for(dir.path()));
+            async move {
+                app.oneshot(request(
+                    "POST",
+                    "/api/v1/books/b1/versions/prune",
+                    Some(&payload),
+                ))
+                .await
+                .unwrap()
+            }
+        };
+        // f64 形态整数 → 200（echo 为整数原值）。
+        let response =
+            prune(r#"{"keepRecent":1,"maxPerChapter":4.0,"minKeepPerChapter":1e0}"#.to_string())
+                .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["params"]["maxPerChapter"], 4);
+        assert_eq!(body["params"]["minKeepPerChapter"], 1);
+        assert_eq!(body["executed"], false);
+        // 字符串 "3" → 400 keepRecent 消息（TS Number.isInteger("3") false 同位）。
+        let response =
+            prune(r#"{"keepRecent":"3","maxPerChapter":4,"minKeepPerChapter":1}"#.to_string())
+                .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Invalid prune params: keepRecent must be an integer >= 0"
+        );
+        // 字面 null body → 500（V8 原话）。
+        let response = prune("null".to_string()).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Cannot read properties of null (reading 'keepRecent')"
+        );
     }
 }
 
