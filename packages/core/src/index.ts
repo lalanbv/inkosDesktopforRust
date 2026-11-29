@@ -540,7 +540,7 @@ export { BookWriteLockError, StateManager } from "./state/manager.js";
 export { syncChapterWordCounts, type ChapterWordCountChange, type ChapterWordSyncDeps, type ChapterWordSyncResult } from "./state/chapter-word-sync.js";
 export { deleteLatestChapter, type ChapterDeleteDeps, type DeleteLatestChapterOptions, type DeleteLatestChapterResult } from "./state/chapter-delete.js";
 // R58/1676 号：回滚与删书的回收站（名称规则与产品引擎 state/trash.rs 同一条）。
-export { ROLLBACK_TRUTH_FILES, reserveRollbackBatch, trashBatchName, trashBatchWrites, trashBook, trashedBookName } from "./state/trash.js";
+export { ROLLBACK_TRUTH_FILES, pruneTrashBatchName, reserveRollbackBatch, reserveTrashDir, trashBatchName, trashBatchWrites, trashBook, trashedBookName } from "./state/trash.js";
 // R60/1679 号：回收站的列出 / 恢复 / 清空（路由与错误码和产品引擎 server/trash_routes.rs 同口径）。
 export {
   DEFAULT_TRASH_RETENTION_DAYS,

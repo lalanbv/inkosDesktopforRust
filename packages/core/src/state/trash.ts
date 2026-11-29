@@ -41,13 +41,22 @@ export function trashBatchName(timestampMillis: number, targetChapter: number): 
   return `rollback-${compactTimestamp(timestampMillis)}-${targetChapter}`;
 }
 
+/**
+ * R67/1722 版本清理执行面：prune 归档批次目录名 `prune-{yyyyMMddHHmmss}`（UTC，
+ * 秒粒度与回滚批次同款）。归档布局保留书内相对路径
+ * `{batch}/chapters/.versions/{NNNN}/{versionId}.md`——恢复即原位回 `.versions`。
+ */
+export function pruneTrashBatchName(timestampMillis: number): string {
+  return `prune-${compactTimestamp(timestampMillis)}`;
+}
+
 /** 被删的书在项目级回收站里的目录名：`{bookId}--{yyyyMMddHHmmss}`（UTC）。 */
 export function trashedBookName(bookId: string, timestampMillis: number): string {
   return `${bookId}--${compactTimestamp(timestampMillis)}`;
 }
 
 /** 目录已被占用时追加 `-2`、`-3`…（与章级回收站的重名后缀同一惯例）。 */
-async function reserveTrashDir(parent: string, base: string): Promise<string> {
+export async function reserveTrashDir(parent: string, base: string): Promise<string> {
   for (let attempt = 1; ; attempt += 1) {
     const candidate = attempt === 1 ? base : `${base}-${attempt}`;
     const taken = await stat(join(parent, candidate)).then(
@@ -192,7 +201,11 @@ async function regularFiles(dir: string, prefix = ""): Promise<{ path: string; b
   return out;
 }
 
+// R67/1722：批次目录语法扩两族——回滚 `rollback-{14位}-{n}` 与版本清理归档
+// `prune-{14位}`（均可带重名后缀 `-2`、`-3`）。认不出的子目录不进条目表
+// （既不列示也不清扫）——prune 批次必须在这里登记才会被回收站面接管。
 const ROLLBACK_BATCH_RE = /^rollback-\d{14}-\d+(?:-\d+)?$/u;
+const PRUNE_BATCH_RE = /^prune-\d{14}(?:-\d+)?$/u;
 const BOOK_ENTRY_RE = /^(.+)--(\d{14})(?:-\d+)?$/u;
 const CHAPTER_TRASH_PREFIX = "chapters/.trash/";
 // 条目表的文本排序一律走 compareByCodePoint（码点序 = 产品引擎 `String` 的字节序）——
@@ -215,7 +228,7 @@ export function originalPathOfTrashEntry(path: string): TrashPathInfo | null {
   const segments = path.slice(CHAPTER_TRASH_PREFIX.length).split("/");
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
   const [first, ...rest] = segments as [string, ...string[]];
-  if (ROLLBACK_BATCH_RE.test(first)) {
+  if (ROLLBACK_BATCH_RE.test(first) || PRUNE_BATCH_RE.test(first)) {
     return rest.length > 0 ? { originalPath: rest.join("/"), batch: first } : null;
   }
   if (rest.length > 0) return null;
@@ -233,9 +246,17 @@ function compactToIso(digits: string): string | null {
   return iso.replace(/[-:T]/g, "").slice(0, 14) === digits ? iso : null;
 }
 
-/** 回滚批次目录名里的时间（批次里的文件保留着回滚前的修改时间，删掉的时刻只在名字里）。 */
+/**
+ * 批次目录名里的时间（批次里的文件保留着归档前的修改时间，删掉的时刻只在名字里）。
+ * 认回滚 `rollback-{14位}[-n]` 与 prune 归档 `prune-{14位}[-n]` 两族。
+ */
 export function trashedAtOfRollbackBatch(batch: string): string | null {
-  return ROLLBACK_BATCH_RE.test(batch) ? compactToIso(batch.slice("rollback-".length, "rollback-".length + 14)) : null;
+  const digits = ROLLBACK_BATCH_RE.test(batch)
+    ? batch.slice("rollback-".length, "rollback-".length + 14)
+    : PRUNE_BATCH_RE.test(batch)
+      ? batch.slice("prune-".length, "prune-".length + 14)
+      : null;
+  return digits === null ? null : compactToIso(digits);
 }
 
 /** 书级回收站条目名里的时间。 */

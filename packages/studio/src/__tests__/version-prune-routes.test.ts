@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -169,5 +169,146 @@ describe("version prune routes (R67/1712)", () => {
     );
     expect(response.status).toBe(200);
     expect((await response.json()).chapters).toEqual([]);
+  });
+
+  // ── R67/1722 执行面：execute:true 按计划真实删除（先归档到回收站）──
+
+  it("execute:true：真实删除+归档批次在回收站+重取报告归零", async () => {
+    await seedVersions();
+    const app = createStudioServer({} as never, root);
+    const response = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keepRecent: 1, maxPerChapter: 4, minKeepPerChapter: 1, execute: true }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.executed).toBe(true);
+    // 归档批次形态：`chapters/.trash/prune-{14位UTC}`（书内 POSIX 相对路径）。
+    expect(body.archivedTo).toMatch(/^chapters\/\.trash\/prune-\d{14}$/);
+    expect(body.removedCount).toBe(1);
+    expect(body.removedBytes).toBe(9);
+    expect(body.skippedIds).toEqual([]);
+    // 计划面与 stats 同构（同输入同计划）。
+    expect(body.chapters[0].deleteIds).toEqual([v1]);
+    expect(body.totals.deleteCount).toBe(1);
+    // 盘面：deleteId 原位消失；归档批次里字节保真；keep 面原样。
+    const { readFile } = await import("node:fs/promises");
+    const versionsDir = join(root, "works", "b1", "source", "chapters", ".versions", "0001");
+    await expect(readFile(join(versionsDir, `${v1}.md`), "utf-8")).rejects.toThrow();
+    for (const id of [v2, v3]) {
+      expect(await readFile(join(versionsDir, `${id}.md`), "utf-8")).toBeDefined();
+    }
+    const batch = body.archivedTo as string;
+    expect(
+      await readFile(join(root, "works", "b1", "source", batch, "chapters", ".versions", "0001", `${v1}.md`), "utf-8"),
+    ).toBe("正文一");
+    // 回收站语法接管：prune 批次条目被列示且原路径=.versions 原位（恢复/清空可用）。
+    const { listChapterTrash } = await import("@actalk/inkos-core");
+    const entries = await listChapterTrash(join(root, "works", "b1", "source"));
+    expect(entries.map((entry) => entry.path)).toContain(
+      `${batch}/chapters/.versions/0001/${v1}.md`,
+    );
+    // 重取报告：可清理归零。
+    const after = await app.request(
+      "/api/v1/books/b1/versions/stats?keepRecent=1&maxPerChapter=4&minKeepPerChapter=1",
+    );
+    expect((await after.json()).totals).toMatchObject({ versionCount: 3, deleteCount: 0 });
+  });
+
+  it("execute 非严格 true：缺省/false/字符串 \"true\"/数字 1 一律 dry-run 且盘上零删除", async () => {
+    await seedVersions();
+    for (const execute of [undefined, false, "true", 1]) {
+      const app = createStudioServer({} as never, root);
+      const response = await app.request("/api/v1/books/b1/versions/prune", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ keepRecent: 1, maxPerChapter: 4, minKeepPerChapter: 1, execute }),
+      });
+      expect(response.status, String(execute)).toBe(200);
+      const body = await response.json();
+      expect(body.executed, String(execute)).toBe(false);
+      expect(body.reason).toBe("first version reports only; no versions are deleted");
+      const { readFile } = await import("node:fs/promises");
+      const base = join(root, "works", "b1", "source", "chapters", ".versions", "0001");
+      expect(await readFile(join(base, `${v1}.md`), "utf-8"), String(execute)).toBeDefined();
+    }
+  });
+
+  it("execute:true 零删除计划：executed:true、archivedTo:null、不建回收站批次", async () => {
+    // 夹具=单版本一章（keepRecent=1 全保，deleteCount=0）。
+    const base = join(root, "works", "b1", "source", "chapters", ".versions", "0001");
+    await mkdir(base, { recursive: true });
+    await writeFile(join(base, `${v1}.md`), "正文一", "utf-8");
+    const app = createStudioServer({} as never, root);
+    const response = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keepRecent: 1, maxPerChapter: 4, minKeepPerChapter: 1, execute: true }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.executed).toBe(true);
+    expect(body.archivedTo).toBeNull();
+    expect(body.removedCount).toBe(0);
+    expect(body.removedBytes).toBe(0);
+    expect(body.skippedIds).toEqual([]);
+    expect(await readdir(join(root, "works", "b1", "source", "chapters"))).not.toContain(".trash");
+  });
+
+  it("execute:true 幂等收敛 + 经回收站恢复原位（闭环可逆验证）", async () => {
+    await seedVersions();
+    const app = createStudioServer({} as never, root);
+    const first = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keepRecent: 1, maxPerChapter: 4, minKeepPerChapter: 1, execute: true }),
+    });
+    expect(first.status).toBe(200);
+    const firstBody = await first.json();
+    expect(firstBody.removedCount).toBe(1);
+    const batch = firstBody.archivedTo as string;
+
+    // 二次同参 execute:true 幂等收敛：零删除、archivedTo:null、不再建新批次。
+    const second = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keepRecent: 1, maxPerChapter: 4, minKeepPerChapter: 1, execute: true }),
+    });
+    expect(second.status).toBe(200);
+    const secondBody = await second.json();
+    expect(secondBody.executed).toBe(true);
+    expect(secondBody.archivedTo).toBeNull();
+    expect(secondBody.removedCount).toBe(0);
+    expect(secondBody.removedBytes).toBe(0);
+    expect(secondBody.skippedIds).toEqual([]);
+
+    // 经回收站一等恢复接口恢复（register=章节目录登记钩子，版本文件不涉章节
+    // 目录传 no-op）：版本逐字节回原位，stats 恢复 4 版本。
+    const { restoreChapterTrash } = await import("@actalk/inkos-core");
+    const bookDir = join(root, "works", "b1", "source");
+    const restored = await restoreChapterTrash(
+      bookDir,
+      { path: `${batch}/chapters/.versions/0001/${v1}.md` },
+      async () => {},
+    );
+    expect(restored.restored).toHaveLength(1);
+    const afterRestore = await app.request(
+      "/api/v1/books/b1/versions/stats?keepRecent=1&maxPerChapter=4&minKeepPerChapter=1",
+    );
+    expect((await afterRestore.json()).totals).toMatchObject({ versionCount: 4, deleteCount: 1 });
+  });
+
+  it("execute:true 参数非法 → 仍走 400 校验（执行不绕过参数面）", async () => {
+    const app = createStudioServer({} as never, root);
+    const response = await app.request("/api/v1/books/b1/versions/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keepRecent: 1, maxPerChapter: 4, minKeepPerChapter: 0, execute: true }),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe(
+      "Invalid prune params: minKeepPerChapter must be an integer >= 1",
+    );
   });
 });

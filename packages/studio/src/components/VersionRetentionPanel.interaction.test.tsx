@@ -8,7 +8,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VersionRetentionPanel, formatBytes, parseVersionId } from "./VersionRetentionPanel";
 
-const calls: { path: string }[] = [];
+const calls: { path: string; init?: RequestInit }[] = [];
 const v1 = "1767225601000_manual_00000000-0000-4000-8000-000000000001";
 const v2 = "1767225602000_agent_00000000-0000-4000-8000-000000000002";
 const v3 = "1767312001000_revision_00000000-0000-4000-8000-000000000003";
@@ -25,18 +25,31 @@ const fullStats = {
 };
 let statsPayload: unknown = fullStats;
 let statsError: Error | null = null;
+let prunePayload: unknown = {
+  ...fullStats,
+  executed: true,
+  archivedTo: "chapters/.trash/prune-20261130031500",
+  removedCount: 1,
+  removedBytes: 9,
+  skippedIds: [],
+};
+let pruneError: Error | null = null;
 
-const fetchJsonMock = vi.fn(async (path: string): Promise<unknown> => {
-  calls.push({ path });
+const fetchJsonMock = vi.fn(async (path: string, init?: RequestInit): Promise<unknown> => {
+  calls.push({ path, init });
   if (path.includes("/versions/stats")) {
     if (statsError) throw statsError;
     return statsPayload;
+  }
+  if (path.includes("/versions/prune")) {
+    if (pruneError) throw pruneError;
+    return prunePayload;
   }
   return {};
 });
 
 vi.mock("../hooks/use-api", () => ({
-  fetchJson: (path: string) => fetchJsonMock(path),
+  fetchJson: (path: string, init?: RequestInit) => fetchJsonMock(path, init),
 }));
 
 afterEach(() => {
@@ -44,6 +57,15 @@ afterEach(() => {
   calls.length = 0;
   statsPayload = fullStats;
   statsError = null;
+  prunePayload = {
+    ...fullStats,
+    executed: true,
+    archivedTo: "chapters/.trash/prune-20261130031500",
+    removedCount: 1,
+    removedBytes: 9,
+    skippedIds: [],
+  };
+  pruneError = null;
   vi.clearAllMocks();
 });
 
@@ -117,6 +139,92 @@ describe("VersionRetentionPanel (R67/1714)", () => {
   it("只读声明常驻（dry-run 契约描述）", async () => {
     await openPanel();
     expect(await screen.findByText(/不会删除任何文件|deletes nothing/)).toBeTruthy();
+  });
+
+  // ── R67/1722 执行面确认门交互测试 ──
+
+  it("deleteCount === 0 时不显示清理按钮", async () => {
+    statsPayload = {
+      ...fullStats,
+      totals: { ...fullStats.totals, deleteCount: 0, deletableBytes: 0 },
+      chapters: [{ ...fullStats.chapters[1]! }],
+    };
+    await openPanel();
+    await screen.findByTestId("retention-totals");
+    expect(screen.queryByTestId("retention-prune-trigger")).toBeNull();
+  });
+
+  it("两段式确认门：点清理只出确认条不发 POST；取消关闭确认条仍不发 POST", async () => {
+    const user = await openPanel();
+    await screen.findByTestId("retention-totals");
+    await user.click(screen.getByTestId("retention-prune-trigger"));
+    expect(screen.getByTestId("retention-prune-confirm-bar")).toBeTruthy();
+    expect(calls.filter((c) => c.path.includes("/versions/prune"))).toHaveLength(0);
+
+    await user.click(screen.getByTestId("retention-prune-cancel"));
+    expect(screen.queryByTestId("retention-prune-confirm-bar")).toBeNull();
+    expect(calls.filter((c) => c.path.includes("/versions/prune"))).toHaveLength(0);
+  });
+
+  it("确认清理：发已统计的 stats.params（忽略未统计输入草稿）+ 显示归档提示 + 自动重取报告", async () => {
+    const user = await openPanel();
+    await screen.findByTestId("retention-totals");
+
+    // 故意修改输入框但不点「统计」：验证所见即所删，POST 必须使用已预览的 stats.params (10/50/3)。
+    const keep = screen.getByTestId("retention-input-keep-recent") as HTMLInputElement;
+    await user.clear(keep);
+    await user.type(keep, "0");
+
+    // 准备清理后重取的 stats 响应（deleteCount 归零）。
+    statsPayload = {
+      ...fullStats,
+      totals: { versionCount: 3, totalBytes: 42, keepCount: 3, deleteCount: 0, deletableBytes: 0 },
+      chapters: [
+        { chapterNumber: 1, versionCount: 2, bytes: 30, keepIds: [v3, v2], deleteIds: [], deletableBytes: 0 },
+        fullStats.chapters[1]!,
+      ],
+    };
+
+    await user.click(screen.getByTestId("retention-prune-trigger"));
+    await user.click(screen.getByTestId("retention-prune-confirm"));
+
+    const notice = await screen.findByTestId("retention-notice");
+    expect(notice.textContent).toContain("chapters/.trash/prune-20261130031500");
+    expect(notice.textContent).toContain("9 B");
+
+    const pruneCalls = calls.filter((c) => c.path.includes("/versions/prune"));
+    expect(pruneCalls).toHaveLength(1);
+    expect(pruneCalls[0]!.path).toBe("/api/v1/books/b1/versions/prune");
+    expect(pruneCalls[0]!.init?.method).toBe("POST");
+    expect(JSON.parse(String(pruneCalls[0]!.init?.body))).toEqual({
+      keepRecent: 10,
+      maxPerChapter: 50,
+      minKeepPerChapter: 3,
+      execute: true,
+    });
+
+    // 清理完成后按已统计参数重取报告，而非未统计的输入草稿 0。
+    const statsCalls = calls.filter((c) => c.path.includes("/versions/stats"));
+    expect(statsCalls).toHaveLength(2);
+    expect(statsCalls[1]!.path).toBe(
+      "/api/v1/books/b1/versions/stats?keepRecent=10&maxPerChapter=50&minKeepPerChapter=3",
+    );
+    // 刷新后可清理归零，清理按钮消失，同时成功提示条保留可见。
+    expect(screen.queryByTestId("retention-prune-trigger")).toBeNull();
+    expect(screen.getByTestId("retention-notice").textContent).toContain("chapters/.trash/prune-20261130031500");
+  });
+
+  it("清理失败：逐字显示服务端错误且退出确认态", async () => {
+    const user = await openPanel();
+    await screen.findByTestId("retention-totals");
+    pruneError = new Error("Permission denied");
+
+    await user.click(screen.getByTestId("retention-prune-trigger"));
+    await user.click(screen.getByTestId("retention-prune-confirm"));
+
+    const notice = await screen.findByTestId("retention-notice");
+    expect(notice.textContent).toBe("Permission denied");
+    expect(screen.queryByTestId("retention-prune-confirm-bar")).toBeNull();
   });
 });
 

@@ -8,7 +8,9 @@
       { "path": "chapters/.trash/0009.md", "originalPath": "chapters/0009.md", "batch": null },
       { "path": "chapters/.trash/rollback-20261125093007-1/chapters/0003.md", "originalPath": "chapters/0003.md", "batch": "rollback-20261125093007-1" },
       { "path": "chapters/.trash/rollback-20261125093007-1/chapters/index.json", "originalPath": "chapters/index.json", "batch": "rollback-20261125093007-1" },
-      { "path": "chapters/.trash/rollback-20261125093007-1-2/story/snapshots/2/current_state.md", "originalPath": "story/snapshots/2/current_state.md", "batch": "rollback-20261125093007-1-2" }
+      { "path": "chapters/.trash/rollback-20261125093007-1-2/story/snapshots/2/current_state.md", "originalPath": "story/snapshots/2/current_state.md", "batch": "rollback-20261125093007-1-2" },
+      { "path": "chapters/.trash/prune-20261125093007/chapters/.versions/0001/1767225601000_manual_u1.md", "originalPath": "chapters/.versions/0001/1767225601000_manual_u1.md", "batch": "prune-20261125093007" },
+      { "path": "chapters/.trash/prune-20261125093007-2/chapters/.versions/0002/1767225602000_agent_u2.md", "originalPath": "chapters/.versions/0002/1767225602000_agent_u2.md", "batch": "prune-20261125093007-2" }
     ],
     "reject": [
       "chapters/0002_云涌.md",
@@ -16,6 +18,9 @@
       "chapters/.trash/../0002.md",
       "chapters/.trash//0002.md",
       "chapters/.trash/rollback-x/chapters/0003.md",
+      "chapters/.trash/prune-x/chapters/.versions/0001/v1.md",
+      "chapters/.trash/prune-20261125093007",
+      "chapters/.trash/prune-20261125093007/",
       "chapters/.trash/rollback-20261125093007-1",
       "chapters/.trash/rollback-20261125093007-1/",
       "chapters/.trash/rollback-20261125093007-1/../x.md",

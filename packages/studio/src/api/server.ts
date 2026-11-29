@@ -127,6 +127,8 @@ import {
   listChapterVersions,
   versionPrunePlan,
   VersionPruneParamsError,
+  pruneTrashBatchName,
+  reserveTrashDir,
   type VersionPruneInput,
   readChapterPlanDocument,
   readChapterUserBrief,
@@ -3627,15 +3629,83 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } catch {
       body = {};
     }
+    // R67/1722 执行面：`execute === true`（严格布尔——字符串 "true"/1 等一律
+    // 视同 dry-run，防误触）时按计划真实执行：先把每个 deleteId 的版本文件
+    // rename 进回收站批次 `chapters/.trash/prune-{14位UTC}/chapters/.versions/
+    // {NNNN}/`（原子移动=归档与移除同时成立，R58「永不硬删」惯例；批次语法
+    // 由 trash.ts PRUNE_BATCH_RE 接管——列示/恢复/清空/保留期清扫全部生效），
+    // 再按实际移动数回报。缺省/false 保持 1712 dry-run 契约零行为变化。
+    // execute 的读取必须在 keepRecent 之后：字面 null body 的 V8 报错键位
+    // 契约是 (reading 'keepRecent')（1713 钉定，属性访问序不得前移）。
     try {
       const payload = await versionPruneStats(c.req.param("id"), {
         keepRecent: body.keepRecent,
         maxPerChapter: body.maxPerChapter,
         minKeepPerChapter: body.minKeepPerChapter,
       });
+      const execute = body.execute === true;
+      if (!execute) {
+        return c.json({
+          executed: false,
+          reason: "first version reports only; no versions are deleted",
+          ...payload,
+        });
+      }
+      if (payload.totals.deleteCount === 0) {
+        return c.json({
+          executed: true,
+          archivedTo: null,
+          removedCount: 0,
+          removedBytes: 0,
+          skippedIds: [],
+          ...payload,
+        });
+      }
+      const bookDir = state.bookDir(c.req.param("id"));
+      const trashRoot = join(bookDir, "chapters", ".trash");
+      const batchName = await reserveTrashDir(trashRoot, pruneTrashBatchName(Date.now()));
+      const batchPosix = `chapters/.trash/${batchName}`;
+      const batchDir = join(trashRoot, batchName);
+      const movedPairs: Array<{ source: string; target: string }> = [];
+      const movedIds: string[] = [];
+      const skippedIds: string[] = [];
+      let removedBytes = 0;
+      try {
+        for (const chapter of payload.chapters) {
+          for (const id of chapter.deleteIds) {
+            const chapterDir = String(chapter.chapterNumber).padStart(4, "0");
+            const source = join(bookDir, "chapters", ".versions", chapterDir, `${id}.md`);
+            const target = join(batchDir, "chapters", ".versions", chapterDir, `${id}.md`);
+          try {
+            await mkdir(dirname(target), { recursive: true });
+            await rename(source, target);
+          } catch (error) {
+              const code = (error as NodeJS.ErrnoException | null)?.code;
+              if (code === "ENOENT") {
+                // 计划与盘面竞态（报告后文件已被别处移除）：显式跳过并如实回报。
+                skippedIds.push(id);
+                continue;
+              }
+              throw error;
+            }
+            movedPairs.push({ source, target });
+            movedIds.push(id);
+            removedBytes += await stat(target).then((s) => s.size).catch(() => 0);
+          }
+        }
+      } catch (error) {
+            // 归档失败回位已移条目（对齐产品引擎 undo_moves 语义，绝不留半截移动态）。
+            for (const pair of movedPairs.reverse()) {
+              await rename(pair.target, pair.source).catch(() => {});
+            }
+            throw error;
+      }
       return c.json({
-        executed: false,
-        reason: "first version reports only; no versions are deleted",
+        executed: true,
+        archivedTo: movedIds.length > 0 ? batchPosix : null,
+        removedCount: movedIds.length,
+        removedBytes,
+        skippedIds,
         ...payload,
       });
     } catch (e) {

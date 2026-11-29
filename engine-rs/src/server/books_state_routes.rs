@@ -67,6 +67,7 @@ use crate::state::chapter_workspace::{
     ChapterVersionSource,
 };
 use crate::state::store::{join_path, FsStateStore, StateStore};
+use crate::state::trash::{prune_trash_batch_name, reserve_dir};
 use crate::state::version_prune::{
     version_prune_plan, VersionPruneInput, VersionPruneParams, VersionPruneParamsError,
     VersionPrunePlanChapter,
@@ -1063,15 +1064,125 @@ pub async fn versions_prune(
         max_per_chapter: field("maxPerChapter"),
         min_keep_per_chapter: field("minKeepPerChapter"),
     };
+    // R67/1722 执行面：`execute: true`（严格布尔——serde_json Bool(true) 才算，
+    // 字符串 "true"/数字 1 等一律视同 dry-run，与 TS `body.execute === true` 同判）
+    // 时按计划真实执行：逐个 deleteId 把版本文件 rename 进回收站批次
+    // `chapters/.trash/prune-{14位UTC}/chapters/.versions/{NNNN}/`（原子移动=
+    // 归档与移除同时成立，R58「永不硬删」惯例；批次语法由 trash.rs prune_batch_re
+    // 接管——列示/恢复/清空/保留期清扫全部生效），失败回位已移条目、计划外消失
+    // 的文件显式记入 skippedIds。缺省/false 保持 1712 dry-run 契约零行为变化。
+    let execute = parsed.get("execute") == Some(&Value::Bool(true));
     match versions_stats_payload(&runtime, &book_id, params).await {
         Ok(mut payload) => {
-            // 首版恒 dry-run：只报告不清理（存量书零行为变化）。执行面留后续版本。
+            if !execute {
+                // 首版恒 dry-run：只报告不清理（存量书零行为变化）。
+                let object = payload.as_object_mut().expect("payload object");
+                object.insert("executed".to_string(), Value::Bool(false));
+                object.insert(
+                    "reason".to_string(),
+                    Value::String(
+                        "first version reports only; no versions are deleted".to_string(),
+                    ),
+                );
+                return (StatusCode::OK, Json(payload));
+            }
+            let delete_count = payload["totals"]["deleteCount"].as_u64().unwrap_or(0);
+            if delete_count == 0 {
+                let object = payload.as_object_mut().expect("payload object");
+                object.insert("executed".to_string(), Value::Bool(true));
+                object.insert("archivedTo".to_string(), Value::Null);
+                object.insert("removedCount".to_string(), json!(0));
+                object.insert("removedBytes".to_string(), json!(0));
+                object.insert("skippedIds".to_string(), json!([]));
+                return (StatusCode::OK, Json(payload));
+            }
+            let book_dir = runtime
+                .state
+                .book_dir(&book_id)
+                .to_string_lossy()
+                .into_owned();
+            let trash_root = join_path(&join_path(&book_dir, "chapters"), ".trash");
+            let batch_name = match reserve_dir(
+                std::path::Path::new(&trash_root),
+                &prune_trash_batch_name(u64::try_from(utc_now_millis()).unwrap_or(0)),
+            )
+            .await
+            {
+                Ok(name) => name,
+                Err(error) => return internal_error(crate::EngineError::Io(error)),
+            };
+            let batch_posix = format!("chapters/.trash/{batch_name}");
+            let batch_dir = std::path::Path::new(&trash_root).join(&batch_name);
+            let chapters = payload["chapters"].as_array().cloned().unwrap_or_default();
+            let mut moved_pairs: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+            let mut moved_ids: Vec<String> = Vec::new();
+            let mut skipped_ids: Vec<String> = Vec::new();
+            let mut removed_bytes: u64 = 0;
+            let mut execution_error: Option<crate::EngineError> = None;
+            'outer: for chapter in &chapters {
+                let Some(number) = chapter["chapterNumber"].as_u64() else {
+                    continue;
+                };
+                let chapter_dir = format!("{number:04}");
+                let Some(ids) = chapter["deleteIds"].as_array() else {
+                    continue;
+                };
+                for id in ids {
+                    let Some(id) = id.as_str() else { continue };
+                    let relative = format!("chapters/.versions/{chapter_dir}/{id}.md");
+                    let source = std::path::PathBuf::from(join_path(&book_dir, &relative));
+                    let target = batch_dir.join(&relative);
+                    if let Some(parent) = target.parent() {
+                        if let Err(error) = tokio::fs::create_dir_all(parent).await {
+                            execution_error = Some(crate::EngineError::Io(error));
+                            break 'outer;
+                        }
+                    }
+                    match tokio::fs::rename(&source, &target).await {
+                        Ok(()) => {
+                            moved_pairs.push((source, target.clone()));
+                            moved_ids.push(id.to_string());
+                            removed_bytes += tokio::fs::metadata(&target)
+                                .await
+                                .map(|meta| meta.len())
+                                .unwrap_or(0);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            // 计划与盘面竞态（报告后文件已被别处移除）：显式跳过。
+                            skipped_ids.push(id.to_string());
+                        }
+                        Err(error) => {
+                            execution_error = Some(crate::EngineError::Io(error));
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            if let Some(error) = execution_error {
+                // 归档中断回位已移条目（与 TS 腿同语义，绝不留半截移动态）。
+                for (source, target) in moved_pairs.iter().rev() {
+                    let _ = tokio::fs::rename(target, source).await;
+                }
+                let _ = tokio::fs::remove_dir(&batch_dir).await;
+                return internal_error(error);
+            }
+            if moved_ids.is_empty() {
+                // 全跳过（竞态）不留空批次目录，与 TS 腿盘面一致。
+                let _ = tokio::fs::remove_dir(&batch_dir).await;
+            }
             let object = payload.as_object_mut().expect("payload object");
-            object.insert("executed".to_string(), Value::Bool(false));
+            object.insert("executed".to_string(), Value::Bool(true));
             object.insert(
-                "reason".to_string(),
-                Value::String("first version reports only; no versions are deleted".to_string()),
+                "archivedTo".to_string(),
+                if moved_ids.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(batch_posix)
+                },
             );
+            object.insert("removedCount".to_string(), json!(moved_ids.len()));
+            object.insert("removedBytes".to_string(), json!(removed_bytes));
+            object.insert("skippedIds".to_string(), json!(skipped_ids));
             (StatusCode::OK, Json(payload))
         }
         Err(error) => version_prune_error_response(error),
@@ -3935,6 +4046,158 @@ mod tests {
         assert_eq!(
             json_body(response).await["error"],
             "Cannot read properties of null (reading 'keepRecent')"
+        );
+    }
+
+    /// R67/1722：execute:true 真实执行——先归档到回收站 `chapters/.trash/prune-{14位}`
+    /// 并移出 `.versions/`，回收站一等列出可恢复，重取 stats 归零。
+    #[tokio::test]
+    async fn versions_prune_execute_archives_to_trash_and_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let v1 = "1767225601000_manual_00000000-0000-4000-8000-000000000001";
+        let v2 = "1767225602000_agent_00000000-0000-4000-8000-000000000002";
+        let v3 = "1767312001000_revision_00000000-0000-4000-8000-000000000003";
+        let sv = "1767225605000_structure_00000000-0000-4000-8000-000000000004";
+        let book_dir = dir.path().join("books").join("b1");
+        let base = book_dir.join("chapters").join(".versions");
+        std::fs::create_dir_all(base.join("0001")).unwrap();
+        std::fs::create_dir_all(base.join("0002")).unwrap();
+        std::fs::write(base.join("0001").join(format!("{v1}.md")), "正文一").unwrap();
+        std::fs::write(base.join("0001").join(format!("{v2}.md")), "正文二字数多").unwrap();
+        std::fs::write(base.join("0001").join(format!("{v3}.md")), "次日版本").unwrap();
+        std::fs::write(base.join("0002").join(format!("{sv}.md")), "结构存档").unwrap();
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/versions/prune",
+                Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":true}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["executed"], true);
+        let batch = body["archivedTo"].as_str().expect("archivedTo string");
+        assert!(
+            batch.starts_with("chapters/.trash/prune-")
+                && batch.len() == "chapters/.trash/prune-".len() + 14,
+            "unexpected archivedTo: {batch}"
+        );
+        assert_eq!(body["removedCount"], 1);
+        assert_eq!(body["removedBytes"], 9);
+        assert_eq!(body["skippedIds"], json!([]));
+        assert_eq!(body["chapters"][0]["deleteIds"], json!([v1]));
+        // 盘面：v1 离开 .versions，归档批次里字节完整，v2/v3/sv 仍在原位。
+        assert!(!base.join("0001").join(format!("{v1}.md")).exists());
+        assert!(base.join("0001").join(format!("{v2}.md")).exists());
+        assert!(base.join("0001").join(format!("{v3}.md")).exists());
+        assert!(base.join("0002").join(format!("{sv}.md")).exists());
+        let archived = book_dir
+            .join(batch)
+            .join("chapters")
+            .join(".versions")
+            .join("0001")
+            .join(format!("{v1}.md"));
+        assert_eq!(std::fs::read_to_string(&archived).unwrap(), "正文一");
+
+        // 回收站一等列示 + 恢复闭环：条目可列出且恢复回原位。
+        let entries = crate::state::trash::list_chapter_trash(&book_dir)
+            .await
+            .unwrap();
+        let entry_path = format!("{batch}/chapters/.versions/0001/{v1}.md");
+        assert!(entries.iter().any(|e| e.path == entry_path), "{entries:?}");
+
+        // 二次同参执行幂等收敛：removedCount=0、archivedTo=null。
+        let second = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/versions/prune",
+                Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":true}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        let second_body = json_body(second).await;
+        assert_eq!(second_body["executed"], true);
+        assert_eq!(second_body["archivedTo"], Value::Null);
+        assert_eq!(second_body["removedCount"], 0);
+        assert_eq!(second_body["removedBytes"], 0);
+        assert_eq!(second_body["skippedIds"], json!([]));
+
+        // 经回收站恢复回原位 → stats 恢复 4 版本。
+        let plan = crate::state::trash::plan_chapter_trash_restore(
+            &book_dir,
+            Some(entry_path.as_str()),
+            None,
+        )
+        .await
+        .unwrap();
+        let restored = crate::state::trash::commit_planned_restore(&book_dir, &plan)
+            .await
+            .unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(base.join("0001").join(format!("{v1}.md"))).unwrap(),
+            "正文一"
+        );
+    }
+
+    /// R67/1722：execute 非严格 true（false / "true" / 1）一律 dry-run 零删除；
+    /// 非法参数带 execute:true 仍 400。
+    #[tokio::test]
+    async fn versions_prune_non_true_execute_is_dry_run_and_invalid_params_400() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let v1 = "1767225601000_manual_00000000-0000-4000-8000-000000000001";
+        let v2 = "1767225602000_agent_00000000-0000-4000-8000-000000000002";
+        let v3 = "1767312001000_revision_00000000-0000-4000-8000-000000000003";
+        let base = dir
+            .path()
+            .join("books")
+            .join("b1")
+            .join("chapters")
+            .join(".versions")
+            .join("0001");
+        std::fs::create_dir_all(&base).unwrap();
+        for (id, content) in [(v1, "正文一"), (v2, "正文二字数多"), (v3, "次日版本")] {
+            std::fs::write(base.join(format!("{id}.md")), content).unwrap();
+        }
+        for payload in [
+            r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":false}"#,
+            r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":"true"}"#,
+            r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":1}"#,
+        ] {
+            let response = app(runtime_for(dir.path()))
+                .oneshot(request(
+                    "POST",
+                    "/api/v1/books/b1/versions/prune",
+                    Some(payload),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{payload}");
+            let body = json_body(response).await;
+            assert_eq!(body["executed"], false, "{payload}");
+            assert_eq!(
+                body["reason"],
+                "first version reports only; no versions are deleted"
+            );
+            assert!(base.join(format!("{v1}.md")).exists(), "{payload}");
+        }
+        let invalid = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/versions/prune",
+                Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":0,"execute":true}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(invalid).await["error"],
+            "Invalid prune params: minKeepPerChapter must be an integer >= 1"
         );
     }
 }

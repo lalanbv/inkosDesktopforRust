@@ -5711,3 +5711,193 @@ async fn trash_retention_sweep_duel() {
         "保留期清扫：双腿启动即清——过期书级条目（各腿形态）与过期回滚批次消失，未来批次与平铺条目（mtime=1970）保留，trash-retention 缺省 30 两腿一致、跨腿 PUT→GET 同文件"
     );
 }
+
+/// R67/1722：版本保留 prune 执行面双腿真对跑——stats → dry-run（零删）→
+/// execute:true（先归档到回收站再移出）→ trash 一等列示 → stats 归零 →
+/// 二次 execute:true 幂等收敛 → trash restore 原位恢复。两腿各读各自版本根
+/// （Rust `books/b1` vs TS `works/b1/source`，1716 号证实双树夹具必需）。
+#[tokio::test]
+async fn version_prune_execute_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let v1 = "1767225601000_manual_00000000-0000-4000-8000-000000000001";
+    let v2 = "1767225602000_agent_00000000-0000-4000-8000-000000000002";
+    let v3 = "1767312001000_revision_00000000-0000-4000-8000-000000000003";
+    let sv = "1767225605000_structure_00000000-0000-4000-8000-000000000004";
+    let rust_tree = root.join("books").join("b1");
+    let ts_tree = root.join("works").join("b1").join("source");
+    for tree in [&rust_tree, &ts_tree] {
+        let base = tree.join("chapters").join(".versions");
+        std::fs::create_dir_all(base.join("0001")).unwrap();
+        std::fs::create_dir_all(base.join("0002")).unwrap();
+        std::fs::write(base.join("0001").join(format!("{v1}.md")), "正文一").unwrap();
+        std::fs::write(base.join("0001").join(format!("{v2}.md")), "正文二字数多").unwrap();
+        std::fs::write(base.join("0001").join(format!("{v3}.md")), "次日版本").unwrap();
+        std::fs::write(base.join("0002").join(format!("{sv}.md")), "结构存档").unwrap();
+    }
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let client = loopback_client();
+
+    // ① stats：两腿同计划同字节（51 B / deleteCount=1 / deletableBytes=9）。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/b1/versions/stats?keepRecent=1&maxPerChapter=4&minKeepPerChapter=1",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (200, 200));
+    assert_eq!(rb, tsb, "stats 两腿分歧");
+    assert_eq!(rb["totals"]["deleteCount"], 1);
+    assert_eq!(rb["totals"]["deletableBytes"], 9);
+
+    // ② dry-run（缺 execute）：两腿同回 executed:false，两棵树零删除。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/versions/prune",
+        Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1}"#),
+    )
+    .await;
+    assert_eq!((rs, tss), (200, 200));
+    assert_eq!(rb, tsb, "dry-run 两腿分歧");
+    assert_eq!(rb["executed"], false);
+    for tree in [&rust_tree, &ts_tree] {
+        assert!(tree
+            .join("chapters")
+            .join(".versions")
+            .join("0001")
+            .join(format!("{v1}.md"))
+            .exists());
+    }
+
+    // ③ execute:true：两腿真实归档+移除，剥除时间戳字段 archivedTo 后逐键全等。
+    let (rs, mut rb, tss, mut tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/versions/prune",
+        Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":true}"#),
+    )
+    .await;
+    assert_eq!((rs, tss), (200, 200));
+    let rust_batch = rb["archivedTo"]
+        .as_str()
+        .expect("rust archivedTo")
+        .to_string();
+    let ts_batch = tsb["archivedTo"]
+        .as_str()
+        .expect("ts archivedTo")
+        .to_string();
+    for batch in [&rust_batch, &ts_batch] {
+        assert!(
+            batch.starts_with("chapters/.trash/prune-")
+                && batch.len() == "chapters/.trash/prune-".len() + 14,
+            "unexpected batch: {batch}"
+        );
+    }
+    remove_path(&mut rb, "archivedTo");
+    remove_path(&mut tsb, "archivedTo");
+    assert_eq!(rb, tsb, "execute:true 两腿响应分歧");
+    assert_eq!(rb["executed"], true);
+    assert_eq!(rb["removedCount"], 1);
+    assert_eq!(rb["removedBytes"], 9);
+    assert_eq!(rb["skippedIds"], json!([]));
+
+    // 盘面 + 回收站一等列示 + 经回收站 HTTP 恢复闭环。
+    for (tree, base, batch, label) in [
+        (&rust_tree, rust.as_str(), rust_batch.as_str(), "rust"),
+        (&ts_tree, ts.base.as_str(), ts_batch.as_str(), "ts"),
+    ] {
+        let orig = tree
+            .join("chapters")
+            .join(".versions")
+            .join("0001")
+            .join(format!("{v1}.md"));
+        assert!(!orig.exists(), "{label}：原位文件应已移走");
+        let archived = tree
+            .join(batch)
+            .join("chapters")
+            .join(".versions")
+            .join("0001")
+            .join(format!("{v1}.md"));
+        assert_eq!(
+            std::fs::read_to_string(&archived).unwrap(),
+            "正文一",
+            "{label}"
+        );
+
+        let (status, trash_body) = get_json(base, "/api/v1/books/b1/trash").await;
+        assert_eq!(status, 200, "{label}: {trash_body}");
+        let entry_path = format!("{batch}/chapters/.versions/0001/{v1}.md");
+        let found = trash_body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["path"] == entry_path)
+            .unwrap_or_else(|| panic!("{label} 回收站未列出 {entry_path}: {trash_body}"));
+        assert_eq!(
+            found["originalPath"],
+            format!("chapters/.versions/0001/{v1}.md"),
+            "{label}"
+        );
+    }
+
+    // ④ 幂等收敛：二次 execute:true 两腿同回 removedCount=0、archivedTo=null。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/versions/prune",
+        Some(r#"{"keepRecent":1,"maxPerChapter":4,"minKeepPerChapter":1,"execute":true}"#),
+    )
+    .await;
+    assert_eq!((rs, tss), (200, 200));
+    assert_eq!(rb, tsb, "二次 execute 幂等两腿分歧");
+    assert_eq!(rb["archivedTo"], Value::Null);
+    assert_eq!(rb["removedCount"], 0);
+
+    // ⑤ 经 HTTP 恢复接口恢复回原位 → stats 恢复 4 版本。
+    for (base, batch, label) in [
+        (rust.as_str(), rust_batch.as_str(), "rust"),
+        (ts.base.as_str(), ts_batch.as_str(), "ts"),
+    ] {
+        let entry_path = format!("{batch}/chapters/.versions/0001/{v1}.md");
+        let (status, restore_body) = send_json(
+            &client,
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/trash/restore",
+            Some(&json!({ "path": entry_path }).to_string()),
+        )
+        .await;
+        assert_eq!(status, 200, "{label}: {restore_body}");
+        let (status, stats_after) = get_json(
+            base,
+            "/api/v1/books/b1/versions/stats?keepRecent=1&maxPerChapter=4&minKeepPerChapter=1",
+        )
+        .await;
+        assert_eq!(status, 200, "{label}: {stats_after}");
+        assert_eq!(stats_after["totals"]["versionCount"], 4, "{label}");
+        assert_eq!(stats_after["totals"]["deleteCount"], 1, "{label}");
+    }
+
+    eprintln!(
+        "R67 版本清理执行面：双腿 stats/dry-run/execute:true/回收站列示/二次幂等/HTTP 恢复闭环逐格一致"
+    );
+}

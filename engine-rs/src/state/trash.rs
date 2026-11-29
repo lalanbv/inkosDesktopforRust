@@ -57,6 +57,13 @@ pub fn trash_batch_name(timestamp_millis: u64, target_chapter: u32) -> String {
     )
 }
 
+/// R67/1722 版本清理执行面：prune 归档批次目录名 `prune-{yyyyMMddHHmmss}`（UTC，
+/// 与 TS `pruneTrashBatchName` 逐字同规则）。归档布局保留书内相对路径
+/// `{batch}/chapters/.versions/{NNNN}/{versionId}.md`——恢复即原位回 `.versions`。
+pub fn prune_trash_batch_name(timestamp_millis: u64) -> String {
+    format!("prune-{}", compact_timestamp(timestamp_millis))
+}
+
 /// 被删的书在项目级回收站里的目录名：`{bookId}--{yyyyMMddHHmmss}`。
 pub fn trashed_book_name(book_id: &str, timestamp_millis: u64) -> String {
     format!("{book_id}--{}", compact_timestamp(timestamp_millis))
@@ -188,6 +195,12 @@ fn rollback_batch_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"^rollback-[0-9]{14}-[0-9]+(?:-[0-9]+)?$").unwrap())
 }
 
+/// R67/1722：版本清理归档批次 `prune-{14位UTC}[-N]`（与 TS `PRUNE_BATCH_RE` 同式）。
+fn prune_batch_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^prune-[0-9]{14}(?:-[0-9]+)?$").unwrap())
+}
+
 fn book_entry_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"^(.+)--([0-9]{14})(?:-[0-9]+)?$").unwrap())
@@ -225,7 +238,7 @@ pub fn original_path_of_trash_entry(path: &str) -> Option<TrashPathInfo> {
         return None;
     }
     let (first, tail) = segments.split_first()?;
-    if rollback_batch_re().is_match(first) {
+    if rollback_batch_re().is_match(first) || prune_batch_re().is_match(first) {
         return (!tail.is_empty()).then(|| TrashPathInfo {
             original_path: tail.join("/"),
             batch: Some((*first).to_string()),
@@ -275,12 +288,16 @@ fn compact_to_iso(digits: &str) -> Option<String> {
     (compact_timestamp(u64::try_from(millis).ok()?) == digits).then_some(iso)
 }
 
-/// 回滚批次目录名里的时间（批次里的文件保留着回滚前的修改时间，删掉的时刻只在名字里）。
+/// 批次目录名里的时间（批次里的文件保留着归档前的修改时间，删掉的时刻只在名字里）。
+/// 认回滚 `rollback-{14位}[-n]` 与 prune 归档 `prune-{14位}[-n]` 两族。
 pub fn trashed_at_of_rollback_batch(batch: &str) -> Option<String> {
-    if !rollback_batch_re().is_match(batch) {
-        return None;
+    if rollback_batch_re().is_match(batch) {
+        return compact_to_iso(batch.get(9..23)?);
     }
-    compact_to_iso(batch.get(9..23)?)
+    if prune_batch_re().is_match(batch) {
+        return compact_to_iso(batch.get(6..20)?);
+    }
+    None
 }
 
 /// 书级回收站条目名里的时间。
