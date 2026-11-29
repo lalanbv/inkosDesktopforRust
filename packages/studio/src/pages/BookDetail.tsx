@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import type { BookStatus } from "@actalk/inkos-core/models/book";
 import { formatAuditOutcome, summarizeAuditResult } from "../lib/audit-outcome";
 import { ChapterTrashPanel } from "../components/ChapterTrashPanel";
+import { VersionRetentionPanel } from "../components/VersionRetentionPanel";
 import { QualityDebtsCard } from "../components/QualityDebtsCard";
 import { PromiseTimelineCard } from "../components/PromiseTimelineCard";
 import { StyleBindingCard } from "../components/StyleBindingCard";
@@ -1391,6 +1392,10 @@ export function BookDetail({
       {/* R60 第二批/1683 号：章级回收站（驳回/删除的章节内容——整批或单条找回，
           服务端找回时已登记进章节目录；onRestored=refetch 章节列表）。 */}
       <ChapterTrashPanel bookId={bookId} onRestored={refetch} />
+
+      {/* R67 展示层/1714 号：版本保留报告（book 级 stats 报告——三参数显式、
+          只读预演不删除；章级时间轴/预览/恢复在 ChapterWorkspacePanel）。 */}
+      <VersionRetentionPanel bookId={bookId} />
 
       <ConfirmDialog
         open={confirmDeleteOpen}
