@@ -57,6 +57,8 @@ pub struct ServiceConfigEntry {
     pub monthly_token_budget: Option<u64>,
     /// 100% 发送前确认门（可关闭=仅告警；缺省开）。
     pub confirm_at_budget: Option<bool>,
+    /// R79/1726 号：服务级在途上限（缺省不限——None 不落盘）。
+    pub max_in_flight: Option<u64>,
 }
 
 impl ServiceConfigEntry {
@@ -96,6 +98,10 @@ impl ServiceConfigEntry {
         if let Some(confirm) = self.confirm_at_budget {
             map.insert("confirmAtBudget".into(), json!(confirm));
         }
+        // R79/1726 号：服务级在途上限（缺省不落盘——存量零迁移）。
+        if let Some(max_in_flight) = self.max_in_flight {
+            map.insert("maxInFlight".into(), json!(max_in_flight));
+        }
         Value::Object(map)
     }
 
@@ -120,6 +126,11 @@ impl ServiceConfigEntry {
             daily_token_budget: budget_field(entry, "dailyTokenBudget"),
             monthly_token_budget: budget_field(entry, "monthlyTokenBudget"),
             confirm_at_budget: entry.get("confirmAtBudget").and_then(Value::as_bool),
+            // R79/1726 号：maxInFlight（正整数；非法/缺省 None）。
+            max_in_flight: entry
+                .get("maxInFlight")
+                .and_then(Value::as_u64)
+                .filter(|v| *v >= 1),
         }
     }
 
@@ -152,6 +163,7 @@ impl ServiceConfigEntry {
             daily_token_budget: update.daily_token_budget.or(self.daily_token_budget),
             monthly_token_budget: update.monthly_token_budget.or(self.monthly_token_budget),
             confirm_at_budget: update.confirm_at_budget.or(self.confirm_at_budget),
+            max_in_flight: update.max_in_flight.or(self.max_in_flight),
         }
     }
 }
@@ -195,6 +207,7 @@ pub fn service_config_entry_full_key_sample() -> Value {
         daily_token_budget: Some(1000),
         monthly_token_budget: Some(50000),
         confirm_at_budget: Some(false),
+        max_in_flight: Some(4),
     }
     .to_json()
 }
@@ -243,6 +256,10 @@ fn normalize_service_entry(service_id: &str, value: &Value) -> ServiceConfigEntr
     let daily_token_budget = budget_field(value, "dailyTokenBudget");
     let monthly_token_budget = budget_field(value, "monthlyTokenBudget");
     let confirm_at_budget = value.get("confirmAtBudget").and_then(Value::as_bool);
+    let max_in_flight = value
+        .get("maxInFlight")
+        .and_then(Value::as_u64)
+        .filter(|v| *v >= 1);
 
     if let Some(encoded) = service_id.strip_prefix("custom:") {
         let name = percent_decode(encoded).unwrap_or_else(|| encoded.to_string());
@@ -258,6 +275,7 @@ fn normalize_service_entry(service_id: &str, value: &Value) -> ServiceConfigEntr
             daily_token_budget,
             monthly_token_budget,
             confirm_at_budget,
+            max_in_flight,
         };
     }
     if service_id == "custom" {
@@ -273,6 +291,7 @@ fn normalize_service_entry(service_id: &str, value: &Value) -> ServiceConfigEntr
             daily_token_budget,
             monthly_token_budget,
             confirm_at_budget,
+            max_in_flight,
         };
     }
     ServiceConfigEntry {
@@ -287,6 +306,7 @@ fn normalize_service_entry(service_id: &str, value: &Value) -> ServiceConfigEntr
         daily_token_budget,
         monthly_token_budget,
         confirm_at_budget,
+        max_in_flight,
     }
 }
 

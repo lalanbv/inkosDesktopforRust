@@ -95,6 +95,83 @@ pub struct AgentRouter {
     progress_hook: Option<crate::llm::provider::StreamProgressCallback>,
     /// G16/346 号：按任务模型路由（agent 显式 override 优先于此，全局 default 兜底）。
     task_routing: Option<crate::models::task_routing::TaskModelRouting>,
+    /// R79/1726 号：服务级在途上限（None = 不限——直通零开销）。
+    max_in_flight: Option<usize>,
+    /// R79/1726 号：服务槽位并发状态（槽位键 = [`service_slot_key`]）。
+    /// Router 被 Arc 共享（每章装配共享句柄），Mutex<HashMap> 惰性建槽。
+    service_limiters: Arc<std::sync::Mutex<HashMap<String, Arc<ServiceLimiter>>>>,
+}
+
+/// R79/1726 号：单服务槽位并发状态——`tokio::sync::Semaphore` 在途上限 +
+/// 在途/排队计数（排队可观测；被取消的 future drop 即释放许可）。
+pub struct ServiceLimiter {
+    semaphore: Arc<tokio::sync::Semaphore>,
+    in_flight: std::sync::atomic::AtomicUsize,
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+impl ServiceLimiter {
+    fn new(limit: usize) -> Self {
+        Self {
+            semaphore: Arc::new(tokio::sync::Semaphore::new(limit)),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// 取号（上限满则排队等待；返回的守卫 drop 即释放许可并递减在途计数）。
+    /// 等待计入 `waiting`，持证计入 `in_flight`。
+    async fn acquire(self: &Arc<Self>) -> ServicePermitGuard {
+        self.waiting
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let permit = Arc::clone(&self.semaphore)
+            .acquire_owned()
+            .await
+            .expect("semaphore not closed");
+        self.waiting
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ServicePermitGuard {
+            limiter: Arc::clone(self),
+            permit,
+        }
+    }
+
+    /// 观测快照（上限/在途/排队——R79「排队数可观测」读面）。
+    pub fn stats(&self, limit: usize) -> ServiceLimiterStats {
+        ServiceLimiterStats {
+            limit,
+            in_flight: self.in_flight.load(std::sync::atomic::Ordering::Relaxed),
+            waiting: self.waiting.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
+/// 单服务槽位并发观测快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceLimiterStats {
+    pub limit: usize,
+    pub in_flight: usize,
+    pub waiting: usize,
+}
+
+/// R79/1726 号：持证守卫——drop（正常完成或 future 被取消）即释放许可并
+/// 递减在途计数（v14 验收条「被取消的请求立即释放名额」）。
+struct ServicePermitGuard {
+    limiter: Arc<ServiceLimiter>,
+    /// 仅承载 drop 语义（drop → semaphore 名额即时归还）；从不读取。
+    #[allow(dead_code)]
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Drop for ServicePermitGuard {
+    fn drop(&mut self) {
+        self.limiter
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        // permit 字段在此处 drop → semaphore 名额即时归还。
+    }
 }
 
 impl AgentRouter {
@@ -107,7 +184,42 @@ impl AgentRouter {
             stream: None,
             progress_hook: None,
             task_routing: None,
+            max_in_flight: None,
+            service_limiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    /// R79/1726 号：注入服务级在途上限（None = 不限；上限来自 inkos.json
+    /// 服务条目 `maxInFlight`，由 effective 装配点传入）。
+    pub fn with_max_in_flight(mut self, max_in_flight: Option<u32>) -> Self {
+        self.max_in_flight = max_in_flight.map(|n| n as usize);
+        self
+    }
+
+    /// R79/1726 号：服务槽位并发观测快照（上限/在途/排队——按槽位键）。
+    pub fn service_concurrency_stats(&self) -> Vec<(String, ServiceLimiterStats)> {
+        let limit = self.max_in_flight.unwrap_or(0);
+        self.service_limiters
+            .lock()
+            .expect("service limiter lock")
+            .iter()
+            .map(|(slot, limiter)| (slot.clone(), limiter.stats(limit)))
+            .collect()
+    }
+
+    /// 取/建槽位并取号：`max_in_flight = None` 直通零开销（返回 None 守卫）；
+    /// Some(n) → 槽位 semaphore 排队，被取消的 future drop 即释放许可。
+    async fn acquire_service_slot(&self, base_url: &str) -> Option<ServicePermitGuard> {
+        let limit = self.max_in_flight?;
+        let slot_key = crate::llm::retry_after::service_slot_key(base_url);
+        let limiter = {
+            let mut map = self.service_limiters.lock().expect("service limiter lock");
+            Arc::clone(
+                map.entry(slot_key)
+                    .or_insert_with(|| Arc::new(ServiceLimiter::new(limit))),
+            )
+        };
+        Some(limiter.acquire().await)
     }
 
     /// G16/346 号：注入按任务模型路由（writer/review/repair/analysis 任务覆盖 model）。
@@ -259,6 +371,7 @@ impl AgentRouter {
             Some(max_tokens),
         )
         .await
+        .map_err(|attempt_error| attempt_error.text)
     }
 
     pub async fn chat(
@@ -388,6 +501,8 @@ impl AgentRouter {
 
     /// 单模型瞬态重试环（205 号语义保持：2 次预算 + 线性退避）。返回值区分
     /// **非瞬态（立即失败，不切换）**与**瞬态耗尽（R25 可重试轮/切换备用）**。
+    /// R79/1726 号：上游带 `Retry-After` 时按其毫秒数（封顶 60s）等待替代线性
+    /// 退避——对「按套餐限并发」的服务商立即再发等于继续加压。
     async fn chat_transient(
         &self,
         agent: &str,
@@ -404,7 +519,9 @@ impl AgentRouter {
                 .await
             {
                 Ok(outcome) => return Ok(outcome),
-                Err(text) => {
+                Err(attempt_error) => {
+                    let text = attempt_error.text;
+                    let retry_after_ms = attempt_error.retry_after_ms;
                     if !crate::llm::provider::is_retryable_llm_error(&text) {
                         return Err(ChainFailure::Fatal(text));
                     }
@@ -413,8 +530,20 @@ impl AgentRouter {
                     }
                     attempt += 1;
                     tracing::warn!(agent, attempt, model, "LLM 瞬时错误，退避后重试：{text}");
-                    tokio::time::sleep(std::time::Duration::from_millis(800 * attempt as u64))
-                        .await;
+                    let delay_ms = match retry_after_ms {
+                        Some(ms) => {
+                            tracing::warn!(
+                                agent,
+                                attempt,
+                                model,
+                                delay_ms = ms,
+                                "按 Retry-After 等待"
+                            );
+                            ms.min(crate::llm::retry_after::RETRY_AFTER_CAP_MS)
+                        }
+                        None => 800 * attempt as u64,
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 }
             }
         }
@@ -422,6 +551,8 @@ impl AgentRouter {
 
     /// 单次 chat 尝试（无重试——由 [`Self::chat_transient`] 包裹；model 由
     /// R25 链目给定，端点仍按 agent 解析——备用与主模型同端点）。
+    /// R79/1726 号：入口先取服务槽位（在途上限；permit 存活至返回，被取消的
+    /// future drop 即释放），错误携带上游 `Retry-After` 毫秒（结构化）。
     async fn chat_once(
         &self,
         agent: &str,
@@ -429,8 +560,10 @@ impl AgentRouter {
         messages: Vec<LLMMessage>,
         temperature: f64,
         max_tokens: Option<u32>,
-    ) -> Result<ChatOutcome, String> {
+    ) -> Result<ChatOutcome, ChatAttemptError> {
         let endpoint = self.resolve(agent);
+        // R79/1726 号：服务级在途上限取号（None = 不限，零开销直通）。
+        let _service_permit = self.acquire_service_slot(&endpoint.base_url).await;
         let client = self.client_for(&endpoint).await;
         let completion = client
             .stream_chat(&ChatCompletionParams {
@@ -457,7 +590,10 @@ impl AgentRouter {
                 trajectory: crate::llm::agent_trajectory::current_scope(),
             })
             .await
-            .map_err(|e: StreamError| e.to_string())?;
+            .map_err(|e: StreamError| ChatAttemptError {
+                text: e.to_string(),
+                retry_after_ms: e.retry_after_ms(),
+            })?;
         Ok(ChatOutcome {
             content: completion.content,
             usage: completion.total_tokens.map(|total| AuditTokenUsage {
@@ -467,6 +603,14 @@ impl AgentRouter {
             }),
         })
     }
+}
+
+/// R79/1726 号：单次 chat 尝试失败——文本形态（与既有上抛串逐字同）+
+/// 上游 `Retry-After` 毫秒（结构化，瞬态环用它驱动封顶等待）。
+#[derive(Debug)]
+struct ChatAttemptError {
+    text: String,
+    retry_after_ms: Option<u64>,
 }
 
 /// R25：链内失败分类——`Fatal` = 非瞬态（中止/鉴权/上下文超限/模型不存在）
@@ -847,6 +991,192 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("http://{addr}"), hits)
+    }
+
+    /// R79/1726 号：慢速 mock（每请求 `delay_ms` 后返回 OK）+ 在途峰值计数
+    /// （进入 +1、离开前刷新峰值、离开 -1）——并发上限验收量具。
+    async fn spawn_slow_llm(
+        delay_ms: u64,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let in_flight = std::sync::Arc::new(AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(AtomicUsize::new(0));
+        let app = {
+            let in_flight = in_flight.clone();
+            let peak = peak.clone();
+            axum::Router::new().route(
+                "/chat/completions",
+                axum::routing::post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                    let in_flight = in_flight.clone();
+                    let peak = peak.clone();
+                    async move {
+                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        if req["stream"].as_bool().unwrap_or(false) {
+                            let chunk = serde_json::json!({ "choices": [{ "delta": { "content": "OK" } }] });
+                            let usage = serde_json::json!({ "choices": [], "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 } });
+                            return axum::response::IntoResponse::into_response((
+                                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                                format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n"),
+                            ));
+                        }
+                        axum::response::IntoResponse::into_response(axum::Json(
+                            serde_json::json!({
+                                "choices": [{ "message": { "role": "assistant", "content": "OK" } }],
+                                "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+                            }),
+                        ))
+                    }
+                }),
+            )
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), in_flight, peak)
+    }
+
+    /// R79/1726 号：Retry-After 遵从行为测试——首 429 带 `Retry-After: 0` 头
+    /// → 重试近乎即时（总耗时远小于线性退避 800ms 基线）；M3 变异（摘退避
+    /// 遵从）在本测试上立红。
+    #[tokio::test]
+    async fn chat_retry_honors_retry_after_header() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let app = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(move |axum::Json(_req): axum::Json<serde_json::Value>| {
+                let hits = hits_clone.clone();
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        return axum::response::IntoResponse::into_response((
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [
+                                (axum::http::header::RETRY_AFTER, "0"),
+                                (axum::http::header::CONTENT_TYPE, "application/json"),
+                            ],
+                            r#"{"error":"rate limit"}"#,
+                        ));
+                    }
+                    let chunk = serde_json::json!({ "choices": [{ "delta": { "content": "OK" } }] });
+                    let usage = serde_json::json!({ "choices": [], "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 } });
+                    axum::response::IntoResponse::into_response((
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n"),
+                    ))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let router = router_at(&format!("http://{addr}"));
+        let started = Instant::now();
+        router
+            .chat("writer", user_message(), 0.1, None)
+            .await
+            .expect("retry after retry-after:0 must succeed");
+        let elapsed = started.elapsed();
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "首次 429 + 重试 1 次");
+        // 线性退避基线 800ms；Retry-After: 0 → 封顶等待 0ms
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "Retry-After: 0 retry took {elapsed:?} (linear 800ms backoff baseline would exceed 800ms)"
+        );
+    }
+
+    /// R79/1726 号：并发上限验收——limit=2 时 4 个并发 chat 的服务端在途
+    /// 峰值恰 ≤ 2 且全部成功；`in_flight` 观测读面收口归零。
+    #[tokio::test]
+    async fn service_concurrency_caps_in_flight_peak() {
+        use std::sync::atomic::Ordering;
+        let (base, _hits, peak) = spawn_slow_llm(200).await;
+        let router = Arc::new(router_at(&base).with_max_in_flight(Some(2)));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let router = Arc::clone(&router);
+            handles.push(tokio::spawn(async move {
+                router
+                    .chat("writer", user_message(), 0.1, None)
+                    .await
+                    .expect("all four chats must succeed")
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap();
+        }
+        assert!(
+            peak.load(Ordering::SeqCst) <= 2,
+            "server-side in-flight peak {} exceeded limit 2",
+            peak.load(Ordering::SeqCst)
+        );
+        let stats = router.service_concurrency_stats();
+        assert_eq!(stats.len(), 1, "single service slot expected");
+        assert_eq!(stats[0].1.in_flight, 0, "all permits released");
+        assert_eq!(stats[0].1.limit, 2);
+    }
+
+    /// R79/1726 号（v14 验收条）：被取消的请求立即释放名额——持证 chat 被
+    /// abort 后，后续 chat 无需等待慢请求完成即可完成。
+    #[tokio::test]
+    async fn service_slot_released_immediately_on_cancel() {
+        use std::sync::atomic::Ordering;
+        use std::time::Instant;
+        let (base, _hits, _peak) = spawn_slow_llm(2000).await;
+        let router = Arc::new(router_at(&base).with_max_in_flight(Some(1)));
+        // 任务 A：持证挂在 2s 慢请求上，200ms 后被 abort。
+        let handle_a = {
+            let router = Arc::clone(&router);
+            tokio::spawn(async move {
+                router
+                    .chat("writer", user_message(), 0.1, None)
+                    .await
+                    .expect_err("aborted chat must fail")
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        handle_a.abort();
+        let _ = handle_a.await;
+        // chat 在 agent 环外被 abort 即 drop future——permit 随 drop 释放；
+        // 等待观测面归零（轮询上限 1s 兜底，正常即刻归零）。
+        let mut waited = 0;
+        while waited < 1000 {
+            let released = router
+                .service_concurrency_stats()
+                .iter()
+                .all(|(_, s)| s.in_flight == 0 && s.waiting == 0);
+            if released {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            waited += 10;
+        }
+        // 任务 B：立即获得名额并发起自己的 2s 慢请求（正确路径 ≈2s 完成）；
+        // 若名额未随 A 的取消释放，B 会先排在 A 的剩余 1.8s 之后 ≈3.8s。
+        let started = Instant::now();
+        router
+            .chat("writer", user_message(), 0.1, None)
+            .await
+            .expect("chat after cancel must succeed");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(3000),
+            "slot was not released immediately on cancel (took {:?}; leaked slot would add A's remaining ~1.8s)",
+            started.elapsed()
+        );
+        let _ = Ordering::SeqCst;
     }
 
     fn router_at(base: &str) -> AgentRouter {

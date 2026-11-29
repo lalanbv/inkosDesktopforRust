@@ -1674,6 +1674,8 @@ interface ServiceConfigEntry {
   monthlyTokenBudget?: number;
   /** 100% 发送前确认门（可关闭=仅告警；缺省开）。 */
   confirmAtBudget?: boolean;
+  /** R79/1726 号：服务级在途上限（缺省不限——并发上限挂 AgentRouter）。 */
+  maxInFlight?: number;
 }
 
 type LLMConfigSource = "env" | "studio";
@@ -1836,6 +1838,16 @@ function maxTokensFieldOf(value: Record<string, unknown>): Pick<ServiceConfigEnt
   return typeof value.maxTokens === "number" ? { maxTokens: value.maxTokens } : {};
 }
 
+/**
+ * R79/1726 号：服务级在途上限归一透传（四分支共用单源——「归一不丢键」同族，
+ * Rust `ServiceConfigEntry` 持久化该键）。非法值由消费方钳制，不在归一层裁决。
+ */
+function maxInFlightFieldOf(value: Record<string, unknown>): Pick<ServiceConfigEntry, "maxInFlight"> {
+  return typeof value.maxInFlight === "number" && Number.isInteger(value.maxInFlight) && value.maxInFlight >= 1
+    ? { maxInFlight: value.maxInFlight }
+    : {};
+}
+
 function normalizeServiceEntry(serviceId: string, value: Record<string, unknown>): ServiceConfigEntry {
   if (serviceId.startsWith("custom:")) {
     return {
@@ -1846,7 +1858,7 @@ function normalizeServiceEntry(serviceId: string, value: Record<string, unknown>
       ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
       ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
       ...(typeof value.stream === "boolean" ? { stream: value.stream } : {}),
-      ...budgetFieldsOf(value), ...maxTokensFieldOf(value),
+      ...budgetFieldsOf(value), ...maxTokensFieldOf(value), ...maxInFlightFieldOf(value),
     };
   }
 
@@ -1859,7 +1871,7 @@ function normalizeServiceEntry(serviceId: string, value: Record<string, unknown>
       ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
       ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
       ...(typeof value.stream === "boolean" ? { stream: value.stream } : {}),
-      ...budgetFieldsOf(value), ...maxTokensFieldOf(value),
+      ...budgetFieldsOf(value), ...maxTokensFieldOf(value), ...maxInFlightFieldOf(value),
     };
   }
 
@@ -1897,7 +1909,7 @@ function normalizeServiceConfig(raw: unknown): ServiceConfigEntry[] {
         // 1666 号：数组形态分支此前漏透传预算键（对象形态三分支与 Rust
         // from_json 都有）——数组形态配置在 Node 腿经任何「归一→落盘」路径
         // （如 PUT /services/config）会被静默抹掉 dailyTokenBudget 等设置。
-        ...budgetFieldsOf(entry), ...maxTokensFieldOf(entry),
+        ...budgetFieldsOf(entry), ...maxTokensFieldOf(entry), ...maxInFlightFieldOf(entry),
       }));
   }
 

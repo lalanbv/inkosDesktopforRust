@@ -27,6 +27,9 @@ pub struct LLMServiceEntry {
     pub api_format: Option<LlmApiFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
+    /// R79/1726 号：服务级在途上限（缺省不限——None = 服务键不入并发表）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_in_flight: Option<u32>,
 }
 
 /// LLM API 格式。对齐 TS `z.enum(["chat","responses"])`。

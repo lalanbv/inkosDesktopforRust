@@ -5901,3 +5901,108 @@ async fn version_prune_execute_duel() {
         "R67 版本清理执行面：双腿 stats/dry-run/execute:true/回收站列示/二次幂等/HTTP 恢复闭环逐格一致"
     );
 }
+
+/// R79（1726 号）：服务级并发上限配置面活体对拍——PUT /api/v1/services/config
+/// 带 `maxInFlight` → 两腿 GET 读回同值（schema 键面 + 归一透传双守卫活体：
+/// 「归一不丢键」族的跨腿机械对拍装置）。
+#[tokio::test]
+async fn service_concurrency_config_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let client = loopback_client();
+
+    // ① PUT services config 带 maxInFlight（与既有条目键并存）。
+    let body = serde_json::json!({
+        "services": [{ "service": "zhipu", "maxInFlight": 3, "dailyTokenBudget": 1000 }]
+    })
+    .to_string();
+    let (rust_status, rust_body, ts_status, ts_body) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::PUT,
+        "/api/v1/services/config",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(
+        (rust_status, ts_status),
+        (200, 200),
+        "{rust_body} / {ts_body}"
+    );
+
+    // ② 两腿 GET services/config 读回：maxInFlight 与预算键并存、值恒等。
+    for base in [&rust, &ts.base] {
+        let (status, services_body) = get_json(base, "/api/v1/services/config").await;
+        assert_eq!(status, 200, "{base}: {services_body}");
+        let entries = services_body["services"]
+            .as_array()
+            .expect("services array");
+        let zhipu = entries
+            .iter()
+            .find(|entry| entry["service"] == "zhipu")
+            .unwrap_or_else(|| panic!("{base}: zhipu entry missing: {services_body}"));
+        assert_eq!(zhipu["maxInFlight"], 3, "{base}: {zhipu}");
+        assert_eq!(zhipu["dailyTokenBudget"], 1000, "{base}: {zhipu}");
+    }
+    // 归一后响应两腿全等（键面活体）。
+    let (_, rust_services, _, ts_services) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/services/config",
+        None,
+    )
+    .await;
+    assert_eq!(
+        rust_services, ts_services,
+        "services config 归一响应两腿分歧（键面守卫）"
+    );
+
+    // ③ 二次 PUT 不回退既有键（merge 语义跨腿一致）。
+    let (rust_status, _, ts_status, _) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::PUT,
+        "/api/v1/services/config",
+        Some(r#"{"services": [{"service": "zhipu", "models": ["m1"]}]}"#),
+    )
+    .await;
+    assert_eq!((rust_status, ts_status), (200, 200));
+    let (_, rust_after, _, ts_after) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/services/config",
+        None,
+    )
+    .await;
+    assert_eq!(rust_after, ts_after, "二次 PUT 后两腿分歧");
+    let zhipu_after = rust_after["services"]
+        .as_array()
+        .or_else(|| rust_after.as_array())
+        .expect("services array")
+        .iter()
+        .find(|entry| entry["service"] == "zhipu")
+        .expect("zhipu entry persists");
+    assert_eq!(
+        zhipu_after["maxInFlight"], 3,
+        "merge 不得抹掉未提及的 maxInFlight：{zhipu_after}"
+    );
+
+    eprintln!(
+        "R79 服务级并发上限配置面：双腿 PUT/GET maxInFlight 值恒等、与预算键并存、二次 PUT merge 不回退（归一不丢键跨腿活体）"
+    );
+}

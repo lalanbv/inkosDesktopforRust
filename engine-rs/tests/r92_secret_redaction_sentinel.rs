@@ -127,10 +127,11 @@ async fn embedding_client_redacts_upstream_error_echo() {
 #[test]
 fn stream_error_display_redacts_secrets() {
     let sentinel = sentinel_key();
-    let err = StreamError::BadStatus(
-        500,
-        format!("gateway echoed ?key={sentinel} Authorization: Bearer {sentinel}"),
-    );
+    let err = StreamError::BadStatus {
+        code: 500,
+        body: format!("gateway echoed ?key={sentinel} Authorization: Bearer {sentinel}"),
+        retry_after_ms: None,
+    };
     let text = err.to_string();
     assert!(text.contains("[REDACTED]"), "{text}");
     assert!(

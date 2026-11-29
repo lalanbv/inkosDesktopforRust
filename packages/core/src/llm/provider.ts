@@ -20,6 +20,11 @@ import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { recordRunLogCall } from "../utils/run-log.js";
 import { sanitizeErrorText } from "../utils/sanitize-error.js";
+import {
+  parseRetryAfterDelayMs,
+  RETRY_AFTER_CAP_MS,
+} from "./retry-after.js";
+import { acquireServiceSlot } from "./service-limiter.js";
 import { createLeadingThinkTagStripper, stripLeadingThinkBlock } from "./think-tag-stripper.js";
 import {
   agentTrajectoryHeaders,
@@ -325,6 +330,8 @@ export interface LLMClient {
   readonly proxyUrl?: string;
   readonly _piModel?: PiModel<PiApi>;
   readonly _apiKey?: string;
+  /** R79/1726 号：服务级在途上限（inkos.json 服务条目 `maxInFlight`；缺省不限）。 */
+  readonly _maxInFlight?: number;
   readonly defaults: {
     readonly temperature?: number;
     /**
@@ -404,6 +411,10 @@ export function createLLMClient(config: LLMConfig): LLMClient {
     proxyUrl: config.proxyUrl,
     _piModel: piModel,
     _apiKey: config.apiKey,
+    // R79/1726 号：服务条目（按服务名匹配）的 maxInFlight——chatCompletion
+    // 两条链入口据此取服务槽位（缺省 undefined = 不限，直通零开销）。
+    _maxInFlight: config.services?.find((entry) => entry.service === serviceName)
+      ?.maxInFlight,
     defaults,
   };
 }
@@ -827,9 +838,17 @@ export async function withTransientLLMRetry<T>(
       ) {
         throw error;
       }
-      // Back off before retrying — immediate re-fire on a 429/503 just makes it
-      // worse. Linear is enough for a 2-retry budget (~0.8s, ~1.6s).
-      await abortableDelay(800 * (attempt + 1), options?.signal);
+      // R79/1726 号：上游带 Retry-After 头（chatCompletion 非 2xx 出口经
+      // throwLlmHttpError 解析挂载）时按其毫秒数封顶等待替代线性退避——
+      // 对「按套餐限并发」的服务商立即再发等于继续加压。
+      const retryAfterMs = (error as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+      if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
+        await abortableDelay(Math.min(retryAfterMs, RETRY_AFTER_CAP_MS), options?.signal);
+      } else {
+        // Back off before retrying — immediate re-fire on a 429/503 just makes it
+        // worse. Linear is enough for a 2-retry budget (~0.8s, ~1.6s).
+        await abortableDelay(800 * (attempt + 1), options?.signal);
+      }
     }
   }
   throw lastError;
@@ -998,6 +1017,27 @@ async function readErrorResponse(res: Response): Promise<string> {
   return sanitize(`${res.status} ${text || res.statusText}`).trim();
 }
 
+/**
+ * R79/1726 号：非 2xx 统一出口——错误串经既有脱敏面，并把 `Retry-After` 头
+ * （秒数/HTTP 日期双形态，封顶 60s）解析成 `retryAfterMs` 挂上 Error 对象，
+ * 供 `withTransientLLMRetry` 驱动封顶等待。
+ */
+async function throwLlmHttpError(
+  response: Response,
+  errorCtx: { readonly baseUrl?: string; readonly model?: string; readonly service?: string },
+): Promise<never> {
+  const retryAfterMs = parseRetryAfterDelayMs(
+    response.headers.get("retry-after"),
+    Date.now(),
+    RETRY_AFTER_CAP_MS,
+  );
+  const error = wrapLLMError(new Error(await readErrorResponse(response)), errorCtx);
+  if (retryAfterMs !== null) {
+    Object.assign(error, { retryAfterMs });
+  }
+  throw error;
+}
+
 type ParsedSseEvent = {
   readonly event?: string;
   readonly data?: string;
@@ -1124,7 +1164,7 @@ async function chatCompletionViaCustomAnthropicCompatible(
   }, client.proxyUrl);
 
   if (!response.ok) {
-    throw wrapLLMError(new Error(await readErrorResponse(response)), errorCtx);
+    await throwLlmHttpError(response, errorCtx);
   }
 
   if (!client.stream) {
@@ -1247,7 +1287,7 @@ async function chatCompletionViaCustomOpenAICompatible(
       signal,
     }, client.proxyUrl);
     if (!response.ok) {
-      throw wrapLLMError(new Error(await readErrorResponse(response)), errorCtx);
+      await throwLlmHttpError(response, errorCtx);
     }
 
     if (!client.stream) {
@@ -1601,7 +1641,18 @@ export async function chatCompletion(
       async (attempt) => {
         signal?.throwIfAborted();
         attempted = true;
-        return transport(attempt);
+        // R79/1726 号：服务级在途上限取号（覆盖全部分支链；无上限直通零开销；
+        // permit 持有覆盖发送与流消费全程，被取消/完成即释放）。
+        const releaseServiceSlot = await acquireServiceSlot(
+          client._piModel?.baseUrl ?? "",
+          client._maxInFlight,
+          signal,
+        );
+        try {
+          return await transport(attempt);
+        } finally {
+          releaseServiceSlot();
+        }
       },
       // Retrying after UI text deltas have been emitted can duplicate visible
       // text; callers can also opt out (e.g. fast-fail diagnostics).

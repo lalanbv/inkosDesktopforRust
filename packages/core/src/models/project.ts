@@ -19,6 +19,9 @@ export const LLMServiceEntrySchema = z.object({
   dailyTokenBudget: z.number().optional(),
   monthlyTokenBudget: z.number().optional(),
   confirmAtBudget: z.boolean().optional(),
+  // R79/1726 号：服务级在途上限（对齐 Rust LLMServiceEntry.max_in_flight；
+  // 缺省不限——上限过低会拖慢批量，只对按套餐限并发的服务商显式设置）。
+  maxInFlight: z.number().int().min(1).optional(),
   apiFormat: z.enum(LLM_API_FORMATS).optional(),
   stream: z.boolean().optional(),
 }).strict();

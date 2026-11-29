@@ -1,0 +1,33 @@
+{
+  "_comment": "R79（1726 号）：Retry-After 响应头解析共享 golden（TS core golden-retry-after.test.ts 与 Rust engine-rs tests/golden_retry_after_diff.rs 双端同读）。nowMs=1767225601000（2026-01-01T00:00:01.000Z）。秒数形态、严格 RFC1123 日期形态（未来/过去/非法星期/非法月份）、缺省/空白/非法、封顶。",
+  "capMs": 60000,
+  "nowMs": 1767225601000,
+  "vectors": [
+    { "name": "seconds-simple", "header": "2", "expected": 2000 },
+    { "name": "seconds-zero", "header": "0", "expected": 0 },
+    { "name": "seconds-capped", "header": "3600", "expected": 60000 },
+    { "name": "seconds-negative-invalid", "header": "-3", "expected": null },
+    { "name": "seconds-with-space", "header": "  5  ", "expected": 5000 },
+    { "name": "seconds-non-integer-invalid", "header": "1.5", "expected": null },
+    {
+      "name": "http-date-future-within-cap",
+      "header": "Thu, 01 Jan 2026 00:00:30 GMT",
+      "expected": 29000
+    },
+    { "name": "http-date-past-clamps-to-zero", "header": "Thu, 01 Jan 2026 00:00:00 GMT", "expected": 0 },
+    { "name": "http-date-far-future-capped", "header": "Sat, 02 Jan 2027 00:00:00 GMT", "expected": 60000 },
+    {
+      "name": "http-date-wrong-weekday-invalid",
+      "header": "Mon, 03 Jan 2026 00:00:00 GMT",
+      "expected": null
+    },
+    {
+      "name": "http-date-invalid-month-invalid",
+      "header": "Sat, 03 Xyz 2026 00:00:00 GMT",
+      "expected": null
+    },
+    { "name": "null-header", "header": null, "expected": null },
+    { "name": "empty-header", "header": "", "expected": null },
+    { "name": "garbage-header", "header": "soon", "expected": null }
+  ]
+}

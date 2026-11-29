@@ -107,6 +107,7 @@
     "baseUrl": "https://svc.example.com/v1",
     "confirmAtBudget": false,
     "dailyTokenBudget": 1000,
+    "maxInFlight": 4,
     "maxTokens": 4096.0,
     "models": [
       "fixture-model-a",

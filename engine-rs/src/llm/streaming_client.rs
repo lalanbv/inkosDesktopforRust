@@ -457,7 +457,14 @@ pub fn aggregate_tool_calls(deltas: &ToolCallDeltas) -> Vec<StreamedToolCall> {
 #[derive(Debug)]
 pub enum StreamError {
     Http(reqwest::Error),
-    BadStatus(u16, String),
+    /// 非 2xx 响应。R79/1726 号：`retry_after_ms` = 上游 `Retry-After` 头解析
+    /// 的等待毫秒（秒数/HTTP 日期双形态，封顶 [`retry_after_cap`]）——
+    /// `chat_transient` 据此驱动封顶等待替代线性退避。
+    BadStatus {
+        code: u16,
+        body: String,
+        retry_after_ms: Option<u64>,
+    },
     /// 协议层失败（响应体可解析 HTTP 但内容不合协议——responses 空响应/
     /// 缺终态事件等；TS wrapLLMError 族的 Rust 等价锚）。
     Protocol(String),
@@ -476,6 +483,39 @@ pub enum StreamError {
     RequestTimeout {
         timeout_ms: u64,
     },
+}
+
+impl StreamError {
+    /// R79/1726 号：上游 `Retry-After` 毫秒（仅 BadStatus 携带——响应头解析）。
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            StreamError::BadStatus { retry_after_ms, .. } => *retry_after_ms,
+            _ => None,
+        }
+    }
+}
+
+/// 非 2xx 响应的 Retry-After 头 → 等待毫秒（读取点统一在此，头名单源）。
+fn retry_after_from_response(resp: &reqwest::Response) -> Option<u64> {
+    resp.headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            crate::llm::retry_after::parse_retry_after_delay_ms(
+                Some(value),
+                crate::utils::utc_time::utc_now_millis(),
+                crate::llm::retry_after::RETRY_AFTER_CAP_MS,
+            )
+        })
+}
+
+/// 非 2xx 响应的 Retry-After 头 → 等待毫秒（结构化进 BadStatus）。
+fn bad_status_from_response(status: u16, text: String, retry_after_ms: Option<u64>) -> StreamError {
+    StreamError::BadStatus {
+        code: status,
+        body: text,
+        retry_after_ms,
+    }
 }
 
 /// 不活动超时阶段（错误文案与 TS 逐字）。
@@ -497,7 +537,7 @@ impl std::fmt::Display for StreamError {
                     crate::utils::sanitize_error::sanitize_error_text_default(&e.to_string(), &[]);
                 write!(f, "HTTP 错误: {sanitized}")
             }
-            StreamError::BadStatus(code, body) => {
+            StreamError::BadStatus { code, body, .. } => {
                 let sanitized =
                     crate::utils::sanitize_error::sanitize_error_text_default(body, &[]);
                 write!(f, "HTTP {code}: {sanitized}")
@@ -644,6 +684,8 @@ impl StreamingChatClient {
                 },
             };
             let status = resp.status();
+            // R79/1726 号：Retry-After 头须在 body 消费（resp 被 move）前提取。
+            let retry_after_ms = retry_after_from_response(&resp);
             if status.is_success() {
                 break resp;
             }
@@ -686,7 +728,11 @@ impl StreamingChatClient {
                 }
                 continue;
             }
-            return Err(StreamError::BadStatus(status.as_u16(), text));
+            return Err(bad_status_from_response(
+                status.as_u16(),
+                text,
+                retry_after_ms,
+            ));
         };
         // 非流式（108 号 stream 维度）：整体 JSON——choices[0].message.content +
         // message.tool_calls + usage（TS chatCompletion 非流式同构）。
@@ -965,6 +1011,8 @@ impl StreamingChatClient {
             },
         };
         let status = resp.status();
+        // R79/1726 号：Retry-After 头须在 body 消费（resp 被 move）前提取。
+        let retry_after_ms = retry_after_from_response(&resp);
         if !status.is_success() {
             // 899：流面错误体读取套窗（chat 传输同款，TS 流面 signal 覆盖
             // body 读的时钟窗逐字对齐）。
@@ -992,7 +1040,11 @@ impl StreamingChatClient {
                     None => resp.text().await.unwrap_or_default(),
                 },
             };
-            return Err(StreamError::BadStatus(status.as_u16(), text));
+            return Err(bad_status_from_response(
+                status.as_u16(),
+                text,
+                retry_after_ms,
+            ));
         }
         if !params.stream {
             let raw = match non_stream_total {
@@ -2161,7 +2213,7 @@ mod tests {
         }));
         let error = client.stream_chat(&params).await.unwrap_err();
         assert!(
-            matches!(error, StreamError::BadStatus(400, _)),
+            matches!(error, StreamError::BadStatus { code: 400, .. }),
             "用户显式指定的参数被拒应原样上抛：{error}"
         );
         assert_eq!(recorded(&seen).len(), 1, "不替用户改写、不重试");

@@ -173,6 +173,8 @@ pub(crate) struct ProjectLlm {
     api_format: crate::llm::providers::TransportApiFormat,
     stream: Option<bool>,
     context_window_tokens: u64,
+    /// R79/1726 号：生效服务条目的在途上限（缺省 None = 不限）。
+    max_in_flight: Option<u32>,
 }
 
 pub(crate) enum ProjectLlmState {
@@ -251,6 +253,25 @@ pub(crate) async fn resolve_project_llm(root: &std::path::Path) -> ProjectLlmSta
         api_format,
         stream: effective.get("stream").and_then(serde_json::Value::as_bool),
         context_window_tokens,
+        // R79/1726 号：生效服务条目的 maxInFlight（服务名匹配镜像条目；
+        // 缺省 None = 不限）。
+        max_in_flight: llm
+            .get("services")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|entries| {
+                let service_name = effective
+                    .get("service")
+                    .and_then(serde_json::Value::as_str)?;
+                entries
+                    .iter()
+                    .find(|entry| {
+                        entry.get("service").and_then(serde_json::Value::as_str)
+                            == Some(service_name)
+                    })
+                    .and_then(|entry| entry.get("maxInFlight"))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+            }),
     })
 }
 
@@ -280,6 +301,7 @@ async fn build_project_router(
     .with_api_format(project.api_format)
     .with_stream(project.stream)
     .with_task_routing(task_routing)
+    .with_max_in_flight(project.max_in_flight)
     .with_progress_hook({
         Arc::new(move |progress: &crate::llm::provider::StreamProgress| {
             hub.broadcast(

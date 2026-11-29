@@ -403,6 +403,7 @@ fn probe_llm_service_entry() -> LLMServiceEntry {
         temperature: None,
         api_format: None,
         stream: None,
+        max_in_flight: None,
     }
 }
 
