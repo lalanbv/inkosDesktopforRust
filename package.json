@@ -40,6 +40,7 @@
     "audit:rust": "node scripts/audit-rust.mjs",
     "audit:npm": "node scripts/audit-npm.mjs",
     "change-no": "node scripts/next-change-no.mjs",
+    "change-no:test": "node scripts/next-change-no.test.mjs",
     "clippy:gate": "node scripts/clippy-gate.mjs",
     "fmt:gate": "node scripts/fmt-gate.mjs",
     "cargo:testgate": "node scripts/cargo-test-gate.mjs",
