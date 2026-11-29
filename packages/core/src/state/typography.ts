@@ -1,0 +1,74 @@
+// R72/1715 批一：排版令牌单源（v12 §2.5 修订原文「打印样式表与 EPUB 样式改为
+// 消费 R72 的排版令牌」）。真源=本常量；转输件=__tests__/golden/
+// typography-tokens.json（tokens 段由 core freshness 测试钉定 JSON==本常量；
+// epubStyleCssCanonical 字段由 engine-rs golden_typography_tokens 测试钉定
+// Rust EPUB_STYLE_CSS==canonical 字节）。消费面：两腿 EPUB 样式生成器
+// （buildEpubStyleCss——输出字节=canonical，跨腿逐字节相同）；print.css 与
+// index.css UI 字体栈（studio typography-tokens.test.ts 值钉定）；阅读设置
+// 面板（R72 批二——页面宽度令牌随批二 Koodo 9 项验收表一起定，不预发无
+// 消费面的令牌）。令牌值=1711 既有形态零行为变化（EPUB 输出字节不变由既有
+// golden-export 与 Rust export 腿内测试咬住）。
+
+export interface TypographyHeadingTokens {
+  readonly level: 1 | 2 | 3;
+  readonly fontSize: string;
+  readonly margin: string;
+}
+
+export interface TypographyTokens {
+  /** 正文 CJK 回退栈（EPUB body font-family；W6/U17 缺口收敛面） */
+  readonly fontFamilyBody: string;
+  /** 打印面正文字号（EPUB 不设字号——随阅读器字号缩放） */
+  readonly bodyFontSize: string;
+  readonly lineHeight: number;
+  readonly paragraphIndent: string;
+  /** 段间距（canonical `.8em` 形态——字节钉定不写 `0.8em`） */
+  readonly paragraphSpacing: string;
+  /** EPUB 标题层级（模板恰消费 h1–h3 三级） */
+  readonly headings: readonly [
+    TypographyHeadingTokens,
+    TypographyHeadingTokens,
+    TypographyHeadingTokens,
+  ];
+  /** UI 字体栈（index.css :root 变量；④字体栈补 CJK 回退——serif/sans 增
+   *  CJK 名，mono 不动：CJK 等宽无通用共识栈） */
+  readonly uiFontStacks: {
+    readonly serif: string;
+    readonly sans: string;
+    readonly mono: string;
+  };
+}
+
+export const TYPOGRAPHY_TOKENS: TypographyTokens = {
+  fontFamilyBody: '"Songti SC","Noto Serif CJK SC","SimSun",serif',
+  bodyFontSize: "12pt",
+  lineHeight: 1.9,
+  paragraphIndent: "2em",
+  paragraphSpacing: ".8em",
+  headings: [
+    { level: 1, fontSize: "1.5em", margin: "1.2em 0 .8em" },
+    { level: 2, fontSize: "1.3em", margin: "1.1em 0 .7em" },
+    { level: 3, fontSize: "1.15em", margin: "1em 0 .6em" },
+  ],
+  uiFontStacks: {
+    serif: "'Instrument Serif', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'SimSun', serif",
+    sans: "'DM Sans', system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+    mono: "'JetBrains Mono', monospace",
+  },
+};
+
+/**
+ * 两腿同模板（engine-rs golden_typography_tokens 持同款生成器）——输出字节=
+ * 共享 canonical 字段，漂移即红。EPUB 产物结构两腿不同形（1711 定线），此处
+ * 只钉 style.css 条目内容。
+ */
+export function buildEpubStyleCss(t: TypographyTokens): string {
+  const body = `body{font-family:${t.fontFamilyBody};line-height:${t.lineHeight}}`;
+  const p = `p{text-indent:${t.paragraphIndent};margin:0 0 ${t.paragraphSpacing} 0}`;
+  const headings = t.headings
+    .map((h) => `h${h.level}{font-size:${h.fontSize};margin:${h.margin}}`)
+    .join("");
+  return `${body}${p}${headings}\n`;
+}
+
+export const EPUB_STYLE_CSS = buildEpubStyleCss(TYPOGRAPHY_TOKENS);

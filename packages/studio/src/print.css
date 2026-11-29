@@ -7,9 +7,13 @@
  * 避头尾用 line-break: strict；标点间隙压缩不做（WebKit 未实现
  * text-spacing-trim）；章起分页 break-before: page。
  *
- * ⚠ R72 边界：排版令牌单源未建——字号/行高/缩进/字族在此硬编码；R72 落地
- * 时本表改为令牌消费面（v12 修订原文「打印样式表与 EPUB 样式改为消费 R72
- * 的排版令牌」）。
+ * ⚠ R72 边界（1715 已收敛）：排版令牌单源已建——本表为令牌消费面，字号/
+ * 行高/缩进/段距由共享 golden typography-tokens.json（真源 core
+ * state/typography.ts）钉定，值漂移由 studio typography-tokens.test.ts
+ * 判红。Safari 支持版本注对照 W6 清单（v12 深化二）：line-break: strict
+ * Safari 8+；text-autospace Safari 18.4+（更早系统静默忽略=渐进增强）；
+ * text-indent/line-height/font-size/margin 为 CSS 基线属性；不写
+ * hanging-punctuation（26.5 移除）与 text-spacing-trim（WebKit 未实现）。
  */
 
 @media print {
@@ -29,14 +33,17 @@
     display: none !important;
   }
 
-  /* 纯阅读版式：CJK 避头尾 + 段首缩进 + 行高（v11 WKWebView 约束表）。 */
+  /* 纯阅读版式：CJK 避头尾 + 段首缩进 + 行高（v11 WKWebView 约束表）。
+     line-break: strict=避头尾（Safari 8+，W6）；text-autospace=CJK/拉丁
+     自动间距（Safari 18.4+，更早系统静默忽略=渐进增强；R72 ③）。 */
   article.prose p {
     line-break: strict;
+    text-autospace: normal;
     text-indent: 2em;
     line-height: 1.9 !important;
     font-size: 12pt !important;
     color: #111111 !important;
-    margin-bottom: 0.8em !important;
+    margin-bottom: .8em !important;
     /* 首字装饰与暗色主题装饰不进纸面。 */
     color-adjust: exact;
   }

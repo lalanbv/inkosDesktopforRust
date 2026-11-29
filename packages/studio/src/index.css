@@ -45,8 +45,12 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  --font-serif: 'Instrument Serif', Georgia, serif;
-  --font-sans: 'DM Sans', system-ui, sans-serif;
+  /* R72/1715 ④：字体栈补 CJK 回退（W6/U17 缺口——拉丁栈缺中文字形时落到
+     浏览器默认无衬线）。值由共享 golden typography-tokens.json uiFontStacks
+     钉定（studio typography-tokens.test.ts）；serif/sans 尾接 CJK 名，mono
+     不动（CJK 等宽无通用共识栈）。 */
+  --font-serif: 'Instrument Serif', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'SimSun', serif;
+  --font-sans: 'DM Sans', system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
 
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);

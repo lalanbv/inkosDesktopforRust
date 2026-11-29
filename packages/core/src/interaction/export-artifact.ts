@@ -309,10 +309,14 @@ export const DOCX_CONTENT_TYPES_XML = '<?xml version="1.0" encoding="UTF-8" stan
  * R66/1711：EPUB 最小样式（正文字族 CJK 回退栈/行高/段首缩进/标题层级）——
  * 与 engine-rs build_epub 的 OEBPS/style.css **同值常量**（Rust 侧
  * `EPUB_STYLE_CSS`；两腿产物结构不同形〔epub-gen-memory vs 手写 stored-zip〕，
- * 条目集 duel 不可比——腿内结构断言覆盖）。⚠ R72 边界：排版令牌单源未建，
- * 硬编码，令牌落地时收敛为令牌消费面（v12 §2.5 修订原文）。
+ * 条目集 duel 不可比——腿内结构断言覆盖）。
+ * R72/1715：令牌单源已建——真源迁移至 `state/typography.ts`
+ * （TYPOGRAPHY_TOKENS+buildEpubStyleCss；转输件=共享 golden
+ * typography-tokens.json，双向 freshness 钉定），此处再导出保持既有导入面。
  */
-export const EPUB_STYLE_CSS = "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n";
+import { EPUB_STYLE_CSS } from "../state/typography.js";
+
+export { EPUB_STYLE_CSS };
 
 export const DOCX_RELS_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
 

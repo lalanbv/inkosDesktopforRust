@@ -1,0 +1,33 @@
+{
+  "comment": "R72/1715 排版令牌单源——转输件。真源=packages/core/src/state/typography.ts TYPOGRAPHY_TOKENS；双向 freshness：core __tests__/typography.test.ts 钉 tokens==TS 真源+canonical==EPUB_STYLE_CSS，engine-rs tests/golden_typography_tokens.rs 钉 Rust EPUB_STYLE_CSS==canonical 字节。改令牌须同步：本文件+typography.ts+print.css/index.css（studio typography-tokens.test.ts 值钉定）。页面宽度令牌随 R72 批二阅读设置面板定（Koodo 9 项验收表）。",
+  "tokens": {
+    "fontFamilyBody": "\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif",
+    "bodyFontSize": "12pt",
+    "lineHeight": 1.9,
+    "paragraphIndent": "2em",
+    "paragraphSpacing": ".8em",
+    "headings": [
+      {
+        "level": 1,
+        "fontSize": "1.5em",
+        "margin": "1.2em 0 .8em"
+      },
+      {
+        "level": 2,
+        "fontSize": "1.3em",
+        "margin": "1.1em 0 .7em"
+      },
+      {
+        "level": 3,
+        "fontSize": "1.15em",
+        "margin": "1em 0 .6em"
+      }
+    ],
+    "uiFontStacks": {
+      "serif": "'Instrument Serif', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'SimSun', serif",
+      "sans": "'DM Sans', system-ui, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+      "mono": "'JetBrains Mono', monospace"
+    }
+  },
+  "epubStyleCssCanonical": "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n"
+}

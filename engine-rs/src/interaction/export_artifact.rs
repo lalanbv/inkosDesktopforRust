@@ -791,8 +791,10 @@ impl StoredZipWriter {
 }
 
 /// EPUB 最小样式（R66/1711）：正文字族（CJK 回退栈）、行高、段首缩进、标题
-/// 层级——两腿（Rust build_epub / TS epub-gen-memory `css` 选项）同值常量；
-/// ⚠ R72 边界：排版令牌单源未建，此处硬编码，令牌落地时收敛为令牌消费面。
+/// 层级——两腿（Rust build_epub / TS epub-gen-memory `css` 选项）同值常量。
+/// R72/1715：令牌单源已建——本常量由共享 golden typography-tokens.json 的
+/// canonical 字段钉定（tests/golden_typography_tokens.rs freshness：常量或
+/// 同模板生成器任一漂移即红）；令牌真源=core state/typography.ts。
 pub const EPUB_STYLE_CSS: &str = "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n";
 
 /// EPUB 3 最小结构：mimetype（首位 stored）→ container.xml → OEBPS/content.opf
