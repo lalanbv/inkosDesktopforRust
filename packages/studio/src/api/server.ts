@@ -124,6 +124,7 @@ import {
   createRemoveNodeTool,
   deleteLatestChapter,
   executeEditTransaction,
+  editorBaselineHash,
   listChapterVersions,
   versionPrunePlan,
   VersionPruneParamsError,
@@ -3746,10 +3747,37 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.put("/api/v1/books/:id/chapters/:num", async (c) => {
     const id = c.req.param("id");
     const num = parseInt(c.req.param("num"), 10);
-    const { content } = await c.req.json<{ content: string }>();
+    const body = await c.req.json<{ content: string; baseHash?: string }>();
+    const { content } = body;
 
     const releaseLock = await state.acquireBookLock(id);
     try {
+      // R91/1729 号：保存基线校验（可选 baseHash——缺省零行为变化，存量调用
+      // 方不受影响）。提供时先读盘当前正文比对 contentFingerprint：不一致回
+      // 409 {error, code:"CHAPTER_BASELINE_CONFLICT", currentContent}（前端走
+      // 差异提示与显式覆盖选择），一致则照常保存。盘上读不到文件（章不存在）
+      // 时跳过校验——交给既有保存路径按原语义报错。
+      if (typeof body.baseHash === "string" && body.baseHash.length > 0) {
+        const bookDir = state.bookDir(id);
+        const chaptersDir = join(bookDir, "chapters");
+        const files = await readdir(chaptersDir).catch(() => [] as string[]);
+        const match = findChapterFileByNumber(files, num);
+        if (match) {
+          const diskContent = await readFile(join(chaptersDir, match), "utf-8");
+          const currentHash = editorBaselineHash(diskContent);
+          if (currentHash !== body.baseHash) {
+            return c.json(
+              {
+                error:
+                  "Chapter was modified outside the editor. Reload the chapter to compare changes before saving.",
+                code: "CHAPTER_BASELINE_CONFLICT",
+                currentContent: diskContent,
+              },
+              409,
+            );
+          }
+        }
+      }
       const result = await executeEditTransaction(
         {
           bookDir: (bookId) => state.bookDir(bookId),

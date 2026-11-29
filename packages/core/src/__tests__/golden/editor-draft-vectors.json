@@ -1,0 +1,47 @@
+{
+  "_comment": "R91（1729 号）：编辑草稿恢复判定共享 golden（TS core golden-editor-draft.test.ts 与 Rust engine-rs tests/golden_editor_draft_diff.rs 双端同读）。shouldOfferDraft(currentHash, baseHash, draftHash) 三态：offer=章未外部改动且草稿有未保存内容；offer-stale=章被外部改动且草稿≠当前；none=无草稿/草稿等于当前内容。",
+  "vectors": [
+    {
+      "name": "clean-offer",
+      "currentHash": "aaa1",
+      "baseHash": "aaa1",
+      "draftHash": "bbb2",
+      "expected": "offer"
+    },
+    {
+      "name": "stale-offer",
+      "currentHash": "ccc3",
+      "baseHash": "aaa1",
+      "draftHash": "bbb2",
+      "expected": "offer-stale"
+    },
+    {
+      "name": "no-draft",
+      "currentHash": "aaa1",
+      "baseHash": "aaa1",
+      "draftHash": null,
+      "expected": "none"
+    },
+    {
+      "name": "draft-equals-current-saved",
+      "currentHash": "ddd4",
+      "baseHash": "aaa1",
+      "draftHash": "ddd4",
+      "expected": "none"
+    },
+    {
+      "name": "draft-equals-external-edit",
+      "currentHash": "ccc3",
+      "baseHash": "aaa1",
+      "draftHash": "ccc3",
+      "expected": "none"
+    },
+    {
+      "name": "external-edit-then-user-typed",
+      "currentHash": "eee5",
+      "baseHash": "aaa1",
+      "draftHash": "bbb2",
+      "expected": "offer-stale"
+    }
+  ]
+}

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::supervisor;
 
@@ -385,11 +385,28 @@ fn handle_menu_event(app: &AppHandle, ev: tauri::menu::MenuEvent) {
             }
         }
         "quit" => {
-            // 标记"正在退出"，让 CloseRequested 处理器放行；然后触发退出。
-            if let Some(flag) = app.try_state::<ExitingFlag>() {
-                flag.set();
+            // R91/1729 号：退出前给渲染进程一个 flush 草稿的机会——emit
+            // `r91://flush-drafts`，前端把节流中的编辑草稿立即写 IndexedDB 后
+            // invoke [`crate::r91_exit_confirm`]；800ms 兜底线程保证即使前端
+            // 无响应（页面挂起/事件通道故障）也照常退出（施工图验收「退出
+            // 等待有上限」）。
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.emit("r91://flush-drafts", ());
+                let app_for_exit = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if let Some(flag) = app_for_exit.try_state::<ExitingFlag>() {
+                        flag.set();
+                    }
+                    app_for_exit.exit(0);
+                });
+            } else {
+                // 找不到主窗口（异常态）按原语义直退。
+                if let Some(flag) = app.try_state::<ExitingFlag>() {
+                    flag.set();
+                }
+                app.exit(0);
             }
-            app.exit(0);
         }
         _ => {}
     }

@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, lazy, Suspense } from "react";
 import { useHashRoute } from "./hooks/use-hash-route";
 import type { HashRoute } from "./hooks/use-hash-route";
+import { flushAllEditorDrafts } from "./lib/editor-draft-store";
 import { Sidebar } from "./components/Sidebar";
 import { ActivityBar } from "./components/ActivityBar";
 import { SidePanel } from "./components/SidePanel";
@@ -115,6 +116,7 @@ interface TauriGlobalScope {
     event?: {
       listen?: <T>(event: string, handler: (event: T) => void) => Promise<() => void>;
     };
+    invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
   };
 }
 
@@ -269,7 +271,7 @@ export function App() {
     if (!isTauriDesktop) return;
     const api = (window as TauriGlobalScope).__TAURI__;
     if (typeof api?.event?.listen !== "function") return;
-    let unlisten: (() => void) | undefined;
+    const unlisten: Array<() => void> = [];
     let disposed = false;
     void api.event.listen<{ payload: unknown }>("menu://command", (event) => {
       const id = typeof event.payload === "string" ? event.payload : "";
@@ -277,14 +279,35 @@ export function App() {
     })
       .then((fn) => {
         if (disposed) fn();
-        else unlisten = fn;
+        else unlisten.push(fn);
       })
       .catch(() => {
         // 菜单事件通道不可用时静默降级：快捷键与命令面板不受影响
       });
+    // R91/1729 号：退出前 flush 草稿链——壳 emit `r91://flush-drafts` →
+    // 前端把节流中的编辑草稿立即写 IndexedDB → invoke cmd_r91_exit_confirm；
+    // 800ms 兜底由壳侧保证（事件通道/前端无响应也照常退出）。
+    void api.event.listen("r91://flush-drafts", () => {
+      void flushAllEditorDrafts()
+        .catch(() => {})
+        .finally(() => {
+          try {
+            api.invoke?.("cmd_r91_exit_confirm");
+          } catch {
+            // invoke 不可用：兜底线程照常退出
+          }
+        });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten.push(fn);
+      })
+      .catch(() => {
+        // flush 事件通道不可用：兜底线程照常退出
+      });
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const fn of unlisten) fn();
     };
   }, []);
 

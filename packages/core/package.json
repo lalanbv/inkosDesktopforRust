@@ -41,6 +41,10 @@
       "types": "./dist/llm/api-format.d.ts",
       "import": "./dist/llm/api-format.js"
     },
+    "./state/editor-draft": {
+      "types": "./dist/state/editor-draft.d.ts",
+      "import": "./dist/state/editor-draft.js"
+    },
     "./llm/error-copy": {
       "types": "./dist/llm/error-copy.d.ts",
       "import": "./dist/llm/error-copy.js"

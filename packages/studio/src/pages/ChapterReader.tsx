@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { findQueryMatch, queryTokens } from "@actalk/inkos-core/retrieval/global-search";
+import { shouldOfferDraft, editorBaselineHash } from "@actalk/inkos-core/state/editor-draft";
+import {
+  loadEditorDraft,
+  saveEditorDraft,
+  deleteEditorDraft,
+  registerDraftFlusher,
+} from "../lib/editor-draft-store";
 import { takeChapterFocus } from "../lib/chapter-focus";
 import { fetchJson, postApi, useApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
@@ -176,16 +183,154 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
     };
   }, [data, focusQuery, editing]);
 
+  // ── R91/1729 号：编辑会话耐久性 ──────────────────────────────
+  // 编辑态切片（基线内容/基线指纹/脏标志）+ 节流 2 秒草稿落 IndexedDB +
+  // 恢复横幅 + 409 基线冲突处理 + 取消丢弃页内确认。所有离开路径（切章/
+  // 切路由/刷新/崩溃）均有草稿兜底，唯一丢失路径 = 显式确认丢弃。
+  const editBaseContentRef = useRef("");
+  const editBaseHashRef = useRef("");
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [baselineConflict, setBaselineConflict] = useState<{
+    readonly serverContent: string;
+  } | null>(null);
+  const [discardConfirming, setDiscardConfirming] = useState(false);
+  const [draftOffer, setDraftOffer] = useState<{
+    readonly draftContent: string;
+    readonly stale: boolean;
+  } | null>(null);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  // R91/1729 号：编辑内容最新值 ref（退出 flush 的注册闭包要读到非过期值）。
+  const editContentRef = useRef("");
+  // 章切换后重置编辑会话切片（草稿本身已随节流写盘，重开可恢复）。
+  useEffect(() => {
+    setEditorDirty(false);
+    setBaselineConflict(null);
+    setDiscardConfirming(false);
+    setDraftOffer(null);
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+  }, [bookId, chapterNumber]);
+
+  // 打开章（非编辑态）时查草稿：shouldOfferDraft 三态判定 → 恢复横幅。
+  useEffect(() => {
+    if (editing || !data || !bookId) return;
+    let cancelled = false;
+    void loadEditorDraft(bookId, chapterNumber).then((draft) => {
+      if (cancelled || !draft) return;
+      const currentHash = editorBaselineHash(data.content);
+      const decision = shouldOfferDraft(currentHash, draft.baseHash, editorBaselineHash(draft.draftContent));
+      if (decision === "none") {
+        void deleteEditorDraft(bookId, chapterNumber);
+        return;
+      }
+      setDraftOffer({ draftContent: draft.draftContent, stale: decision === "offer-stale" });
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [editing, data, bookId, chapterNumber]);
+
+  const writeDraftNow = (content: string) => {
+    void saveEditorDraft({
+      bookId,
+      chapterNumber,
+      baseHash: editBaseHashRef.current,
+      draftContent: content,
+      savedAt: Date.now(),
+    }).catch(() => {});
+  };
+
+  const scheduleDraftSave = (content: string) => {
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+    }
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      writeDraftNow(content);
+    }, 2000);
+  };
+
+  // 卸载/切章：未落盘的节流草稿立即 flush（2 秒节流下最多丢打字间隙）。
+  useEffect(() => {
+    return () => {
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+        if (editBaseHashRef.current && editContent) {
+          writeDraftNow(editContent);
+        }
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const clearDraft = () => {
+    void deleteEditorDraft(bookId, chapterNumber).catch(() => {});
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+  };
+
   const handleStartEdit = () => {
     if (!data) return;
     setEditContent(data.content);
+    editContentRef.current = data.content;
+    editBaseContentRef.current = data.content;
+    editBaseHashRef.current = editorBaselineHash(data.content);
+    setEditorDirty(false);
+    setBaselineConflict(null);
     setEditing(true);
   };
 
+  const handleEditChange = (next: string) => {
+    setEditContent(next);
+    editContentRef.current = next;
+    setEditorDirty(true);
+    scheduleDraftSave(next);
+  };
+
   const handleCancelEdit = () => {
+    if (editorDirty && !discardConfirming) {
+      // 页内确认（1651 号：壳内 confirm/alert 静默）。
+      setDiscardConfirming(true);
+      return;
+    }
+    setDiscardConfirming(false);
+    setEditorDirty(false);
+    setBaselineConflict(null);
+    clearDraft();
     setEditing(false);
     setEditContent("");
+    editContentRef.current = "";
   };
+
+
+
+  // R91/1729 号：编辑态挂载即时 flush 注册——壳退出（r91://flush-drafts）
+  // 时 App 调 flushAllEditorDrafts → 本回调取消节流计时器并立即写盘。
+  useEffect(() => {
+    if (!editing) return;
+    const flush = async () => {
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+      if (editBaseHashRef.current && editContentRef.current) {
+        await saveEditorDraft({
+          bookId,
+          chapterNumber,
+          baseHash: editBaseHashRef.current,
+          draftContent: editContentRef.current,
+          savedAt: Date.now(),
+        }).catch(() => {});
+      }
+    };
+    const unregister = registerDraftFlusher(flush);
+    return unregister;
+  }, [editing, bookId, chapterNumber]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -193,13 +338,23 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
       await fetchJson(`/books/${bookId}/chapters/${chapterNumber}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: editContent }),
+        body: JSON.stringify({ content: editContent, baseHash: editBaseHashRef.current }),
       });
       setEditing(false);
+      setEditorDirty(false);
+      setBaselineConflict(null);
+      clearDraft();
+      editContentRef.current = "";
       refetch();
       setWorkspaceRevision((revision) => revision + 1);
     } catch (e) {
-      setReaderNotice(e instanceof Error ? e.message : "Save failed");
+      const code = (e as { code?: string } | null)?.code;
+      const serverContent = (e as { currentContent?: string } | null)?.currentContent;
+      if (code === "CHAPTER_BASELINE_CONFLICT" && typeof serverContent === "string") {
+        setBaselineConflict({ serverContent });
+      } else {
+        setReaderNotice(e instanceof Error ? e.message : "Save failed");
+      }
     } finally {
       setSaving(false);
     }
@@ -396,14 +551,138 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
         </header>
 
         {editing ? (
-          <div className="relative" data-editor-overlay-host="true">
+          <div className="relative space-y-3" data-editor-overlay-host="true">
+            {draftOffer && (
+              <div
+                data-testid="draft-restore-banner"
+                className={`rounded-lg border px-4 py-3 text-xs space-y-2 ${draftOffer.stale ? "border-amber-500/40 bg-amber-500/5" : "border-primary/30 bg-primary/5"}`}
+              >
+                <p className={draftOffer.stale ? "text-amber-600 dark:text-amber-400" : "text-foreground"}>
+                  {draftOffer.stale
+                    ? t("reader.draftStale")
+                    : t("reader.draftFound")}
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    data-testid="draft-restore-accept"
+                    onClick={() => {
+                      handleEditChange(draftOffer.draftContent);
+                      setDraftOffer(null);
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-primary/10 text-primary text-xs font-medium cursor-pointer"
+                  >
+                    {t("reader.draftRestore")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="draft-restore-discard"
+                    onClick={() => {
+                      clearDraft();
+                      setDraftOffer(null);
+                    }}
+                    className="px-3 py-1.5 rounded-md border border-border text-muted-foreground text-xs cursor-pointer"
+                  >
+                    {t("reader.draftDiscard")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {discardConfirming && (
+              <div
+                data-testid="discard-confirm-bar"
+                className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs flex items-center justify-between gap-3 flex-wrap"
+              >
+                <span className="text-destructive">{t("reader.discardConfirm")}</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    data-testid="discard-cancel"
+                    onClick={() => setDiscardConfirming(false)}
+                    className="px-3 py-1.5 rounded-md border border-border text-muted-foreground text-xs cursor-pointer"
+                  >
+                    {t("reader.discardKeepEditing")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="discard-confirm"
+                    onClick={() => {
+                      setDiscardConfirming(false);
+                      setEditorDirty(false);
+                      clearDraft();
+                      setEditing(false);
+                      setEditContent("");
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-destructive text-destructive-foreground text-xs font-medium cursor-pointer"
+                  >
+                    {t("reader.discardConfirmButton")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {baselineConflict && (
+              <div
+                data-testid="baseline-conflict-banner"
+                className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs space-y-2"
+              >
+                <p className="text-destructive font-medium">{t("reader.baselineConflict")}</p>
+                <p className="text-muted-foreground">{t("reader.baselineConflictHint")}</p>
+                <div className="flex gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    data-testid="baseline-load-server"
+                    onClick={() => {
+                      handleEditChange(baselineConflict.serverContent);
+                      editBaseContentRef.current = baselineConflict.serverContent;
+                      editBaseHashRef.current = editorBaselineHash(baselineConflict.serverContent);
+                      setEditorDirty(false);
+                      setBaselineConflict(null);
+                      clearDraft();
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-primary/10 text-primary text-xs font-medium cursor-pointer"
+                  >
+                    {t("reader.baselineLoadServer")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="baseline-overwrite"
+                    onClick={() => {
+                      // 显式覆盖：不带 baseHash 保存（丢外部修改的知情选择）。
+                      setBaselineConflict(null);
+                      void (async () => {
+                        setSaving(true);
+                        try {
+                          await fetchJson(`/books/${bookId}/chapters/${chapterNumber}`, {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ content: editContent }),
+                          });
+                          setEditing(false);
+                          setEditorDirty(false);
+                          clearDraft();
+                          refetch();
+                          setWorkspaceRevision((revision) => revision + 1);
+                        } catch (e) {
+                          setReaderNotice(e instanceof Error ? e.message : "Save failed");
+                        } finally {
+                          setSaving(false);
+                        }
+                      })();
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-destructive text-destructive-foreground text-xs font-medium cursor-pointer"
+                  >
+                    {t("reader.baselineOverwrite")}
+                  </button>
+                </div>
+              </div>
+            )}
             {entityHighlightOn && entityCards !== null ? (
               <EntityHighlightOverlay text={editContent} cards={entityCards} textareaRef={editAreaRef} />
             ) : null}
             <textarea
               ref={editAreaRef}
               value={editContent}
-              onChange={(e) => setEditContent(e.target.value)}
+              onChange={(e) => handleEditChange(e.target.value)}
               className={`relative z-10 w-full min-h-[60vh] bg-transparent ${EDITOR_TYPOGRAPHY_CLASS} text-foreground/90 focus:outline-none resize-none border border-border/30 rounded-lg focus:border-primary/40 focus:ring-2 focus:ring-primary/10 transition-all`}
               autoFocus
             />

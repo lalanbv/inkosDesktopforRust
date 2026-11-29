@@ -370,6 +370,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             cmd_get_launch_state,
+            cmd_r91_exit_confirm,
             cmd_pick_project_dialog,
             cmd_open_plugin_manager,
             cmd_choose_project,
@@ -1088,6 +1089,16 @@ fn spawn_sidecar_task(app_handle: tauri::AppHandle, project_root: PathBuf) {
 /// M6f：最近列表用 M6 索引增强（类型徽章 / 收藏标记）。索引未托管（数据库打开
 /// 失败）或某路径不在索引中时，该项退化为纯 projects.json 展示——增强是可选的，
 /// 不能成为 picker 渲染的前置条件。
+/// R91/1729 号：前端在 `r91://flush-drafts` 事件里把节流中的编辑草稿写完
+/// IndexedDB 后 invoke 本命令确认可以退出（800ms 兜底线程保证上限）。
+#[tauri::command]
+fn cmd_r91_exit_confirm(app: tauri::AppHandle) {
+    if let Some(flag) = app.try_state::<inkos_desktop::lifecycle::ExitingFlag>() {
+        flag.set();
+    }
+    app.exit(0);
+}
+
 #[tauri::command]
 fn cmd_get_launch_state(
     state: tauri::State<LaunchState>,

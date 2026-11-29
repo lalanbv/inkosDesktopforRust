@@ -569,6 +569,8 @@ export {
   type TrashErrorCode,
   type TrashPathInfo,
 } from "./state/trash.js";
+// ── R91/1729 号：编辑会话耐久性（草稿恢复判定纯函数 + IndexedDB 值形态）──
+export { shouldOfferDraft, draftStorageKey, editorBaselineHash, type EditorDraft, type DraftOfferDecision } from "./state/editor-draft.js";
 // ── R48a/1641 号：章节结构操作事务（engine-rs chapter_structure.rs 镜像）──
 export {
   chapterSetRevision,

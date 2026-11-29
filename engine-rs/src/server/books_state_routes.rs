@@ -655,16 +655,6 @@ fn internal_error(message: impl std::fmt::Display) -> (StatusCode, Json<Value>) 
     )
 }
 
-/// 章节 JSON 正文解析：无效 JSON / 缺失或非字符串字段 → None。
-/// （TS 分别抛异常/TypeError → 500；此处统一 500，文案偏差备案。）
-fn json_string_field(bytes: &Bytes, field: &str) -> Option<String> {
-    let parsed: Value = serde_json::from_slice(bytes).ok()?;
-    parsed
-        .get(field)
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
 // ── GET /api/v1/books/:id/chapters/:num/workspace ────────────────
 
 pub async fn chapter_workspace(
@@ -1201,14 +1191,51 @@ pub async fn put_chapter(
         let display = ts_parse_int(&chapter).map_or("NaN".to_string(), |n| n.to_string());
         return internal_error(format!("Chapter {display} not found."));
     };
-    let Some(content) = json_string_field(&body, "content") else {
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let Some(content) = parsed.get("content").and_then(Value::as_str) else {
         return internal_error("content must be a string");
     };
+    // R91/1729 号：保存基线校验（可选 baseHash——缺省零行为变化，存量调用方
+    // 不受影响）。提供时先读盘当前正文比对 content_fingerprint：不一致回 409
+    // {error, code:"CHAPTER_BASELINE_CONFLICT", currentContent}（与 TS 腿逐字
+    // 同文同码），一致则照常保存。盘上读不到文件（章不存在）时跳过校验——
+    // 交给既有保存路径按原语义报错。
+    if let Some(base_hash) = parsed
+        .get("baseHash")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let book_dir = runtime
+            .state
+            .book_dir(&book_id)
+            .to_string_lossy()
+            .into_owned();
+        let chapters_dir = std::path::PathBuf::from(join_path(&book_dir, "chapters"));
+        let chapter_file =
+            crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, number as u32)
+                .await;
+        if let Some(file_name) = chapter_file {
+            if let Ok(disk_content) = tokio::fs::read_to_string(chapters_dir.join(&file_name)).await
+            {
+                let current_hash = crate::utils::editor_draft::editor_baseline_hash(&disk_content);
+                if current_hash != base_hash {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "Chapter was modified outside the editor. Reload the chapter to compare changes before saving.",
+                            "code": "CHAPTER_BASELINE_CONFLICT",
+                            "currentContent": disk_content,
+                        })),
+                    );
+                }
+            }
+        }
+    }
     match execute_chapter_replace(
         &runtime.state,
         &book_id,
         number as u32,
-        &content,
+        content,
         ChapterVersionSource::Manual,
         utc_now_millis(),
         &utc_now_iso(),
@@ -2708,6 +2735,73 @@ mod tests {
         }
     }
 
+    /// R91/1729 号：PUT 章节 baseHash 基线校验（镜像 TS chapter-baseline-hash
+    /// 同水位测试）——缺省零变化；不匹配 409 同文案同码带回 currentContent；
+    /// 匹配盘面 200 正常保存。
+    #[tokio::test]
+    async fn put_chapter_basehash_baseline_conflict_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let base = dir.path().join("books").join("b1").join("chapters");
+        std::fs::write(base.join("0001_风起.md"), "# 第一章 风起\n\n旧稿。").unwrap();
+
+        // ① 不匹配 → 409 同文案同码带回 currentContent，盘面不变。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PUT",
+                "/api/v1/books/b1/chapters/1",
+                Some(r##"{"content":"# 第一章 风起\n\n旧稿。","baseHash":"0000000000000000"}"##),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(
+            body["error"],
+            "Chapter was modified outside the editor. Reload the chapter to compare changes before saving."
+        );
+        assert_eq!(body["code"], "CHAPTER_BASELINE_CONFLICT");
+        assert_eq!(body["currentContent"], "# 第一章 风起\n\n旧稿。");
+        assert_eq!(
+            std::fs::read_to_string(base.join("0001_风起.md")).unwrap(),
+            "# 第一章 风起\n\n旧稿。",
+            "409 不得改动盘面"
+        );
+
+        // ② 匹配盘面（基线指纹 = FNV-1a 64 hex）→ 200 正常保存。
+        let base_hash = crate::utils::editor_draft::editor_baseline_hash("# 第一章 风起\n\n旧稿。");
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PUT",
+                "/api/v1/books/b1/chapters/1",
+                Some(&format!(
+                    r#"{{"content":"新稿。","baseHash":"{base_hash}"}}"#
+                )),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            std::fs::read_to_string(base.join("0001_风起.md"))
+                .unwrap()
+                .trim_end()
+                == "新稿。",
+            "保存后盘面应为新稿（尾随换行为保存器惯例）"
+        );
+
+        // ③ 缺省 baseHash → 零行为变化（直接保存）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PUT",
+                "/api/v1/books/b1/chapters/1",
+                Some(r#"{"content":"无基线直存。"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(base.join("0001_风起.md").exists());
+    }
+
     fn fixture(root: &std::path::Path) {
         let book = root.join("books").join("b1");
         std::fs::create_dir_all(book.join("chapters")).unwrap();
@@ -2740,7 +2834,7 @@ mod tests {
             )
             .route(
                 "/api/v1/books/:id/chapters/:num",
-                axum::routing::get(read_chapter),
+                axum::routing::get(read_chapter).put(put_chapter),
             )
             .route(
                 "/api/v1/books/:id/chapters/:num/approve",
