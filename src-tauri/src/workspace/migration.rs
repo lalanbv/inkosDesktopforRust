@@ -45,7 +45,6 @@ pub fn migrate_from_phase2(app_data_dir: &Path) -> anyhow::Result<bool> {
     // 降级路径），不跳过就会每次启动各误报一次「解析 projects.json 失败」
     // 的迁移 WARN，且永不自愈（workspaces.json 不会出现，守卫恒不短路）。
     let old_json = std::fs::read(&old_path).context("读取 projects.json 失败")?;
-    let old_json = std::fs::read(&old_path).context("读取 projects.json 失败")?;
     let value: serde_json::Value = match serde_json::from_slice(&old_json) {
         Ok(v) => v,
         Err(_) => return Ok(false), // 损坏/异形 JSON：非 Phase 2 数据，交运行时读面处理

@@ -27,6 +27,7 @@
     "build": "pnpm -r build",
     "dev": "pnpm -r --parallel dev",
     "web": "node scripts/web-server.mjs",
+    "web:test": "node scripts/web-server.test.mjs",
     "gate:ts": "node scripts/gate-ts.mjs",
     "gate:ts:fast": "node scripts/gate-ts.mjs --fast",
     "test": "pnpm -r test",
