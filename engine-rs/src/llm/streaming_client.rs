@@ -490,8 +490,18 @@ pub enum InactivityStage {
 impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StreamError::Http(e) => write!(f, "HTTP 错误: {e}"),
-            StreamError::BadStatus(code, body) => write!(f, "HTTP {code}: {body}"),
+            // R92/1724：reqwest 错误 Display 含完整 URL（查询串密钥泄漏面），
+            // 网关错误体可能回显请求内容——出口统一过脱敏。
+            StreamError::Http(e) => {
+                let sanitized =
+                    crate::utils::sanitize_error::sanitize_error_text_default(&e.to_string(), &[]);
+                write!(f, "HTTP 错误: {sanitized}")
+            }
+            StreamError::BadStatus(code, body) => {
+                let sanitized =
+                    crate::utils::sanitize_error::sanitize_error_text_default(body, &[]);
+                write!(f, "HTTP {code}: {sanitized}")
+            }
             StreamError::Protocol(message) => write!(f, "{message}"),
             StreamError::OutputLimit(reason) => {
                 write!(f, "model reached the output limit ({reason})")
@@ -513,7 +523,7 @@ impl std::fmt::Display for StreamError {
 impl std::error::Error for StreamError {}
 impl From<reqwest::Error> for StreamError {
     fn from(e: reqwest::Error) -> Self {
-        StreamError::Http(e)
+        StreamError::Http(e.without_url())
     }
 }
 
@@ -620,10 +630,10 @@ impl StreamingChatClient {
                         stage: InactivityStage::FirstEvent,
                         timeout_ms: params.deadline.first_event_ms,
                     })?
-                    .map_err(StreamError::Http)?,
+                    .map_err(|e| StreamError::Http(e.without_url()))?,
                 _ => match non_stream_total {
                     Some(total) => match tokio::time::timeout_at(total, req.send()).await {
-                        Ok(response) => response.map_err(StreamError::Http)?,
+                        Ok(response) => response.map_err(|e| StreamError::Http(e.without_url()))?,
                         Err(_) => {
                             return Err(StreamError::RequestTimeout {
                                 timeout_ms: params.deadline.request_ms,
@@ -941,10 +951,10 @@ impl StreamingChatClient {
                     stage: InactivityStage::FirstEvent,
                     timeout_ms: params.deadline.first_event_ms,
                 })?
-                .map_err(StreamError::Http)?,
+                .map_err(|e| StreamError::Http(e.without_url()))?,
             _ => match non_stream_total {
                 Some(total) => match tokio::time::timeout_at(total, req.send()).await {
-                    Ok(response) => response.map_err(StreamError::Http)?,
+                    Ok(response) => response.map_err(|e| StreamError::Http(e.without_url()))?,
                     Err(_) => {
                         return Err(StreamError::RequestTimeout {
                             timeout_ms: params.deadline.request_ms,

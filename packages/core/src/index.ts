@@ -199,6 +199,7 @@ export {
   resolveProxyUrl,
 } from "./utils/proxy-fetch.js";
 export { assertSafeBookId, deriveBookIdFromTitle, isSafeBookId } from "./utils/book-id.js";
+export { sanitizeErrorText, REDACTED, DEFAULT_MAX_ERROR_CHARS } from "./utils/sanitize-error.js";
 // 707 号：series 域回收——R20/390 号契约真源（Rust series_canon.rs 1:1 镜像）。
 export { SERIES_CANON_VERSION, isValidSeriesId, parseSeriesCanonFile, type SeriesCanonFile } from "./utils/series-canon.js";
 export { safeChildPath } from "./utils/path-safety.js";

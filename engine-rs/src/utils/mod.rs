@@ -71,6 +71,7 @@ pub mod resume_advice;
 pub mod rule_experience_engine;
 pub mod run_log;
 pub mod runtime_writer;
+pub mod sanitize_error;
 pub mod scene_beats;
 pub mod semantic_retrieval;
 pub mod series_canon;

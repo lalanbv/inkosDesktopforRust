@@ -1,5 +1,6 @@
 import type { EmbeddingClient } from "./semantic-retrieval.js";
 import { z } from "zod";
+import { sanitizeErrorText } from "../utils/sanitize-error.js";
 
 /**
  * embedding 配置与双协议客户端（G1/348 号）。
@@ -49,31 +50,54 @@ export function createEmbeddingClient(config: unknown): (EmbeddingClient & { rea
   const apiKey = resolveApiKey(resolved);
   const timeoutMs = resolved.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
+  const secrets = apiKey ? [apiKey] : [];
+  const parseEmbeddingJson = async (response: Response): Promise<unknown> => {
+    const raw = await response.text().catch(() => "");
+    if (!response.ok) {
+      throw new Error(
+        `embedding failed: HTTP ${response.status} ${sanitizeErrorText(raw.slice(0, 500), secrets)}`,
+      );
+    }
+    try {
+      return JSON.parse(raw);
+    } catch (error) {
+      const detail = error instanceof Error ? sanitizeErrorText(error.message, secrets) : "";
+      throw new Error(`embed response parse failed: ${response.status} ${detail}`);
+    }
+  };
+
   const embedOnce = async (texts: ReadonlyArray<string>): Promise<ReadonlyArray<ReadonlyArray<number>>> => {
-    if (resolved.provider === "ollama") {
-      // ollama 批量端点；失败由调用方降级（旧单条端点不回退——保持简单）。
-      const response = await fetchWithTimeout(joinUrl(resolved.baseUrl, "/api/embed"), {
+    try {
+      if (resolved.provider === "ollama") {
+        // ollama 批量端点；失败由调用方降级（旧单条端点不回退——保持简单）。
+        const response = await fetchWithTimeout(joinUrl(resolved.baseUrl, "/api/embed"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: resolved.model, input: texts }),
+          timeoutMs,
+        });
+        const json = (await parseEmbeddingJson(response)) as { embeddings?: number[][] };
+        if (!Array.isArray(json.embeddings)) throw new Error("ollama embed: missing embeddings");
+        return json.embeddings;
+      }
+      const response = await fetchWithTimeout(joinUrl(resolved.baseUrl, "/embeddings"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
         body: JSON.stringify({ model: resolved.model, input: texts }),
         timeoutMs,
       });
-      const json = (await response.json()) as { embeddings?: number[][] };
-      if (!Array.isArray(json.embeddings)) throw new Error("ollama embed: missing embeddings");
-      return json.embeddings;
+      const json = (await parseEmbeddingJson(response)) as { data?: Array<{ embedding: number[] }> };
+      if (!Array.isArray(json.data)) throw new Error("embeddings: missing data");
+      return json.data.map((entry) => entry.embedding);
+    } catch (error) {
+      if (error instanceof Error) {
+        throw new Error(sanitizeErrorText(error.message, secrets));
+      }
+      throw new Error(sanitizeErrorText(String(error), secrets));
     }
-    const response = await fetchWithTimeout(joinUrl(resolved.baseUrl, "/embeddings"), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify({ model: resolved.model, input: texts }),
-      timeoutMs,
-    });
-    const json = (await response.json()) as { data?: Array<{ embedding: number[] }> };
-    if (!Array.isArray(json.data)) throw new Error("embeddings: missing data");
-    return json.data.map((entry) => entry.embedding);
   };
 
   return {

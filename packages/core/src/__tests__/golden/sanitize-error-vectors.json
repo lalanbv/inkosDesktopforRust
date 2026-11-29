@@ -1,0 +1,68 @@
+{
+  "_comment": "R92（1724 号）：错误与日志脱敏纯函数共享 golden（TS core golden-sanitize-error.test.ts 与 Rust engine-rs tests/golden_sanitize_error_diff.rs 双端同读）。含查询串/Bearer/x-goog-api-key/精确密钥/截断/不应改动负例。",
+  "vectors": [
+    {
+      "name": "gemini-query-key",
+      "text": "POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=test-key-alpha-12345 failed: 500",
+      "secrets": [],
+      "maxChars": 2000,
+      "expected": "POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=[REDACTED] failed: 500"
+    },
+    {
+      "name": "multi-query-params-preserve-non-secret",
+      "text": "GET https://api.example.com/v1/items?model=gemini-2.5&api_key=test-key-one&page=2&token=tok-98765&access_token=acc-55555&signature=sig-abcde&apikey=k-77777#frag",
+      "secrets": [],
+      "maxChars": 2000,
+      "expected": "GET https://api.example.com/v1/items?model=gemini-2.5&api_key=[REDACTED]&page=2&token=[REDACTED]&access_token=[REDACTED]&signature=[REDACTED]&apikey=[REDACTED]#frag"
+    },
+    {
+      "name": "bearer-header-and-json",
+      "text": "Authorization: Bearer test-key-bearer-999, retry failed with {\"auth\":\"bearer test-key-lower-888\"}",
+      "secrets": [],
+      "maxChars": 2000,
+      "expected": "Authorization: Bearer [REDACTED], retry failed with {\"auth\":\"bearer [REDACTED]\"}"
+    },
+    {
+      "name": "x-goog-api-key-header-and-json",
+      "text": "x-goog-api-key: test-key-hdr-111 | {\"x-goog-api-key\":\"test-key-json-222\"}",
+      "secrets": [],
+      "maxChars": 2000,
+      "expected": "x-goog-api-key: [REDACTED] | {\"x-goog-api-key\":\"[REDACTED]\"}"
+    },
+    {
+      "name": "exact-secret-and-urlencoded-secret",
+      "text": "upstream echoed test-key+raw/value=1 and encoded test-key%2Braw%2Fvalue%3D1 in body",
+      "secrets": ["test-key+raw/value=1"],
+      "maxChars": 2000,
+      "expected": "upstream echoed [REDACTED] and encoded [REDACTED] in body"
+    },
+    {
+      "name": "short-secret-ignored-to-avoid-over-redaction",
+      "text": "HTTP 404 model not found: key word abc",
+      "secrets": ["abc", "404"],
+      "maxChars": 2000,
+      "expected": "HTTP 404 model not found: key word abc"
+    },
+    {
+      "name": "negative-preserve-model-status-path",
+      "text": "HTTP 429 rate limit exceeded for model=deepseek-reasoner at /v1/chat/completions (book_id=b1, primary key=id, token_count=1280)",
+      "secrets": [],
+      "maxChars": 2000,
+      "expected": "HTTP 429 rate limit exceeded for model=deepseek-reasoner at /v1/chat/completions (book_id=b1, primary key=id, token_count=1280)"
+    },
+    {
+      "name": "truncate-unicode-safe",
+      "text": "中文错误详情：模型调用超时请稍后重试",
+      "secrets": [],
+      "maxChars": 8,
+      "expected": "中文错误详情：模…"
+    },
+    {
+      "name": "no-truncate-for-log-line",
+      "text": "{\"level\":\"ERROR\",\"msg\":\"request failed ?key=test-key-log-777777\"}",
+      "secrets": [],
+      "maxChars": null,
+      "expected": "{\"level\":\"ERROR\",\"msg\":\"request failed ?key=[REDACTED]\"}"
+    }
+  ]
+}

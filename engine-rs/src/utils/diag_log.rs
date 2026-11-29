@@ -29,6 +29,7 @@
 //! 失败不致命：日志目录创建/打开失败只 eprintln 告警，业务照常
 //! （日志不得阻断引擎启动——与 inkos.log 任务通道同口径）。
 
+use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -235,11 +236,28 @@ impl RollingFileWriter {
 
 impl Write for RollingFileWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let orig_len = buf.len();
+        // R92/1724：写入前过脱敏层（文本/JSON 两格式一处同治；不含潜在敏感
+        // 标记的行零分配直通，bench 面不装配订阅者故零成本不受影响）。
+        let owned;
+        let out: &[u8] = match std::str::from_utf8(buf) {
+            Ok(text) => {
+                let sanitized = crate::utils::sanitize_error::sanitize_log_line(text);
+                match sanitized {
+                    Cow::Borrowed(_) => buf,
+                    Cow::Owned(s) => {
+                        owned = s.into_bytes();
+                        owned.as_slice()
+                    }
+                }
+            }
+            Err(_) => buf,
+        };
         let need_rotate = match &self.current {
             // 已有内容且再写会超限 → 先滚（空文件容忍单行超限，防「一行比
             // 上限大」退化成无限空文件）。
             Some((_, written)) => {
-                *written > 0 && *written + buf.len() as u64 > self.policy.max_file_bytes
+                *written > 0 && *written + out.len() as u64 > self.policy.max_file_bytes
             }
             None => true,
         };
@@ -247,9 +265,11 @@ impl Write for RollingFileWriter {
             self.rotate()?;
         }
         let (file, written) = self.current.as_mut().expect("rotate 成功后 current 必在");
-        let n = file.write(buf)?;
-        *written += n as u64;
-        Ok(n)
+        // Write 契约：脱敏后长度可能变化，必须 write_all 后返回 orig_len，
+        // 避免上层 write_all 误判短写重复发送尾段。
+        file.write_all(out)?;
+        *written += out.len() as u64;
+        Ok(orig_len)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {

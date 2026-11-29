@@ -6,7 +6,8 @@
 //!   时带 Bearer 重试）
 //! - `responses`：POST {base}/responses + `image_generation` tool（result 即
 //!   base64，png）
-//! - `gemini`：POST {base}/models/{model}:generateContent?key=…（inlineData）
+//! - `gemini`：POST {base}/models/{model}:generateContent + `x-goog-api-key`
+//!   请求头（inlineData；R92/1724 起密钥不再走 `?key=` 查询串）
 //!
 //! 请求解析优先级：环境变量（INKOS_COVER_ENDPOINT / INKOS_COVER_BASE_URL）→
 //! inkos.json 的 `llm.cover`（service → preset 表 kkaiapi/openai/google）→
@@ -18,6 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::llm::secrets::load_secrets;
+use crate::utils::sanitize_error::sanitize_error_text_default;
 
 // ── preset 表（cover-providers.ts） ──────────────────────────────
 
@@ -317,12 +319,20 @@ async fn generate_images_cover(
         .json(&json!({ "model": request.model, "prompt": prompt, "n": 1, "size": size }))
         .send()
         .await
-        .map_err(|e| format!("cover generation failed: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "cover generation failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[&request.api_key])
+            )
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
         let preview: String = text.chars().take(500).collect();
-        return Err(format!("cover generation failed: HTTP {status} {preview}"));
+        return Err(format!(
+            "cover generation failed: HTTP {status} {}",
+            sanitize_error_text_default(&preview, &[&request.api_key])
+        ));
     }
     let payload: Value = serde_json::from_str(&text)
         .map_err(|e| format!("cover generation returned non-JSON response: {e}"))?;
@@ -362,12 +372,20 @@ async fn generate_responses_cover(
         }))
         .send()
         .await
-        .map_err(|e| format!("image generation failed: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "image generation failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[&request.api_key])
+            )
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
         let preview: String = text.chars().take(500).collect();
-        return Err(format!("image generation failed: HTTP {status} {preview}"));
+        return Err(format!(
+            "image generation failed: HTTP {status} {}",
+            sanitize_error_text_default(&preview, &[&request.api_key])
+        ));
     }
     let payload: Value = serde_json::from_str(&text)
         .map_err(|e| format!("image generation returned non-JSON response: {e}"))?;
@@ -380,42 +398,37 @@ async fn generate_responses_cover(
     decode_base64_image(&image_base64, "png")
 }
 
-/// gemini API：`{base}/models/{model}:generateContent?key=…`（inlineData）。
+/// gemini API：`{base}/models/{model}:generateContent`（inlineData）。
+/// R92/1724：密钥改走 `x-goog-api-key` 请求头（Gemini 官方示例形态）——
+/// 此前 `?key=` 拼进查询串，reqwest 错误 Display 会带完整 URL 导致密钥入
+/// 错误串/日志（v14 差距矩阵 P0 缺口）。
 async fn generate_gemini_cover(
     request: &CoverGenerationRequest,
     prompt: &str,
 ) -> Result<GeneratedImage, String> {
     let model_encoded = url_escape_component(&request.model);
-    let key_encoded = url_escape_component(&request.api_key);
     let endpoint = format!(
-        "{}/models/{model_encoded}:generateContent?key={key_encoded}",
+        "{}/models/{model_encoded}:generateContent",
         request.base_url.trim_end_matches('/')
     );
     let response = http_client(&request.base_url)
         .post(&endpoint)
         .header("Content-Type", "application/json")
+        .header("x-goog-api-key", &request.api_key)
         .json(&json!({
             "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
             "generationConfig": { "responseModalities": ["IMAGE", "TEXT"] },
         }))
         .send()
         .await
-        .map_err(|e| format!("cover generation failed: {e}"))?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let preview: String = text.chars().take(500).collect();
-        return Err(format!("cover generation failed: HTTP {status} {preview}"));
-    }
-    let payload: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("cover generation returned non-JSON response: {e}"))?;
-    let image = extract_gemini_image_base64(&payload);
-    let Some((base64, extension)) = image else {
-        return Err(
-            "cover generation response did not include Gemini inline image data.".to_string(),
-        );
-    };
-    decode_base64_image(&base64, extension)
+        .map_err(|e| {
+            // reqwest 错误 Display 含完整 URL——先剥 URL 再过脱敏（R92）。
+            format!(
+                "cover generation failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[&request.api_key])
+            )
+        })?;
+    finish_gemini_response(response, &request.api_key).await
 }
 
 /// JS encodeURIComponent 的组件转义（供 URL path/query 段使用）。
@@ -552,11 +565,12 @@ pub async fn download_generated_cover_image(
     // 1574：代理谓词钉在实际请求目标上（非 provider 基址）——跨源下载
     // （回环 provider + 远端 CDN）不再被误判为回环而误旁路代理。
     let client = http_client(url);
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("cover image download failed: {e}"))?;
+    let response = client.get(url).send().await.map_err(|e| {
+        format!(
+            "cover image download failed: {}",
+            sanitize_error_text_default(&e.without_url().to_string(), &[api_key])
+        )
+    })?;
     // 924 号：终态 URL 同策略复核——重定向盲请求已发出但响应不进产物；
     // Bearer 凭据仅对 provider 同源重试（原形态对任意 401/403 都带
     // key，泄露面更宽，一并收口）。
@@ -580,10 +594,12 @@ pub async fn download_generated_cover_image(
         if trusted {
             retry = retry.bearer_auth(api_key);
         }
-        retry
-            .send()
-            .await
-            .map_err(|e| format!("cover image download failed: {e}"))?
+        retry.send().await.map_err(|e| {
+            format!(
+                "cover image download failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[api_key])
+            )
+        })?
     } else {
         response
     };
@@ -594,10 +610,12 @@ pub async fn download_generated_cover_image(
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("cover image download failed: {e}"))?;
+    let bytes = response.bytes().await.map_err(|e| {
+        format!(
+            "cover image download failed: {}",
+            sanitize_error_text_default(&e.without_url().to_string(), &[api_key])
+        )
+    })?;
     if !status.is_success() {
         return Err(format!("cover image download failed: HTTP {status}"));
     }
@@ -1334,7 +1352,12 @@ async fn generate_images_cover_with_reference(
         .multipart(form)
         .send()
         .await
-        .map_err(|e| format!("cover generation failed: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "cover generation failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[&request.api_key])
+            )
+        })?;
     finish_images_response(response, &request.api_key, &request.base_url).await
 }
 
@@ -1348,7 +1371,10 @@ async fn finish_images_response(
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
         let preview: String = text.chars().take(500).collect();
-        return Err(format!("cover generation failed: HTTP {status} {preview}"));
+        return Err(format!(
+            "cover generation failed: HTTP {status} {}",
+            sanitize_error_text_default(&preview, &[api_key])
+        ));
     }
     let payload: Value = serde_json::from_str(&text)
         .map_err(|e| format!("cover generation returned non-JSON response: {e}"))?;
@@ -1518,6 +1544,7 @@ async fn write_cover_binary(root: &Path, path: &Path, bytes: &[u8]) -> Result<()
     .map_err(|error| error.to_string())
 }
 
+/// R92/1724：密钥改走 `x-goog-api-key` 请求头（同 [`generate_gemini_cover`]）。
 async fn generate_gemini_cover_with_reference(
     request: &CoverGenerationRequest,
     prompt: &str,
@@ -1527,9 +1554,8 @@ async fn generate_gemini_cover_with_reference(
         return generate_gemini_cover(request, prompt).await;
     };
     let model_encoded = url_escape_component(&request.model);
-    let key_encoded = url_escape_component(&request.api_key);
     let endpoint = format!(
-        "{}/models/{model_encoded}:generateContent?key={key_encoded}",
+        "{}/models/{model_encoded}:generateContent",
         request.base_url.trim_end_matches('/')
     );
     let inline = serde_json::json!({
@@ -1539,22 +1565,34 @@ async fn generate_gemini_cover_with_reference(
     let response = http_client(&request.base_url)
         .post(&endpoint)
         .header("Content-Type", "application/json")
+        .header("x-goog-api-key", &request.api_key)
         .json(&serde_json::json!({
             "contents": [{ "role": "user", "parts": [{ "text": prompt }, { "inlineData": inline }] }],
             "generationConfig": { "responseModalities": ["IMAGE", "TEXT"] },
         }))
         .send()
         .await
-        .map_err(|e| format!("cover generation failed: {e}"))?;
-    finish_gemini_response(response).await
+        .map_err(|e| {
+            format!(
+                "cover generation failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[&request.api_key])
+            )
+        })?;
+    finish_gemini_response(response, &request.api_key).await
 }
 
-async fn finish_gemini_response(response: reqwest::Response) -> Result<GeneratedImage, String> {
+async fn finish_gemini_response(
+    response: reqwest::Response,
+    api_key: &str,
+) -> Result<GeneratedImage, String> {
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
         let preview: String = text.chars().take(500).collect();
-        return Err(format!("cover generation failed: HTTP {status} {preview}"));
+        return Err(format!(
+            "cover generation failed: HTTP {status} {}",
+            sanitize_error_text_default(&preview, &[api_key])
+        ));
     }
     let payload: Value = serde_json::from_str(&text)
         .map_err(|e| format!("cover generation returned non-JSON response: {e}"))?;
@@ -1598,12 +1636,20 @@ async fn generate_responses_cover_with_reference(
         }))
         .send()
         .await
-        .map_err(|e| format!("image generation failed: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "image generation failed: {}",
+                sanitize_error_text_default(&e.without_url().to_string(), &[&request.api_key])
+            )
+        })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
         let preview: String = text.chars().take(500).collect();
-        return Err(format!("image generation failed: HTTP {status} {preview}"));
+        return Err(format!(
+            "image generation failed: HTTP {status} {}",
+            sanitize_error_text_default(&preview, &[&request.api_key])
+        ));
     }
     let payload: Value = serde_json::from_str(&text)
         .map_err(|e| format!("image generation returned non-JSON response: {e}"))?;

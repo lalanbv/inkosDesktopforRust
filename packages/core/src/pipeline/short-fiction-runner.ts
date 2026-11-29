@@ -47,6 +47,7 @@ import { StateManager } from "../state/manager.js";
 import { countChapterLength, resolveLengthCountingMode } from "../utils/length-metrics.js";
 import { safeChildPath } from "../utils/path-safety.js";
 import { toPosixPath as projectPath } from "../utils/posix-path.js";
+import { sanitizeErrorText } from "../utils/sanitize-error.js";
 import { commitAtomicFileSet, type AtomicFileWrite } from "../utils/atomic-file-set.js";
 import { createWorkManifest, loadWorkManifest, saveWorkManifest } from "../harness/work-store.js";
 import { syncWorkSourceArtifacts, captureWorkSourceState, changedWorkSourcePaths } from "../harness/source-sync.js";
@@ -1357,7 +1358,8 @@ async function generateImageFromPromptImpl(request: ShortFictionCoverRequest, pr
   });
   const text = await response.text();
   if (!response.ok) {
-    throw new Error(`image generation failed: HTTP ${response.status} ${text}`);
+    // R92/1724：上游/网关错误体可能回显请求内容（含密钥），出口统一脱敏。
+    throw new Error(`image generation failed: HTTP ${response.status} ${sanitizeErrorText(text, [request.apiKey])}`);
   }
 
   let payload: unknown;
@@ -1485,7 +1487,8 @@ async function generateImagesCover(
   });
   const text = await response.text();
   if (!response.ok) {
-    throw new Error(`cover generation failed: HTTP ${response.status} ${text}`);
+    // R92/1724：上游/网关错误体可能回显请求内容（含密钥），出口统一脱敏。
+    throw new Error(`cover generation failed: HTTP ${response.status} ${sanitizeErrorText(text, [request.apiKey])}`);
   }
 
   let payload: unknown;
@@ -1580,10 +1583,12 @@ async function generateGeminiCover(
   signal?: AbortSignal,
   reference?: ImageReference,
 ): Promise<{ readonly base64: string; readonly extension: "png" | "jpg" }> {
-  const endpoint = `${request.baseUrl.replace(/\/+$/u, "")}/models/${encodeURIComponent(request.model)}:generateContent?key=${encodeURIComponent(request.apiKey)}`;
+  // R92/1724：密钥改走 x-goog-api-key 请求头（Gemini 官方示例形态）——此前
+  // ?key= 拼进查询串，上游/网关错误回显时密钥会进错误串与日志。
+  const endpoint = `${request.baseUrl.replace(/\/+$/u, "")}/models/${encodeURIComponent(request.model)}:generateContent`;
   const response = await providerEndpointFetch(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": request.apiKey },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }, ...(reference ? [{inlineData:{mimeType:reference.mimeType,data:reference.buffer.toString("base64")}}] : [])] }],
       generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
@@ -1592,7 +1597,7 @@ async function generateGeminiCover(
   });
   const text = await response.text();
   if (!response.ok) {
-    throw new Error(`cover generation failed: HTTP ${response.status} ${text}`);
+    throw new Error(`cover generation failed: HTTP ${response.status} ${sanitizeErrorText(text, [request.apiKey])}`);
   }
 
   let payload: unknown;

@@ -19,6 +19,7 @@ import { applyModelRequestCapabilities, resolveChatCompat } from "./model-reques
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { recordRunLogCall } from "../utils/run-log.js";
+import { sanitizeErrorText } from "../utils/sanitize-error.js";
 import { createLeadingThinkTagStripper, stripLeadingThinkBlock } from "./think-tag-stripper.js";
 import {
   agentTrajectoryHeaders,
@@ -648,8 +649,8 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
       const bodyLike = err.error ?? err.body;
       if (bodyLike && typeof bodyLike === "object") {
         const b = bodyLike as { reason?: string; message?: string; code?: number | string; type?: string };
-        if (b.message) detail = b.type ? `${b.type}: ${b.message}` : b.message;
-        else if (b.reason) detail = b.reason;
+        if (b.message) detail = sanitizeErrorText(b.type ? `${b.type}: ${b.message}` : b.message);
+        else if (b.reason) detail = sanitizeErrorText(b.reason);
       }
     }
     return new Error(
@@ -711,8 +712,8 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
       const bodyLike = err.error ?? err.body;
       if (bodyLike && typeof bodyLike === "object") {
         const b = bodyLike as { reason?: string; message?: string; code?: number | string };
-        if (b.reason) detail = `${b.reason}${b.message ? `: ${b.message}` : ""}`;
-        else if (b.message) detail = b.message;
+        if (b.reason) detail = sanitizeErrorText(`${b.reason}${b.message ? `: ${b.message}` : ""}`);
+        else if (b.message) detail = sanitizeErrorText(b.message);
       }
     }
     return new Error(
@@ -723,7 +724,11 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
       `  3. The current API key lacks permission for this model${ctxLine}`,
     );
   }
-  return error instanceof Error ? error : new Error(msg);
+  // R92/1724：兜底脱敏——上游错误串可能携带密钥形态（查询串/Bearer/头回显），
+  // wrapLLMError 是全部模型调用错误的统一出口，此处兜一层默认规则。
+  return error instanceof Error
+    ? Object.assign(new Error(sanitizeErrorText(error.message)), error as unknown as Record<string, unknown>)
+    : new Error(sanitizeErrorText(msg));
 }
 
 function collectErrorText(error: unknown, depth = 0): string {
@@ -978,17 +983,19 @@ function isSystemRoleUnsupportedErrorText(text: string): boolean {
 
 async function readErrorResponse(res: Response): Promise<string> {
   const text = await res.text().catch(() => "");
+  // R92/1724：上游错误体可能回显请求内容（含密钥形态），出口统一脱敏。
+  const sanitize = (value: string): string => sanitizeErrorText(value);
   try {
     const json = JSON.parse(text) as { error?: { message?: string } | string; detail?: string };
-    if (typeof json.error === "string" && json.error) return `${res.status} ${json.error}`;
+    if (typeof json.error === "string" && json.error) return sanitize(`${res.status} ${json.error}`);
     if (json.error && typeof json.error === "object" && typeof json.error.message === "string") {
-      return `${res.status} ${json.error.message}`;
+      return sanitize(`${res.status} ${json.error.message}`);
     }
-    if (typeof json.detail === "string" && json.detail) return `${res.status} ${json.detail}`;
+    if (typeof json.detail === "string" && json.detail) return sanitize(`${res.status} ${json.detail}`);
   } catch {
     // fall through
   }
-  return `${res.status} ${text || res.statusText}`.trim();
+  return sanitize(`${res.status} ${text || res.statusText}`).trim();
 }
 
 type ParsedSseEvent = {

@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import { sanitizeErrorText } from "./sanitize-error.js";
 // === Types ===
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -147,10 +148,11 @@ export function createLogger(options: {
   const { tag, sinks, baseCtx } = options;
 
   function emit(level: LogLevel, msg: string, ctx?: Record<string, unknown>): void {
+    // R92/1724：日志通道脱敏（文本/JSON 行/file sink 一处同治；不截断）。
     const entry: LogEntry = {
       level,
       tag,
-      message: msg,
+      message: sanitizeErrorText(msg, [], null),
       timestamp: new Date().toISOString(),
       ...(ctx || baseCtx
         ? { ctx: { ...baseCtx, ...ctx } }

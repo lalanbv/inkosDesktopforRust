@@ -334,12 +334,34 @@ pub async fn embed_batch(
             serde_json::json!({ "model": config.model, "input": texts })
         }
     };
-    let response = request
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let json: Value = response.json().await.map_err(|e| e.to_string())?;
+    let secrets: Vec<&str> = api_key.filter(|k| !k.is_empty()).into_iter().collect();
+    let response = request.json(&body).send().await.map_err(|e| {
+        // R92/1724：reqwest 错误 Display 含完整 URL，先剥 URL 再脱敏。
+        crate::utils::sanitize_error::sanitize_error_text_default(
+            &e.without_url().to_string(),
+            &secrets,
+        )
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        let preview: String = response
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(500)
+            .collect();
+        return Err(format!(
+            "embedding failed: HTTP {status} {}",
+            crate::utils::sanitize_error::sanitize_error_text_default(&preview, &secrets)
+        ));
+    }
+    let json: Value = response.json().await.map_err(|e| {
+        crate::utils::sanitize_error::sanitize_error_text_default(
+            &e.without_url().to_string(),
+            &secrets,
+        )
+    })?;
     if let Some(data) = json.get("data").and_then(Value::as_array) {
         let vectors: Vec<Vec<f64>> = data
             .iter()

@@ -40,11 +40,12 @@ pub fn append_log_event_checked(
     }
     // 轮转失败不阻断追加（静默继续——最坏情况只是文件继续增长）。
     let _ = rotate_if_oversized(&path, MAX_LOG_BYTES, KEEP_LOG_BYTES);
+    let safe_message = crate::utils::sanitize_error::sanitize_log_line(message);
     let entry = serde_json::json!({
         "timestamp": crate::utils::utc_time::utc_now_iso(),
         "level": level,
         "tag": tag,
-        "message": message,
+        "message": safe_message.as_ref(),
     });
     let mut file = std::fs::OpenOptions::new()
         .create(true)
