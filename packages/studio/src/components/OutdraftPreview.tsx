@@ -24,18 +24,20 @@ export interface PagedPreviewerLike {
 
 export interface OutdraftPreviewProps {
   readonly chapterTitle: string;
-  /** 章节正文 HTML（Paged.js 切页的输入面） */
+  /** 章节正文 HTML（Paged.js 切页的输入面；整书模式=多 section 拼接+TOC） */
   readonly html: string;
   /** 引擎注入（测试 mock；缺省=动态加载 pagedjs Previewer） */
   readonly previewer?: PagedPreviewerLike;
   /** i18n（1004 守卫：React 组件面走 t() 键，键登记 hooks/use-i18n.ts） */
   readonly t: TFunction;
+  /** 追加样式（R96 批二：整书 TOC 页码回填 CSS） */
+  readonly extraCss?: string;
 }
 
 /** 帧面配套规则：章题 string-set（PAGE_CSS 的 string(chapter-title) 引用源）。 */
 export const CHAPTER_TITLE_STRING_SET_RULE = "h1.chapter-title{string-set:chapter-title content(text)}";
 
-export function OutdraftPreview({ chapterTitle, html, previewer, t }: OutdraftPreviewProps) {
+export function OutdraftPreview({ chapterTitle, html, previewer, t, extraCss }: OutdraftPreviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [pageCount, setPageCount] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -46,7 +48,7 @@ export function OutdraftPreview({ chapterTitle, html, previewer, t }: OutdraftPr
     if (!container) return;
     const run = async (): Promise<void> => {
       try {
-        const styles = [PAGE_CSS, CHAPTER_TITLE_STRING_SET_RULE];
+        const styles = [PAGE_CSS, CHAPTER_TITLE_STRING_SET_RULE, ...(extraCss ? [extraCss] : [])];
         const body = `<section class="outdraft-chapter"><h1 class="chapter-title">${chapterTitle}</h1>${html}</section>`;
         let engine: PagedPreviewerLike;
         if (previewer) {
@@ -70,7 +72,7 @@ export function OutdraftPreview({ chapterTitle, html, previewer, t }: OutdraftPr
     return () => {
       cancelled = true;
     };
-  }, [chapterTitle, html, previewer]);
+  }, [chapterTitle, html, previewer, extraCss]);
 
   return (
     <div className="space-y-2" data-testid="outdraft-preview">

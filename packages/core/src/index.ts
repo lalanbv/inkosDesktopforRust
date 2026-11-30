@@ -208,6 +208,14 @@ export {
   streamGapLogLine,
   type StreamGapDecision,
 } from "./state/stream-gap.js";
+// R96 批二/1741 号：出稿清单与 TOC 页码 CSS（整书出稿结构面）。
+export {
+  buildExportDraftManifest,
+  TOC_CSS,
+  type ExportDraftManifest,
+  type ManifestChapter,
+  type ManifestVolume,
+} from "./state/export-draft-manifest.js";
 export {
   classifyDbKind,
   decideCorruptionAction,

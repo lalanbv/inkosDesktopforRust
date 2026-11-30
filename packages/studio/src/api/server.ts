@@ -219,6 +219,7 @@ import {
   parseSeriesCanonFile,
   sanitizeErrorText,
   writeTextAtomic,
+  buildExportDraftManifest,
 } from "@actalk/inkos-core";
 import { parsePendingHooks } from "../lib/truth-display.js";
 // 692 号：R36 会话树化重施（fork 会话分支面；store 模块独立于 2.0 book-session-store）。
@@ -9292,6 +9293,27 @@ function yamlScalar(value: unknown): string {
     } catch (e) {
       broadcast("revise:error", { bookId: id, error: String(e) });
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
+    }
+  });
+
+  // R96 批二/1741 号：出稿清单（整书/按卷出稿结构面——章序列+卷分组+章题，
+  // 前端整书分页预览的 TOC 锚点与批三产物校验数据源）。组织语义单源=
+  // projectVolumeGroups（R49）；卷序/默认卷殿后/组内章升序由
+  // buildExportDraftManifest（core，golden export-manifest-vectors.json
+  // 双端字节钉）承接。书缺失 404 与 books/:id 同文案。
+  app.get("/api/v1/books/:id/export-manifest", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const book = await state.loadBookConfig(id);
+      const chapters = await state.loadChapterIndex(id);
+      const manifest = buildExportDraftManifest(
+        book.title,
+        chapters.map((ch) => ({ number: ch.number, title: ch.title, volumeId: ch.volumeId ?? null })),
+        book.writing?.volumes ?? [],
+      );
+      return c.json(manifest);
+    } catch {
+      return c.json({ error: `Book "${id}" not found` }, 404);
     }
   });
 

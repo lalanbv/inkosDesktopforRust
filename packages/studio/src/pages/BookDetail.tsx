@@ -20,6 +20,7 @@ import { SearchPanel } from "../components/SearchPanel";
 import { VolumeManageCard } from "../components/VolumeManageCard";
 import { BookGoalCard } from "../components/BookGoalCard";
 import { ExportPreviewCard } from "../components/ExportPreviewCard";
+import { BookOutdraftSection } from "../components/BookOutdraftPanel";
 import { SeriesCanonPanel } from "../components/SeriesCanonPanel";
 import { ContextLensPanel } from "../components/ContextLensPanel";
 import { DeconstructPanel } from "../components/DeconstructPanel";
@@ -936,6 +937,10 @@ export function BookDetail({
 
       {/* R50/1645 号：导出预览面（格式选择+章节勾选子集，Scrivener Compile 语义）。 */}
       <ExportPreviewCard bookId={bookId} chapters={chapters} />
+
+      {/* R96 批二/1741 号：整书/按卷排版出稿（manifest→TOC→Paged.js 分页，
+          页码 target-counter 回填）。懒挂载——打开详情不预拉全部章正文。 */}
+      <BookOutdraftSection bookId={bookId} t={t} />
 
       {/* R21/391 号：上下文透视（回放每章装配清单，纯读）。 */}
       <ContextLensPanel bookId={bookId} />

@@ -526,6 +526,12 @@ fn books_domain_router(
             "/api/v1/books/:id/export",
             get(books_routes::export).with_state(books.clone()),
         )
+        // R96 批二/1741 号：出稿清单（整书/按卷出稿结构面——章序列+卷分组+章题，
+        // 与 TS /api/v1/books/:id/export-manifest 同契约，受 route-parity 守卫约束）。
+        .route(
+            "/api/v1/books/:id/export-manifest",
+            get(books_state_routes::export_manifest).with_state(books.clone()),
+        )
         // 443 号：R18 备份双端点移植（386 备案随 164 号默认引擎切换失效后翻案）。
         .route(
             "/api/v1/backup/export",

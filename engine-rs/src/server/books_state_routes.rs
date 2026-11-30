@@ -49,6 +49,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use axum::response::Response;
 use axum::Json;
 use regex::Regex;
 use serde::Deserialize;
@@ -190,6 +191,35 @@ pub async fn put_timeline(
 }
 
 // ── GET /api/v1/books/:id ────────────────────────────────────────
+
+/// R96 批二/1741 号：出稿清单（整书/按卷出稿结构面——章序列+卷分组+章
+/// 题，前端整书分页预览的 TOC 锚点数据源）。组织语义单源=
+/// `project_volume_groups`；清单投影 `build_export_draft_manifest`（core
+/// golden export-manifest-vectors.json 双端字节钉）。书缺失 404 与
+/// books/:id 同文案。
+pub async fn export_manifest(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+) -> Response {
+    let book = runtime.state.load_book_config(&book_id).await;
+    let chapters = runtime.state.load_chapter_index(&book_id).await;
+    let (Ok(book), Ok(chapters)) = (book, chapters) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Book \"{book_id}\" not found") })),
+        )
+            .into_response();
+    };
+    let manifest = crate::utils::export_draft::build_export_draft_manifest(
+        &book.title,
+        &chapters,
+        book.writing
+            .as_ref()
+            .and_then(|w| w.volumes.as_deref())
+            .unwrap_or_default(),
+    );
+    (StatusCode::OK, Json(manifest)).into_response()
+}
 
 pub async fn book_detail(
     State(runtime): State<BooksRuntime>,
@@ -2738,6 +2768,60 @@ mod tests {
     /// R91/1729 号：PUT 章节 baseHash 基线校验（镜像 TS chapter-baseline-hash
     /// 同水位测试）——缺省零变化；不匹配 409 同文案同码带回 currentContent；
     /// 匹配盘面 200 正常保存。
+    /// R96 批二/1741 号：出稿清单端点——卷序（book.json.writing.volumes）/
+    /// 默认卷殿后（无 volumeId 键）/组内章升序/章题回填；书缺失 404 同文案。
+    #[tokio::test]
+    async fn export_manifest_volume_grouping_and_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let book = root.join("books").join("b1");
+        std::fs::create_dir_all(book.join("chapters")).unwrap();
+        std::fs::write(
+            book.join("book.json"),
+            r#"{"id":"b1","title":"风起之卷","platform":"other","genre":"other","status":"active","createdAt":"","updatedAt":"","writing":{"volumes":[{"id":"v1","title":"第一卷","order":1}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            book.join("chapters").join("index.json"),
+            r#"[
+                {"number":2,"title":"灯下","status":"approved","createdAt":"2026-11-30T00:00:00Z","updatedAt":"2026-11-30T00:00:00Z","volumeId":"v1"},
+                {"number":1,"title":"风起","status":"approved","createdAt":"2026-11-30T00:00:00Z","updatedAt":"2026-11-30T00:00:00Z","volumeId":"v1"},
+                {"number":3,"title":"渡口","status":"approved","createdAt":"2026-11-30T00:00:00Z","updatedAt":"2026-11-30T00:00:00Z"}
+            ]"#,
+        )
+        .unwrap();
+
+        let response = app(runtime_for(root))
+            .oneshot(request("GET", "/api/v1/books/b1/export-manifest", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["bookTitle"], "风起之卷");
+        let volumes = body["volumes"].as_array().unwrap();
+        assert_eq!(volumes.len(), 2, "v1 组+默认卷");
+        assert_eq!(volumes[0]["volumeId"], "v1");
+        assert_eq!(volumes[0]["chapters"][0]["number"], 1);
+        assert_eq!(volumes[0]["chapters"][0]["title"], "风起");
+        assert_eq!(volumes[0]["chapters"][1]["title"], "灯下");
+        assert!(volumes[1]["volumeId"].is_null(), "无 volumeId 章归默认卷");
+        assert!(volumes[1]["title"].is_null());
+        assert_eq!(volumes[1]["chapters"][0]["title"], "渡口");
+
+        // 书缺失 → 404 同文案
+        let response = app(runtime_for(root))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/missing/export-manifest",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = json_body(response).await;
+        assert_eq!(body["error"], "Book \"missing\" not found");
+    }
+
     #[tokio::test]
     async fn put_chapter_basehash_baseline_conflict_semantics() {
         let dir = tempfile::tempdir().unwrap();
@@ -2831,6 +2915,12 @@ mod tests {
                 axum::routing::get(book_detail)
                     .put(update_book)
                     .delete(delete_book),
+            )
+            // R96 批二/1741 号：出稿清单端点（R91 教训：测试 router 必须真实
+            // 注册被测路由，否则 405 假红）。
+            .route(
+                "/api/v1/books/:id/export-manifest",
+                axum::routing::get(export_manifest),
             )
             .route(
                 "/api/v1/books/:id/chapters/:num",

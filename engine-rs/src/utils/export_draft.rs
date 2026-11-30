@@ -62,6 +62,71 @@ pub fn build_page_css(t: &ExportDraftTokens) -> String {
     )
 }
 
+// ── 出稿清单（R96 批二/1741 号）——双腿同构（TS buildExportDraftManifest）──
+
+/// TOC 页码回填 CSS（与 TS `TOC_CSS` 逐字节同文；Paged.js target-counter）。
+pub const TOC_CSS: &str = "nav.toc{break-after:page}nav.toc a{text-decoration:none;color:inherit}nav.toc a::after{content:target-counter(attr(href url),page)}\n";
+
+/// 卷组（投影输出）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManifestVolumeGroup {
+    #[serde(rename = "volumeId")]
+    pub volume_id: Option<String>,
+    pub title: Option<String>,
+    pub chapters: Vec<ManifestChapterEntry>,
+}
+
+/// 卷组内章条目（number+title）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManifestChapterEntry {
+    pub number: u32,
+    pub title: String,
+}
+
+/// 出稿清单（键面与 TS ExportDraftManifest 对齐）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportDraftManifest {
+    #[serde(rename = "bookTitle")]
+    pub book_title: String,
+    pub volumes: Vec<ManifestVolumeGroup>,
+}
+
+/// 出稿清单生成：组织语义单源复用 `state::volumes::project_volume_groups`
+/// （输入=引擎 ChapterMeta/BookVolume），章题由输入元数据映射回填（与 TS
+/// buildExportDraftManifest 同构）。
+pub fn build_export_draft_manifest(
+    book_title: &str,
+    chapters: &[crate::models::chapter::ChapterMeta],
+    volumes: &[crate::models::book::BookVolume],
+) -> ExportDraftManifest {
+    let groups = crate::state::volumes::project_volume_groups(volumes, chapters);
+    let title_by_number: std::collections::HashMap<u32, &str> = chapters
+        .iter()
+        .map(|c| (c.number, c.title.as_str()))
+        .collect();
+    ExportDraftManifest {
+        book_title: book_title.to_string(),
+        volumes: groups
+            .iter()
+            .map(|group| ManifestVolumeGroup {
+                volume_id: group.volume_id.clone(),
+                title: group.title.clone(),
+                chapters: group
+                    .chapters
+                    .iter()
+                    .map(|&number| ManifestChapterEntry {
+                        number,
+                        title: title_by_number
+                            .get(&number)
+                            .map(|s| s.to_string())
+                            .unwrap_or_default(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +148,56 @@ mod tests {
             "pageCss 字节漂移（Rust 生成器 vs 共享 canonical）"
         );
         assert_eq!(build_page_css(&tokens), canonical, "golden 令牌再生成漂移");
+    }
+
+    /// R96 批二/1741 号：出稿清单 golden——夹具输入（ChapterMeta/BookVolume
+    /// 真源形态，生成器只消费 number/title/volume_id）→
+    /// build_export_draft_manifest → 期望清单逐格（卷序/默认卷殿后/组内章
+    /// 升序/章题回填）；TOC CSS==canonical（双端同读）。
+    #[test]
+    fn golden_locks_export_manifest() {
+        const MANIFEST_GOLDEN: &str = include_str!(
+            "../../../packages/core/src/__tests__/golden/export-manifest-vectors.json"
+        );
+        let golden: Value = serde_json::from_str(MANIFEST_GOLDEN).expect("valid golden json");
+        let inputs: Vec<crate::models::chapter::ChapterMeta> = golden["inputChapters"]
+            .as_array()
+            .expect("inputChapters")
+            .iter()
+            .map(|c| crate::models::chapter::ChapterMeta {
+                number: c["number"].as_u64().expect("number") as u32,
+                title: c["title"].as_str().expect("title").to_string(),
+                status: crate::models::chapter::ChapterStatus::Approved,
+                word_count: 0,
+                created_at: "2026-11-30T00:00:00Z".to_string(),
+                updated_at: "2026-11-30T00:00:00Z".to_string(),
+                audit_issues: Vec::new(),
+                length_warnings: Vec::new(),
+                volume_id: c["volumeId"].as_str().map(str::to_string),
+                review_note: None,
+                detection_score: None,
+                detection_provider: None,
+                detected_at: None,
+                length_telemetry: None,
+                token_usage: None,
+            })
+            .collect();
+        let volumes: Vec<crate::models::book::BookVolume> =
+            serde_json::from_value(golden["inputVolumes"].clone()).expect("inputVolumes");
+        let manifest = build_export_draft_manifest(
+            golden["bookTitle"].as_str().expect("bookTitle"),
+            &inputs,
+            &volumes,
+        );
+        let manifest_value = serde_json::to_value(&manifest).expect("serialize");
+        assert_eq!(
+            manifest_value, golden["expectedManifest"],
+            "出稿清单漂移（Rust vs 共享 golden）"
+        );
+        assert_eq!(
+            golden["tocCssCanonical"].as_str().expect("toc canonical"),
+            TOC_CSS,
+            "TOC CSS 字节漂移"
+        );
     }
 }

@@ -1,0 +1,38 @@
+{
+  "comment": "R96 批二（1741 号）：出稿清单与 TOC 页码回填 CSS——双端同读锁死（TS readFile / Rust include_str!）。输入夹具→期望清单对象+canonical TOC CSS。",
+  "bookTitle": "风起之卷",
+  "inputChapters": [
+    { "number": 2, "title": "灯下", "volumeId": "v1" },
+    { "number": 1, "title": "风起", "volumeId": "v1" },
+    { "number": 4, "title": "远行", "volumeId": null },
+    { "number": 3, "title": "渡口", "volumeId": "v2" }
+  ],
+  "inputVolumes": [
+    { "id": "v2", "title": "第二卷", "order": 2 },
+    { "id": "v1", "title": "第一卷", "order": 1 }
+  ],
+  "expectedManifest": {
+    "bookTitle": "风起之卷",
+    "volumes": [
+      {
+        "volumeId": "v1",
+        "title": "第一卷",
+        "chapters": [
+          { "number": 1, "title": "风起" },
+          { "number": 2, "title": "灯下" }
+        ]
+      },
+      {
+        "volumeId": "v2",
+        "title": "第二卷",
+        "chapters": [{ "number": 3, "title": "渡口" }]
+      },
+      {
+        "volumeId": null,
+        "title": null,
+        "chapters": [{ "number": 4, "title": "远行" }]
+      }
+    ]
+  },
+  "tocCssCanonical": "nav.toc{break-after:page}nav.toc a{text-decoration:none;color:inherit}nav.toc a::after{content:target-counter(attr(href url),page)}\n"
+}
