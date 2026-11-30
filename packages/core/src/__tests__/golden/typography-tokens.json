@@ -31,5 +31,14 @@
       "mono": "'JetBrains Mono', monospace"
     }
   },
-  "epubStyleCssCanonical": "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n"
+  "epubStyleCssCanonical": "body{font-family:\"Songti SC\",\"Noto Serif CJK SC\",\"SimSun\",serif;line-height:1.9}p{text-indent:2em;margin:0 0 .8em 0}h1{font-size:1.5em;margin:1.2em 0 .8em}h2{font-size:1.3em;margin:1.1em 0 .7em}h3{font-size:1.15em;margin:1em 0 .6em}\n",
+  "exportDraftTokens": {
+    "pageSize": "A5",
+    "margin": "18mm 15mm",
+    "headerTemplate": "{chapter}",
+    "hideHeaderOnChapterStart": true,
+    "widows": 2,
+    "orphans": 2
+  },
+  "pageCssCanonical": "@page{size:A5;margin:18mm 15mm;@top-center{content:\"string(content(chapter-title))\"};@bottom-center{content:counter(page)}}@page chapter-start{@top-center{content:none}}p{widows:2;orphans:2}\n"
 }

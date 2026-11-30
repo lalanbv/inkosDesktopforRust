@@ -1,0 +1,33 @@
+/**
+ * R96 批一（1740 号）：出稿正文段化——纯文本按空行分段 → `<p>` HTML
+ * （Paged.js 切页输入面；markdown 全渲染批二接导出管线，本段化覆盖
+ * 纯正文出稿语义）。行内 `**bold**`/`*italic*` 不展开（出稿批一范围=
+ * 段落结构与分页；富文本面随批二评估）。
+ */
+
+/** 单段转 HTML（内部换行用 <br> 保留诗行/歌词形态）。 */
+function paragraphToHtml(paragraph: string): string {
+  const lines = paragraph
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return "";
+  const escaped = lines
+    .map((line) =>
+      line
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;"),
+    )
+    .join("<br>");
+  return `<p>${escaped}</p>`;
+}
+
+/** 纯文本 → 段落 HTML（空行分段；连续非空行合并为一段）。 */
+export function paragraphsToHtml(text: string): string {
+  const paragraphs = text
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph.length > 0);
+  return paragraphs.map(paragraphToHtml).join("");
+}

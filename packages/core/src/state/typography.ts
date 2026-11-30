@@ -64,6 +64,39 @@ export const TYPOGRAPHY_TOKENS: TypographyTokens = {
 };
 
 /**
+ * R96 批一（1740 号）：出稿令牌——整书/单章排版出稿的页盒参数（真源，
+ * 与阅读令牌同文件单源）。消费面：buildPageCss（Paged.js @page 规则文本，
+ * 双端同构字节钉定）；出稿预览组件（OutdraftPreview）。schema 锁定形态沿
+ * R72 golden 字节钉（typography-tokens.json exportDraftTokens/
+ * pageCssCanonical 段双端同读），不另建 zod schema（施工图「出稿令牌
+ * schema」=锁定面语义，golden 字节钉比 schema 对拍更直接——批二若接入
+ * 配置面再升 zod+schemars 对拍）。
+ */
+export interface ExportDraftTokens {
+  /** 开本（Paged.js @page size；A5=148×210mm 阅读出稿常用开本） */
+  readonly pageSize: string;
+  /** 页边距（页码/页眉落 Paged.js 页边距盒） */
+  readonly margin: string;
+  /** 页眉模板（@top-center 内容；{chapter} 占位=当前章题） */
+  readonly headerTemplate: string;
+  /** 章首页隐藏页眉（章首页样式：章起始页只留页码） */
+  readonly hideHeaderOnChapterStart: boolean;
+  /** 孤行阈值（CSS widows——块末最少保留行数） */
+  readonly widows: number;
+  /** 寡行阈值（CSS orphans——块首最少保留行数） */
+  readonly orphans: number;
+}
+
+export const EXPORT_DRAFT_TOKENS: ExportDraftTokens = {
+  pageSize: "A5",
+  margin: "18mm 15mm",
+  headerTemplate: "{chapter}",
+  hideHeaderOnChapterStart: true,
+  widows: 2,
+  orphans: 2,
+};
+
+/**
  * 两腿同模板（engine-rs golden_typography_tokens 持同款生成器）——输出字节=
  * 共享 canonical 字段，漂移即红。EPUB 产物结构两腿不同形（1711 定线），此处
  * 只钉 style.css 条目内容。
@@ -78,3 +111,26 @@ export function buildEpubStyleCss(t: TypographyTokens): string {
 }
 
 export const EPUB_STYLE_CSS = buildEpubStyleCss(TYPOGRAPHY_TOKENS);
+
+/**
+ * 出稿 @page CSS 生成（R96 批一；双端同构——engine-rs utils/export_draft.rs
+ * 持同款生成器，输出字节=共享 canonical 字段，漂移即红）。
+ *
+ * Paged.js 约定：@page 页边距盒计数器（counter(page)）由引擎展开；章首
+ * 页（.chapter-start 页盒命名页）隐藏页眉只留页码。
+ */
+export function buildPageCss(t: ExportDraftTokens): string {
+  const header = t.headerTemplate.replace("{chapter}", "string(content(chapter-title))");
+  const headerRule = t.hideHeaderOnChapterStart
+    ? `@page chapter-start{@top-center{content:none}}`
+    : "";
+  return [
+    `@page{size:${t.pageSize};margin:${t.margin};`,
+    `@top-center{content:"${header}"};`,
+    `@bottom-center{content:counter(page)}}`,
+    headerRule,
+    `p{widows:${t.widows};orphans:${t.orphans}}`,
+  ].join("") + "\n";
+}
+
+export const PAGE_CSS = buildPageCss(EXPORT_DRAFT_TOKENS);

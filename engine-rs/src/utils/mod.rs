@@ -38,6 +38,7 @@ pub mod editor_draft;
 pub mod entity_codex;
 pub mod entity_highlight;
 pub mod entity_roster;
+pub mod export_draft;
 pub mod global_search;
 pub mod goal_repeat_gate;
 pub mod governed_context;

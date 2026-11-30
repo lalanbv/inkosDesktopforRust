@@ -44,6 +44,8 @@ import {
   Printer,
   SlidersHorizontal,
 } from "lucide-react";
+import { OutdraftPreview } from "../components/OutdraftPreview";
+import { paragraphsToHtml } from "../lib/paragraph-html";
 
 interface ChapterData {
   readonly chapterNumber: number;
@@ -76,6 +78,8 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
   const readingSettings = usePreferencesStore((state) => state.readingSettings);
   const readingSurfaceStyle = buildReadingSurfaceStyle(readingSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // R96 批一/1740 号：出稿预览开关（Paged.js 分页；懒挂载——开启才加载引擎）。
+  const [outdraftOpen, setOutdraftOpen] = useState(false);
   const [activeParagraph, setActiveParagraph] = useState<number | null>(null);
   // 读写对照分屏（UI 优化方案目标布局「可分屏 ≤2 组」）：右侧只读对照章，
   // 宽度拖拽钳制 260~720 + 记忆（P3-2 use-panel-width 参数化复用，贴右缘）。
@@ -421,6 +425,9 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
     .filter((l) => l !== titleLine)
     .join("\n")
     .trim();
+  // R96 批一/1740 号：出稿预览输入（正文段化 HTML——纯函数 paragraphsToHtml）。
+  const chapterTitle = title;
+  const paragraphHtml = paragraphsToHtml(body);
 
   const paragraphs = body.split(/\n\n+/).filter(Boolean);
 
@@ -470,6 +477,20 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
           {settingsOpen ? (
             <ReadingSettingsPanel t={t} onClose={() => setSettingsOpen(false)} />
           ) : null}
+          {outdraftOpen ? (
+            <div className="basis-full">
+              <OutdraftPreview chapterTitle={chapterTitle} html={paragraphHtml} t={t} />
+            </div>
+          ) : null}
+          {/* R96 批一/1740 号：出稿预览（Paged.js 分页页盒；页码/页眉打印形态）。 */}
+          <button
+            onClick={() => setOutdraftOpen((open) => !open)}
+            data-testid="reader-outdraft"
+            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-foreground hover:bg-secondary/80 transition-all border border-border/50"
+          >
+            <BookOpen size={14} />
+            {outdraftOpen ? t("reader.outdraftClose") : t("reader.outdraft")}
+          </button>
           <button
             onClick={() => window.print()}
             data-testid="reader-print"
