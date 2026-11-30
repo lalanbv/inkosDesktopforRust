@@ -47,6 +47,8 @@
     "fmt:gate": "node scripts/fmt-gate.mjs",
     "cargo:testgate": "node scripts/cargo-test-gate.mjs",
     "cargo:ignored-sweep": "node scripts/cargo-ignored-sweep.mjs",
+    "smoke-orphans:test": "node scripts/smoke-orphans.test.mjs",
+    "live-ports:test": "node scripts/live-ports.test.mjs",
     "review-matrix": "node scripts/review-cycle-matrix.mjs",
     "review-matrix:rust": "node scripts/review-cycle-matrix.mjs --engine rust"
   },

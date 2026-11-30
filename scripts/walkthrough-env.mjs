@@ -24,6 +24,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+// 1741 号：spawn 前清场的会话安全形态（只回收 PPID=1 的孤儿）。
+import { killOrphans, selfCheckOrphanCleanup } from "./smoke-orphans.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -120,7 +122,18 @@ function killAllTrackedChildren() {
   }
 }
 // spawn 前清场：回收上一轮泄漏孤儿（1086 号实测 3 个 tsx studio server 残留）。
-try { spawnSync("pkill", ["-f", "tsx/dist/cli.mjs"], { stdio: "ignore" }); } catch { /* 无匹配 */ }
+// 1741 号：旧形态 `pkill -f tsx/dist/cli.mjs` 是全机态——会连带杀掉并行会话的
+// duel sidecar / 探针与本机任何 tsx 进程；现只回收 PPID=1 的孤儿（上一轮泄漏
+// 的 detached server）。自检失败（判据退化）时放弃清场而非误杀；端口被存活
+// 进程占用时由下方就绪探测超时报出，不再靠杀进程腾位。
+await (async () => {
+  const selfCheck = await selfCheckOrphanCleanup();
+  if (!selfCheck.ok) {
+    console.warn(`[env] 清场自检失败，跳过孤儿回收（${selfCheck.detail}）`);
+    return;
+  }
+  killOrphans(["tsx/dist/cli\\.mjs"]);
+})();
 function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;

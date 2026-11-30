@@ -1109,8 +1109,15 @@ fn cmd_r91_exit_confirm(app: tauri::AppHandle) {
 /// `async`（1737 号）：Tauri 同步命令跑在主线程——本命令含磁盘 I/O（建目录/
 /// 轮转判定/追加），同步形态等于在 UI 线程上落盘；仓内文件类命令一律 async
 /// （cmd_get_diagnostics 同款），在运行时线程池执行。
+///
+/// 运行时泛型 `<R: Runtime>`（1741 号，shell_nav 的 `open_external`/
+/// `build_app_window` 同形）：真实应用 `R = Wry` 零行为变化；测试可用 Tauri 的
+/// mock 运行时经 IPC 分发面打真实命令（`renderer_diagnostics_ipc_tests`）。
 #[tauri::command]
-async fn cmd_r94_report_renderer_diagnostic(app: tauri::AppHandle, report: String) {
+async fn cmd_r94_report_renderer_diagnostic<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    report: String,
+) {
     let dir = app
         .path()
         .app_data_dir()
@@ -1757,6 +1764,130 @@ const _: fn() = || {
     assert_send_sync::<LaunchState>();
     assert_send_sync::<UpdaterState>();
 };
+
+/// 1741 号：渲染进程诊断命令的 **IPC 层**活体验证——经 Tauri 自己的 IPC 分发面
+/// （`tauri::test::get_ipc_response` + mock 运行时）打真实的
+/// `cmd_r94_report_renderer_diagnostic`，而不是直接调函数：证明命令经
+/// `generate_handler!` 可达、1737 号改成的**异步命令形态**能经 IPC 调用并被正确
+/// 等待完成、落盘落在壳的应用数据目录且写盘前脱敏。应用目录经
+/// `AppDirectoriesOverride::Root` 指到临时目录——不写用户真实的 Library。
+#[cfg(test)]
+mod renderer_diagnostics_ipc_tests {
+    use super::cmd_r94_report_renderer_diagnostic;
+    use tauri::Manager;
+
+    #[test]
+    fn renderer_diagnostic_command_round_trips_through_ipc() {
+        let root = tempfile::tempdir().expect("temp root");
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().app.app_directories_override = Some(
+            tauri::utils::config::AppDirectoriesOverride::Root(root.path().to_path_buf()),
+        );
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![cmd_r94_report_renderer_diagnostic])
+            .build(context)
+            .expect("build mock app");
+        let webview = tauri::WebviewWindowBuilder::new(
+            &app,
+            "main",
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .build()
+        .expect("build mock webview");
+
+        // 与前端 defaultDiagnosticsTransport 同形：{ report: JSON.stringify(信封) }。
+        // 测试键：仅作脱敏哨兵（源码不落可用凭据字面量）。
+        let envelope = serde_json::json!({
+            "ts": 1_700_000_000_000u64,
+            "kind": "react-boundary",
+            "message": "render blew up at https://x.example/?key=test-key-ipc-7",
+            "componentStack": "in ChapterReader",
+            "route": "#/book/b1",
+            "sessionId": "ipc-session",
+            "appVersion": "2.0.0",
+            "userAgent": "unit",
+        });
+        let body =
+            tauri::ipc::InvokeBody::Json(serde_json::json!({ "report": envelope.to_string() }));
+        let response = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "cmd_r94_report_renderer_diagnostic".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body,
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .expect("IPC 调用失败（命令未注册或异步命令被拒）");
+        // 异步命令返回 ()：IPC 响应体为 JSON null（前端两路 then 的 void 语义）。
+        let decoded = response
+            .deserialize::<serde_json::Value>()
+            .expect("deserialize IPC response");
+        assert_eq!(decoded, serde_json::Value::Null);
+
+        // 落盘在壳的应用数据目录 diagnostics/renderer.log，写盘行已脱敏。
+        let data_dir = app.path().app_data_dir().expect("app_data_dir");
+        let log_path = data_dir.join("diagnostics").join("renderer.log");
+        let line = std::fs::read_to_string(&log_path)
+            .unwrap_or_else(|_| panic!("诊断行须落在壳应用数据目录：{}", log_path.display()));
+        let parsed: serde_json::Value =
+            serde_json::from_str(line.trim_end()).expect("JSONL 单行是单个 JSON 值");
+        assert_eq!(parsed["kind"], "react-boundary");
+        assert_eq!(parsed["sessionId"], "ipc-session");
+        assert!(
+            line.contains("[REDACTED]") && !line.contains("test-key-ipc-7"),
+            "写盘前脱敏：{line}"
+        );
+        // 零落盘污染：应用目录落在临时根下，不触碰用户真实 Library。
+        assert!(
+            log_path.starts_with(root.path()),
+            "{} 不在临时根下",
+            log_path.display()
+        );
+    }
+
+    /// 形态守卫：命令必须是 **async**（Tauri 同步命令跑主线程——1737 号修复面，
+    /// mock 运行时里观测不到主线程约束，故按源码钉）且经 `generate_handler!`
+    /// 注册。IPC 测试证明「可达」，本测钉「不在主线程落盘」。
+    ///
+    /// 自匹配防线（M18 变异首跑存活教训）：搜索面截到本测试模块之前、搜索串
+    /// 拆开拼接——否则守卫源码里的字面量把自己命中，去掉 async 也恒绿。
+    #[test]
+    fn renderer_diagnostic_command_is_async_and_registered() {
+        let source = include_str!("main.rs");
+        let production = source
+            .split("mod renderer_diagnostics_ipc_tests")
+            .next()
+            .unwrap_or("");
+        assert!(
+            !production.is_empty() && production.len() < source.len(),
+            "搜索面须截到测试模块之前"
+        );
+        let async_needle = [
+            "async",
+            "fn cmd_r94_report_renderer_diagnostic<R: tauri::Runtime>(",
+        ]
+        .join(" ");
+        assert!(
+            production.contains(&async_needle),
+            "命令须为 async（同步命令在 UI 线程做磁盘 I/O）"
+        );
+        let handler_block = production
+            .split(".invoke_handler(tauri::generate_handler![")
+            .nth(1)
+            .expect("main.rs 须有 generate_handler! 注册面");
+        let registered = handler_block.split(']').next().unwrap_or("");
+        assert!(
+            registered
+                .split_whitespace()
+                .any(|token| token.trim_end_matches(',') == "cmd_r94_report_renderer_diagnostic"),
+            "命令须在 generate_handler! 注册"
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {

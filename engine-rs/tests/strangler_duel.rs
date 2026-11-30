@@ -6347,7 +6347,34 @@ async fn request_id_and_diagnostics_contract_duel() {
         );
     }
 
+    // ⑧ SSE 流面（helper 自设头=独立轴）：三腿都在**响应头**回显——头在流体建立
+    //    时返回、不随流保持；只取头即丢弃响应（读 body 会让 text() 挂死）。
+    for (label, base) in legs {
+        let response = client
+            .get(format!("{base}/api/v1/events"))
+            .header("x-request-id", "duel-sse")
+            .send()
+            .await
+            .expect("SSE 请求失败");
+        assert_eq!(response.status().as_u16(), 200, "{label}");
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            content_type.starts_with("text/event-stream"),
+            "{label}: 流式响应形态不得被关联号中间件改变（{content_type}）"
+        );
+        let echoed = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok());
+        assert_eq!(echoed, Some("duel-sse"), "{label}: SSE 面须回显关联号");
+        drop(response);
+    }
+
     eprintln!(
-        "R94 关联号+诊断端点：三腿（进程内 router_books / 真 bin / TS）books 域回显·透传·回退·404·守卫 403、诊断端点 200/400 契约与脱敏落盘逐格一致"
+        "R94 关联号+诊断端点：三腿（进程内 router_books / 真 bin / TS）books 域回显·透传·回退·404·守卫 403·SSE 头部回显、诊断端点 200/400 契约与脱敏落盘逐格一致"
     );
 }

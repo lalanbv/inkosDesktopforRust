@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // 双引擎 GET 契约活体差分（487 号）：
-//   node scripts/engine-contract-diff.mjs [--rust-port 8901] [--node-port 8902] [--mock-port 1234]
+//   node scripts/engine-contract-diff.mjs [--rust-port <n>] [--node-port <n>] [--mock-port <n>]
 //   node scripts/engine-contract-diff.mjs --probe "<path1,path2,...>"   # 候选端点探测（684 号）
+//
+// 端口未指定时自动取空闲端口（1741 号；live-ports.mjs）——固定缺省值
+// （8901/8902/1234）在两会话并发跑活体腿时会撞端口：后起一方的 mock 绑不上
+// 却探活到先起一方的 mock 照常推进，先跑完一方收尸后本进程 fetch failed。
 //
 // 同时起 Rust 引擎与 TS 回退端（各自独立临时根 + 同一 mock LLM），各跑一遍
 // fixture 保证数据形态一致，然后对一组稳定 GET 端点做**归一化深比对**：
@@ -16,6 +20,8 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 643 号：rust 活体腿二进制新鲜度闸（与 gate:ts rust-bin 步骤同源实现）。
 import { ensureRustBinFreshOrExit } from "./ensure-rust-bin.mjs";
+// 1741 号：端口未指定时自动取空闲端口（并发活体腿不撞端口）。
+import { resolvePort } from "./live-ports.mjs";
 
 // 515 号：本地引擎挂起时快速失败——统一 20s 超时（SSE 长连接除外）。
 const fetchT = (input, init = {}) => fetch(input, { ...init, signal: AbortSignal.timeout(20_000) });
@@ -32,9 +38,9 @@ const argOf = (name, fallback) => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
-const rustPort = argOf("--rust-port", "8901");
-const nodePort = argOf("--node-port", "8902");
-const mockPort = argOf("--mock-port", "1234");
+const rustPort = await resolvePort(argOf("--rust-port"));
+const nodePort = await resolvePort(argOf("--node-port"));
+const mockPort = await resolvePort(argOf("--mock-port"));
 const keep = args.includes("--keep");
 // 810 号：分歧响应体预览长度可调（默认 300 保持日志形态）——字段级分叉常落在 300 字之外
 // （803/804/810 三轮都靠 --keep 现场或二次脚本才看到分叉字段），取证时设
@@ -431,7 +437,7 @@ const preseed = (root) => {
 };
 
 // ── 1. mock + 双引擎 + 双根 ──
-startChild("node", [join(scriptDir, "walkthrough-mock.mjs"), mockPort], { cwd: repoRoot }, join(tmpdir(), "inkos-diff-mock.log"));
+startChild("node", [join(scriptDir, "walkthrough-mock.mjs"), String(mockPort)], { cwd: repoRoot }, join(tmpdir(), "inkos-diff-mock.log"));
 await waitUntil(async () => (await fetchT(`http://127.0.0.1:${mockPort}/v1/models`)).ok, 15_000, "mock 启动");
 
 const roots = {};
@@ -443,7 +449,7 @@ const engines = [];
   startChild(
     process.execPath,
     [join(studioDir, "node_modules", "tsx", "dist", "cli.mjs"), join(studioDir, "src", "api", "index.ts"), root],
-    { cwd: studioDir, env: { ...process.env, INKOS_STUDIO_PORT: nodePort } },
+    { cwd: studioDir, env: { ...process.env, INKOS_STUDIO_PORT: String(nodePort) } },
     join(root, "server.log"),
   );
   engines.push({ name: "node", port: nodePort, root });
@@ -459,7 +465,7 @@ const engines = [];
       cwd: repoRoot,
       env: {
         ...process.env,
-        INKOS_PORT: rustPort,
+        INKOS_PORT: String(rustPort),
         INKOS_PROJECT_ROOT: root,
         INKOS_STATIC_DIR: join(studioDir, "dist"),
         INKOS_LLM_BASE_URL: `http://127.0.0.1:${mockPort}/v1`,
@@ -537,7 +543,8 @@ try {
 
   for (const engine of engines) {
     try {
-      execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), engine.root, engine.port], {
+      // mock 端口显式传参（第 4 参）：夹具的 argv[4] 缺省是 1234，端口自动化后不能再靠隐式默认。
+      execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), engine.root, engine.port, String(mockPort)], {
         cwd: repoRoot,
         // 698 号：报告模式下 TS 腿播种 canonical 形态 + index（2.0 进度链语义，
         // 双腿各单一章节 → chaptersWritten 对称）；严格模式两腿保持 687 原播种。

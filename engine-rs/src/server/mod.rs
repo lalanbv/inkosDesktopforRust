@@ -1831,6 +1831,52 @@ mod tests {
         }
     }
 
+    /// 经 `router_books` 出口：SSE 流（`/api/v1/events`，1734 号起连接建立即写
+    /// `ping` + `stream:anchor`）——响应头在流体建立时返回、不随流保持；关联号
+    /// 在头部即回显，中间件不改变流式响应形态与缓存头，流照常出首帧。
+    /// 此前仅以真二进制探针为证（1737 号记录 ⑦），本测把引擎腿 SSE 轴钉进自动化。
+    #[tokio::test]
+    async fn request_id_covers_sse_events_stream_via_router_books_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let (hub, write_next, audit, books) = books_parts(root.path());
+        let app = router_books(test_state(), hub, write_next, audit, books);
+
+        let response = get_with_request_id(&app, "/api/v1/events", Some("sse-trace")).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream"),
+            "中间件不得改变流式响应形态"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "SSE 响应沿 api_no_store 统一 no-store（Sse 自设的 no-cache 被覆盖）"
+        );
+        assert_eq!(
+            request_id_of(&response).as_deref(),
+            Some("sse-trace"),
+            "SSE 面须回显关联号"
+        );
+        // 流照常出首帧（ping 先行），读到即丢弃——连接随之结束，oneshot 不挂。
+        let mut stream = response.into_body().into_data_stream();
+        use futures_util::StreamExt;
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 首帧 5s 内到达")
+            .expect("SSE 流未产出任何帧")
+            .expect("SSE 帧读取失败");
+        let text = String::from_utf8_lossy(&first[..]);
+        assert!(text.contains("event: ping"), "首帧应为 ping：{text}");
+        drop(stream);
+    }
+
     /// 失败日志行：经生产出口同一失败请求**恰一行**且字段齐全；回环守卫 403
     /// 同样留行；成功面零行。
     ///

@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 // 双引擎一致性冒烟（485 号固化 + 486 号扩展为 Rust/Node 对照双跑）：
-//   node scripts/node-fallback-smoke.mjs [--engine node|rust|both] [--port 8899] [--mock-port 1234] [--keep]
+//   node scripts/node-fallback-smoke.mjs [--engine node|rust|both] [--port <n>] [--mock-port <n>] [--keep]
+//
+// 端口未指定时自动取空闲端口（1741 号；live-ports.mjs）——固定缺省值
+// （8899/1234）在两会话并发跑活体腿时会撞端口（后起一方探活到先起一方的
+// mock/引擎，先跑完一方收尸后另一方 fetch failed）。显式给值时沿旧语义
+// （两腿按 +10 位移）。
 //
 // 每个引擎腿：临时项目根 + walkthrough-mock（LLM 假端点）+ 被测引擎
 // （node=tsx src/api/index.ts；rust=engine-rs/target/debug/inkos-engine-server）
@@ -20,6 +25,10 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 643 号：rust 活体腿二进制新鲜度闸（与 gate:ts rust-bin 步骤同源实现）。
 import { ensureRustBinFreshOrExit } from "./ensure-rust-bin.mjs";
+// 1741 号：spawn 前清场的会话安全形态（只回收 PPID=1 的孤儿）+ 必红自检。
+import { killOrphans, selfCheckOrphanCleanup, SMOKE_ORPHAN_PATTERNS } from "./smoke-orphans.mjs";
+// 1741 号：端口未指定时自动取空闲端口（并发活体腿不撞端口）。
+import { resolvePort } from "./live-ports.mjs";
 
 // 515 号：本地引擎挂起时快速失败——统一 20s 超时（SSE 长连接除外）。
 // 1662 号：ECONNRESET 重试一次——fixture 子进程长 IO（write-next 深播）
@@ -51,8 +60,9 @@ const argOf = (name, fallback) => {
 };
 const has = (name) => args.includes(name);
 const engineMode = argOf("--engine", "both");
-const port = argOf("--port", "8899");
-const mockPort = argOf("--mock-port", "1234");
+// 缺省 auto：base 与 base+10（rust 腿位移）同时空闲。
+const port = await resolvePort(argOf("--port"), { offset: 10 });
+const mockPort = await resolvePort(argOf("--mock-port"));
 const keep = has("--keep");
 
 const children = [];
@@ -186,7 +196,8 @@ async function runEngineLeg(engine) {
   }
 
   // fixture 一致性套件（resync → write-next → 压缩留痕 → promises）。
-  execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort], {
+  // mock 端口显式传参（第 4 参）：夹具的 argv[4] 缺省是 1234，端口自动化后不能再靠隐式默认。
+  execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort, String(mockPort)], {
     cwd: repoRoot,
     stdio: "inherit",
   });
@@ -378,15 +389,18 @@ if (engineMode !== "node") ensureRustBinFreshOrExit(repoRoot);
 // mock）占端口并拖垮系统（903 实证 ~600 孤儿使后续门禁步 35s→1573s+
 // test 步假失败）。特征限定本 smoke 家族的 tmp root 与 walkthrough-mock
 // （全仓仅两 smoke 使用），不会误伤 studio dev（vite）或用户进程。
-// 不依赖信号语义（信号兜底实证不可靠，见上方备案），pkill 无匹配非零
-// 退出属正常路径。
-for (const orphanPattern of [
-  "inkos-smoke-node-",
-  "inkos-smoke-rust-",
-  "inkos-epub-smoke-",
-  "walkthrough-mock\\.mjs",
-]) {
-  try { execFileSync("pkill", ["-f", orphanPattern], { stdio: "ignore" }); } catch { /* 无匹配 */ }
+// 不依赖信号语义（信号兜底实证不可靠，见上方备案）。
+// 1741 号：旧形态是对四个特征做全机态 `pkill -f`——不分会话/worktree，并行
+// 会话的 gate:ts 活体腿时间重叠时后起一方会把对方正在跑的夹具与 mock 直接
+// SIGKILL（1737 号实证一次间歇红）。现判据=「命中特征 ∧ PPID=1」（父已亡的
+// 孤儿），且每次清场前用真进程对自检——判据退化回全机态即本腿红。
+{
+  const selfCheck = await selfCheckOrphanCleanup();
+  if (!selfCheck.ok) {
+    console.error(`✗ [smoke] 清场自检失败（只许回收 PPID=1 的孤儿）：${selfCheck.detail}`);
+    process.exit(1);
+  }
+  killOrphans(SMOKE_ORPHAN_PATTERNS);
 }
 
 const legs =
@@ -398,7 +412,7 @@ if (engineMode !== "node" && !legs.includes("rust")) {
 }
 
 // ── 共享 mock（所有引擎腿共用一个 LLM 假端点）──
-startChild("node", [join(scriptDir, "walkthrough-mock.mjs"), mockPort], { cwd: repoRoot }, join(tmpdir(), "inkos-smoke-mock.log"), true);
+startChild("node", [join(scriptDir, "walkthrough-mock.mjs"), String(mockPort)], { cwd: repoRoot }, join(tmpdir(), "inkos-smoke-mock.log"), true);
 const mockUp = await waitUntil(
   async () => (await fetchT(`http://127.0.0.1:${mockPort}/v1/models`)).ok,
   15_000,

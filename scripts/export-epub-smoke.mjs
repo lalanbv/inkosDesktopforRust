@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // EPUB 导出链结构冒烟（494 号，214 号方法学的活体固化）：
-//   node scripts/export-epub-smoke.mjs [--engine node|rust|both] [--port 8893] [--mock-port 1234] [--keep]
+//   node scripts/export-epub-smoke.mjs [--engine node|rust|both] [--port <n>] [--mock-port <n>] [--keep]
+//
+// 端口未指定时自动取空闲端口（1741 号；live-ports.mjs——并发活体腿不撞端口）；
+// 显式给值时沿旧语义（两腿按 +10 位移）。
 //
 // 每个引擎腿：临时根 + fixture + POST /books/:id/export-save（epub）→
 // 结构校验（mimetype 首位且 stored / container / OPF 解析 / spine≥2 /
@@ -13,6 +16,10 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 643 号：rust 活体腿二进制新鲜度闸（与 gate:ts rust-bin 步骤同源实现）。
 import { ensureRustBinFreshOrExit } from "./ensure-rust-bin.mjs";
+// 1741 号：spawn 前清场的会话安全形态（只回收 PPID=1 的孤儿）+ 必红自检。
+import { killOrphans, selfCheckOrphanCleanup, SMOKE_ORPHAN_PATTERNS } from "./smoke-orphans.mjs";
+// 1741 号：端口未指定时自动取空闲端口（并发活体腿不撞端口）。
+import { resolvePort } from "./live-ports.mjs";
 
 // 515 号：本地引擎挂起时快速失败——统一 20s 超时（SSE 长连接除外）。
 const fetchT = (input, init = {}) => fetch(input, { ...init, signal: AbortSignal.timeout(20_000) });
@@ -29,8 +36,9 @@ const argOf = (name, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 const engineMode = argOf("--engine", "both");
-const port = argOf("--port", "8893");
-const mockPort = argOf("--mock-port", "1234");
+// 缺省 auto：base 与 base+10（rust 腿位移）同时空闲。
+const port = await resolvePort(argOf("--port"), { offset: 10 });
+const mockPort = await resolvePort(argOf("--mock-port"));
 const keep = args.includes("--keep");
 
 const children = [];
@@ -167,7 +175,8 @@ async function runLeg(engine) {
   check(`${engine} 引擎启动`, up);
   if (!up) throw new Error(`${engine} server failed to start`);
 
-  execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort], {
+  // mock 端口显式传参（第 4 参）：夹具的 argv[4] 缺省是 1234，端口自动化后不能再靠隐式默认。
+  execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort, String(mockPort)], {
     cwd: repoRoot,
     stdio: ["ignore", "ignore", "inherit"],
   });
@@ -208,20 +217,22 @@ if (engineMode !== "node") ensureRustBinFreshOrExit(repoRoot);
 // 903 号：spawn 前清场（node-fallback-smoke 同款）——回收上一轮异常死亡
 // 留下的 detached 孤儿（903 实证 ~600 孤儿拖垮后续门禁步）。特征限定本
 // smoke 家族 tmp root 与 walkthrough-mock，不误伤 studio dev/用户进程。
-for (const orphanPattern of [
-  "inkos-smoke-node-",
-  "inkos-smoke-rust-",
-  "inkos-epub-smoke-",
-  "walkthrough-mock\\.mjs",
-]) {
-  try { execFileSync("pkill", ["-f", orphanPattern], { stdio: "ignore" }); } catch { /* 无匹配 */ }
+// 1741 号：判据=「命中特征 ∧ PPID=1」（旧的全机态 pkill 会误杀并行会话正在
+// 跑的冒烟腿），每次清场前用真进程对自检——判据退化即本腿红。
+{
+  const selfCheck = await selfCheckOrphanCleanup();
+  if (!selfCheck.ok) {
+    console.error(`✗ [epub-smoke] 清场自检失败（只许回收 PPID=1 的孤儿）：${selfCheck.detail}`);
+    process.exit(1);
+  }
+  killOrphans(SMOKE_ORPHAN_PATTERNS);
 }
 const legs = engineMode === "both" ? ["node", ...(existsSync(rustBinary) ? ["rust"] : [])] : [engineMode];
 if (engineMode !== "node" && !legs.includes("rust")) {
   console.warn(`[epub-smoke] ⚠ Rust 二进制缺失（${rustBinary}）——rust 腿跳过`);
 }
 
-startChild("node", [join(scriptDir, "walkthrough-mock.mjs"), mockPort], { cwd: repoRoot }, join(tmpdir(), "inkos-epub-smoke-mock.log"), true);
+startChild("node", [join(scriptDir, "walkthrough-mock.mjs"), String(mockPort)], { cwd: repoRoot }, join(tmpdir(), "inkos-epub-smoke-mock.log"), true);
 
 try {
   for (const leg of legs) {
