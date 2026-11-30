@@ -124,25 +124,18 @@ pnpm web -- --port 4570 --root /path/to/project   # 显式指定端口与项目�
 
 **仍拒绝连接时**：先确认启动方进程在跑（`lsof -i :4567` 有 LISTEN 行）；壳的窗口关掉是**隐藏保活**（托盘图标仍在，引擎不下线），彻底退出（托盘 → 退出）引擎才随壳停止。
 
-### 常驻网页版（LaunchAgent，推荐桌面日常使用）
+### 一键网页版（推荐日常使用）
 
-希望「开机即有、浏览器随时可开、崩溃自愈」时，安装 launchd 常驻服务（1724 号）：
+**桌面双击 `InkOS网页版.command`**（`~/Desktop/` 快捷方式，指向 `scripts/inkos-web.command`）：已运行 → 直接弹浏览器；未运行 → 启动+等就绪+弹浏览器。**关闭弹出的终端窗口即停止服务**（按需形态，不常驻）。也可把 `scripts/inkos-web.command` 拖到程序坞（Dock）点按一键开。
+
+终端形态等价命令：
 
 ```bash
-# 已安装（本机当前状态）：~/Library/LaunchAgents/com.inkos.webface.plist
-launchctl print gui/$(id -u)/com.inkos.webface | grep -E "state|pid"   # 状态
-tail -30 ~/Library/Logs/inkos-webface.log                              # 启动横幅+引擎输出
-launchctl kickstart -k gui/$(id -u)/com.inkos.webface                  # 重启（换引擎二进制后用）
-launchctl bootout gui/$(id -u)/com.inkos.webface                       # 停止
-rm ~/Library/LaunchAgents/com.inkos.webface.plist                      # 卸载（恢复按需手启形态）
+pnpm web        # 仓库根执行；端口从 4567 起自动探测，实际地址启动后打印
+pnpm web -- --port 4570 --root /path/to/project   # 显式指定端口与项目根
 ```
 
-行为与边界：
-
-- 服务=launchd KeepAlive 守护 `scripts/web-server.mjs`（仓库根项目、4567 起自动探测端口）；崩溃/被杀 10s 内自动拉回。
-- 桌面 App 与常驻面**可并存**：壳层 `pick_free_port` 会自动跳到 4568+，App 窗口跟随其实际端口；浏览器 4567 恒为常驻面。
-- 引擎二进制取烤入副本（`src-tauri/target/release/engine-rust/`，壳层同源）——**重编引擎后记得刷新烤入面**（desktop-package-rust-engine.sh 或手动 cp）+ `launchctl kickstart -k`。
-- 门禁/冒烟腿对常驻面零影响（清场特征只匹配 smoke 夹具 tmp 根名 ∧ PPID=1 孤儿判据，1741 号；常驻面 argv 不命中）。
+**仍拒绝连接时**：先确认启动方进程在跑（`lsof -i :4567` 有 LISTEN 行）；壳的窗口关掉是**隐藏保活**（托盘图标仍在，引擎不下线），彻底退出（托盘 → 退出）引擎才随壳停止。开机常驻形态（launchd LaunchAgent）曾于 1746 号实现后按用户偏好撤出，如需恢复见 1746 号档案的 plist 形态。
 
 ### Rust 引擎启动失败（默认链路）
 
