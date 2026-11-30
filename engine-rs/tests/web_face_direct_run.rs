@@ -25,7 +25,7 @@
 //! ——防外层泄漏改变被测行为）。
 
 use assert_cmd::cargo::cargo_bin;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -148,20 +148,32 @@ async fn static_face_falls_back_to_exe_adjacent_dir() {
 /// 原始 cargo 产物直跑即可（本特性不涉静态面，无需拷贝布局）。
 #[tokio::test]
 async fn direct_run_defaults_to_port_4567() {
-    // 占住 4567；被外部长占（桌面壳开着）时重试后仍失败 → 显著软跳。
-    let hold_deadline = Instant::now() + Duration::from_secs(15);
-    let hold = loop {
-        match TcpListener::bind(("127.0.0.1", 4567)) {
-            Ok(l) => break l,
-            Err(_) if Instant::now() < hold_deadline => {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-            Err(e) => {
-                eprintln!(
-                    "[web_face_direct_run] 软跳 T2：4567 被外部进程长占（{e}）——\
-                     环境性跳过非静默恒绿；正向路径见 1719 号探针 A 真跑取证"
-                );
-                return;
+    // 占口前置=「4567 已被占」——我方自持或稳定持有者（常驻网页面
+    // com.inkos.webface / 桌面壳引擎）持有等价（1724 号适配）：
+    // - 自持成功 → 我方持锁；
+    // - bind 失败且 TCP 可连 → 稳定持有者在位（常驻面 KeepAlive 不会
+    //   释放）→ 直接裸跑，断言不受影响（引擎对 4567 同样 AddrInUse）；
+    // - bind 失败且不可连 → 并行兄弟 T2 刚释放的竞态窗 → 短重试自持
+    //   （兄弟测试亚秒级结束，5s 足够），仍未得也裸跑（容忍残余竞态）。
+    let hold = match TcpListener::bind(("127.0.0.1", 4567)) {
+        Ok(l) => Some(l),
+        Err(_)
+            if TcpStream::connect_timeout(
+                &"127.0.0.1:4567".parse().expect("合法回环地址"),
+                Duration::from_millis(500),
+            )
+            .is_ok() =>
+        {
+            None // 稳定持有者在位：占口前置已由他人满足
+        }
+        Err(_) => {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match TcpListener::bind(("127.0.0.1", 4567)) {
+                    Ok(l) => break Some(l),
+                    Err(_) if Instant::now() >= deadline => break None,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+                }
             }
         }
     };
