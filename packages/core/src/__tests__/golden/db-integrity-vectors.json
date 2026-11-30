@@ -1,0 +1,18 @@
+{
+  "comment": "R95/1733 号：数据库性质分类与损坏处置——双端同读锁死（TS readFile / Rust include_str!）。每向量：path 输入、kind 期望、action 期望。",
+  "vectors": [
+    { "path": "worlds/w1/runs/main/play.db", "kind": "user-play", "action": "guide-recovery" },
+    { "path": "worlds/世界二/runs/42/play.db", "kind": "user-play", "action": "guide-recovery" },
+    { "path": "works/b1/source/story/memory.db", "kind": "user-memory", "action": "guide-recovery" },
+    { "path": "books/legacy-book/story/memory.db", "kind": "user-memory", "action": "guide-recovery" },
+    { "path": ".inkos/retrieval.db", "kind": "derived-retrieval", "action": "isolate-rebuild" },
+    { "path": ".inkos/harness/w1/snapshot.db", "kind": "derived-snapshot", "action": "isolate-rebuild" },
+    { "path": "works/b1/source/story/memory.db-wal", "kind": "other", "action": "guide-recovery" },
+    { "path": "inkos.json", "kind": "other", "action": "guide-recovery" },
+    { "path": "works/b1/source/chapters/0001_灯下.md", "kind": "other", "action": "guide-recovery" }
+  ],
+  "guideMessage": "Data integrity check failed for this database. Your data was NOT modified automatically. Restore from a backup to recover.",
+  "isolatedDbPath": [
+    { "original": ".inkos/retrieval.db", "nowMs": 1795000000000, "expected": ".inkos/retrieval.db.corrupt-MWM0NK74" }
+  ]
+}

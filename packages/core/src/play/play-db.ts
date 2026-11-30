@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { DB_INTEGRITY_GUIDE_MESSAGE, isSqliteCorruptionMessage } from "../state/db-integrity.js";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import {
@@ -78,7 +79,19 @@ export class PlayDB {
     const fileGraph = existsSync(databasePath) ? null : readFileGraph(join(runDir, "play-graph.json"));
     mkdirSync(runDir, { recursive: true });
     const { DatabaseSync } = require("node:sqlite");
-    this.db = new DatabaseSync(databasePath);
+    try {
+      this.db = new DatabaseSync(databasePath);
+    } catch (error) {
+      // R95/1733 号：用户库打开即检——损坏类错误不自动修，包装引导文案
+      // （双腿同文）指向备份恢复；其他错误原样透出。
+      if (isSqliteCorruptionMessage(String(error))) {
+        throw new Error(
+          DB_INTEGRITY_GUIDE_MESSAGE + " (database: " + databasePath + ")",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     this.db.exec("PRAGMA journal_mode = WAL");
     this.initializeSchema();
     if (fileGraph) this.importFileGraph(fileGraph);

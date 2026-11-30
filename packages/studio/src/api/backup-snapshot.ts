@@ -28,8 +28,9 @@
  * 留档=完全回滚自身也有保险）；import 端点（Ignore 模式）契约面不变。
  */
 
-import { lstat, mkdir, readFile, readdir, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 import { writeTextAtomic } from "@actalk/inkos-core";
 import { appendTarEntry } from "../lib/tar-write.js";
 
@@ -398,6 +399,18 @@ export async function runBackupImport(
       if (isManifestEntry(entry.name)) continue;
       const target = join(root, restoreName(entry.name));
       await mkdir(join(target, ".."), { recursive: true });
+      // R95/1733 号：sqlite 主库写回前清目标位置的旧附属文件——包内库是快照
+      // 产物（自洽单文件），旧 -wal/-shm 残留会让下一次连接把陈旧日志恢复进
+      // 新库（写回前清：写回后清存在连接窗口；与 Rust 写回循环同位同语义）。
+      const targetName = target.split(/[\\/]/).pop() ?? "";
+      if (
+        targetName.endsWith(".db") &&
+        !targetName.endsWith(".db-wal") &&
+        !targetName.endsWith(".db-shm")
+      ) {
+        await unlink(target + "-wal").catch(() => undefined);
+        await unlink(target + "-shm").catch(() => undefined);
+      }
       // 955 号：恢复是覆盖写——撕裂=毁掉现有文件换成残缺恢复件，原子替换
       // （镜像 Rust 779 号 write_file_atomic_sync；954 前 TS 腿直写 writeFile）。
       await writeTextAtomic(target, entry.bytes);
@@ -470,4 +483,143 @@ export async function listBackupSnapshots(root: string): Promise<Array<{ name: s
   }
   items.sort((a, b) => compareSnapshotNames(b.name, a.name));
   return items;
+}
+
+
+// ── R95/1733 号：SQLite 快照化备份与滚动库快照（Rust utils/db_snapshot.rs 镜像）──
+
+/** 判定文件名是否 sqlite 主库文件（`.db` 结尾且非 `-wal`/`-shm` 附属）。 */
+export function isSqliteMainDb(fileName: string): boolean {
+  return fileName.endsWith(".db") && !fileName.endsWith(".db-wal") && !fileName.endsWith(".db-shm");
+}
+
+/** 单库快照：源库在线备份 API → 目标单文件（只读连接；WAL 活跃下字节拷贝是撕裂拷贝）。 */
+export async function snapshotSqliteDb(source: string, target: string): Promise<void> {
+  const { mkdir } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
+  await mkdir(dirname(target), { recursive: true });
+  const sourceDb = new DatabaseSync(source, { readOnly: true });
+  try {
+    await sqliteBackup(sourceDb, target);
+  } finally {
+    sourceDb.close();
+  }
+}
+
+async function walkDbFiles(dir: string, out: string[]): Promise<void> {
+  const children = await readdir(dir, { withFileTypes: true }).catch(() => null);
+  for (const child of children ?? []) {
+    const path = join(dir, child.name);
+    if (child.isDirectory()) {
+      await walkDbFiles(path, out);
+    } else if (
+      child.name.endsWith(".db") ||
+      child.name.endsWith(".db-wal") ||
+      child.name.endsWith(".db-shm")
+    ) {
+      out.push(path);
+    }
+  }
+}
+
+/**
+ * staging 后处理：`.db` 主库用在线备份 API 从源库重新快照（覆盖字节拷贝
+ * 产物）；`*.db-wal`/`*.db-shm` 从包剔除。单库失败保留字节拷贝（次优仍
+ * 可用）。backup() 不可用（Node <22.16）→ 全部保留字节拷贝并计数告警。
+ */
+export async function snapshotStagingDatabases(
+  root: string,
+  staging: string,
+): Promise<{ snapshotted: number; dropped: number }> {
+  let snapshotted = 0;
+  let dropped = 0;
+  const files: string[] = [];
+  await walkDbFiles(staging, files);
+  const backupAvailable = typeof sqliteBackup === "function";
+  for (const stagingDb of files) {
+    const fileName = stagingDb.split(/[\\/]/).pop() ?? "";
+    if (!isSqliteMainDb(fileName)) {
+      await rm(stagingDb, { force: true }).catch(() => undefined);
+      dropped += 1;
+      continue;
+    }
+    if (!backupAvailable) continue;
+    const relative = stagingDb.slice(staging.length + 1);
+    const sourceDb = join(root, relative);
+    try {
+      if ((await stat(sourceDb).then(() => true).catch(() => false))) {
+        await snapshotSqliteDb(sourceDb, stagingDb);
+        snapshotted += 1;
+      }
+    } catch {
+      // 快照失败保留字节拷贝产物——不阻断导出
+    }
+  }
+  return { snapshotted, dropped };
+}
+
+/** 用户数据库清单（滚动快照范围）：worlds 互动叙事库 + works 故事记忆。 */
+export async function collectUserDbPaths(root: string): Promise<string[]> {
+  const out: string[] = [];
+  const worldEntries = await readdir(join(root, "worlds"), { withFileTypes: true }).catch(() => []);
+  for (const world of worldEntries) {
+    if (!world.isDirectory()) continue;
+    const runEntries = await readdir(join(root, "worlds", world.name, "runs"), { withFileTypes: true }).catch(() => []);
+    for (const run of runEntries) {
+      if (!run.isDirectory()) continue;
+      const playDb = join(root, "worlds", world.name, "runs", run.name, "play.db");
+      if (await stat(playDb).then(() => true).catch(() => false)) out.push(playDb);
+    }
+  }
+  const workEntries = await readdir(join(root, "works"), { withFileTypes: true }).catch(() => []);
+  for (const work of workEntries) {
+    if (!work.isDirectory()) continue;
+    const memoryDb = join(root, "works", work.name, "source", "story", "memory.db");
+    if (await stat(memoryDb).then(() => true).catch(() => false)) out.push(memoryDb);
+  }
+  return out;
+}
+
+/** 毫秒 → UTC 紧凑日期 YYYYMMDD（toISOString UTC 语义，与 Rust civil 算法同值）。 */
+export function utcDateCompact(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10).replaceAll("-", "");
+}
+
+/** 快照保留份数（施工图：最近两份）。 */
+export const DB_SNAPSHOT_KEEP = 2;
+
+/**
+ * 每日至多一次的滚动快照：`.inkos/backups/db-snapshots/<YYYYMMDD>/<slug>.db`。
+ * 当日目录已存在 → 跳过；写完按目录名保留最近两份。返回诊断描述。
+ */
+export async function writeDailyDbSnapshots(root: string, nowMs: number): Promise<string> {
+  const dir = join(root, ".inkos", "backups", "db-snapshots");
+  const today = utcDateCompact(nowMs);
+  const todayDir = join(dir, today);
+  if (await stat(todayDir).then(() => true).catch(() => false)) {
+    return `db-snapshots ${today}: skipped (snapshot for today already exists)`;
+  }
+  await mkdir(todayDir, { recursive: true });
+  let written = 0;
+  let failed = 0;
+  for (const dbPath of await collectUserDbPaths(root)) {
+    const relative = dbPath.slice(root.length + 1).split(/[\\/]/).join("__");
+    const target = join(todayDir, relative);
+    try {
+      await snapshotSqliteDb(dbPath, target);
+      written += 1;
+    } catch {
+      failed += 1;
+      await rm(target, { force: true }).catch(() => undefined);
+    }
+  }
+  const dayDirs = (await readdir(dir).catch(() => []))
+    .filter((name) => /^\d{8}$/.test(name))
+    .sort();
+  const keepCount = Math.max(0, dayDirs.length - DB_SNAPSHOT_KEEP);
+  let removed = 0;
+  for (const stale of dayDirs.slice(0, keepCount)) {
+    if (await rm(join(dir, stale), { recursive: true }).then(() => true).catch(() => false)) removed += 1;
+  }
+  return `db-snapshots ${today}: wrote ${written} (failed ${failed}), rotated ${removed} old`;
 }

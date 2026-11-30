@@ -231,7 +231,13 @@ import { analyzeSensitiveWords } from "@actalk/inkos-core";
 import { BUILTIN_PROMPT_PACKS, BUILTIN_PROMPTS } from "@actalk/inkos-core/prompts/builtin-prompts-data";
 import { access, appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
-import { listBackupSnapshots, runBackupImport, runBackupRollback } from "./backup-snapshot.js";
+import {
+  listBackupSnapshots,
+  runBackupImport,
+  runBackupRollback,
+  snapshotStagingDatabases,
+  writeDailyDbSnapshots,
+} from "./backup-snapshot.js";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSafeBookId } from "./safety.js";
 import { analyzeStyleFingerprint } from "./style-fingerprint.js";
@@ -6922,8 +6928,21 @@ function yamlScalar(value: unknown): string {
       return c.json({ fts: [], semantic: [], fused: [], mode: "fts5-fallback" });
     }
     const core = await import("@actalk/inkos-core");
-    const { LocalSearchIndex, createEmbeddingClient, topKBySimilarity, reciprocalRankFusion } = core;
-    const searchIndex = new LocalSearchIndex(dbPath);
+    const { LocalSearchIndex, createEmbeddingClient, topKBySimilarity, reciprocalRankFusion, isSqliteCorruptionMessage, DB_INTEGRITY_GUIDE_MESSAGE } = core;
+    // R95/1733 号：memory.db 是用户库——打开损坏不自动修，包装引导文案
+    // （双腿同文）指向备份恢复；其他错误原样冒泡（500 形态不变）。
+    let searchIndex: InstanceType<typeof LocalSearchIndex>;
+    try {
+      searchIndex = new LocalSearchIndex(dbPath);
+    } catch (error) {
+      if (isSqliteCorruptionMessage(String(error))) {
+        throw new Error(
+          DB_INTEGRITY_GUIDE_MESSAGE + " (database: " + dbPath + ")",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     try {
       const fts = searchIndex.search(query, { scope: "story-memory", limit: k * 2 });
       const ftsRanked = fts.map((hit, index) => ({ id: hit.id, rank: index + 1 }));
@@ -7098,6 +7117,19 @@ function yamlScalar(value: unknown): string {
     if (includeSessions && (await access(join(root, "sessions")).then(() => true).catch(() => false))) {
       await cp(join(root, "sessions"), join(staging, "sessions"), { recursive: true, filter: withoutTrash });
     }
+    // R95/1733 号：备份走快照——staging 内 `.db` 用 node:sqlite backup()
+    // 从源库重新快照（WAL 活跃下字节拷贝是撕裂拷贝，包内库丢最近事务；
+    // Node <22.16 无 backup() → 运行时探测后保留字节拷贝并计数），同时剔
+    // 除 `*.db-wal`/`*.db-shm`。单库失败保留字节拷贝，不阻断导出（Rust 腿
+    // backup_routes run_export 同位同语义）。
+    try {
+      const { snapshotted, dropped } = await snapshotStagingDatabases(root, staging);
+      if (snapshotted > 0 || dropped > 0) {
+        console.log(`[studio] backup: ${snapshotted} sqlite db(s) snapshotted, ${dropped} sidecar file(s) dropped`);
+      }
+    } catch (error) {
+      console.warn(`[studio] backup: staging db snapshot pass failed:`, error instanceof Error ? error.message : error);
+    }
     let fileCount = 0;
     let totalBytes = 0;
     for (const file of await listArchiveFiles(staging)) {
@@ -7118,6 +7150,14 @@ function yamlScalar(value: unknown): string {
     );
     const archive = gzipSync(await buildTarArchive(staging, "inkos-backup"));
     await rm(staging, { recursive: true, force: true });
+    // R95/1733 号：滚动库快照——导出成功即对用户数据库另留最近两份独立
+    // 快照（每日至多一次）。失败不阻断导出（warn 一条；Rust 同位）。
+    try {
+      const message = await writeDailyDbSnapshots(root, Date.now());
+      if (!message.includes("skipped")) console.log(`[studio] backup: ${message}`);
+    } catch (error) {
+      console.warn(`[studio] backup: rolling db snapshots failed:`, error instanceof Error ? error.message : error);
+    }
     return new Response(new Uint8Array(archive), {
       headers: {
         "Content-Type": "application/gzip",

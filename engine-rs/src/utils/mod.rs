@@ -29,6 +29,8 @@ pub mod context_lens;
 pub mod context_ranker;
 pub mod context_source_tier;
 pub mod crash_hook;
+pub mod db_integrity;
+pub mod db_snapshot;
 pub mod deconstruction;
 pub mod detection_insights;
 pub mod diag_log;

@@ -40,11 +40,24 @@ pub struct PlayGraphDb {
 }
 
 /// 工厂（createPlayDB 后端选择）：play.db 存在 → sqlite 读写；否则文件。
+/// R95/1733 号：用户库打开即检——损坏类错误不自动修，包装引导文案（双腿
+/// 同文，DB_INTEGRITY_GUIDE_MESSAGE）指向备份恢复；其他错误原样透出。
 pub fn open_play_graph_db(run_dir: &Path) -> Result<PlayGraphDb, String> {
     let sqlite_path = run_dir.join("play.db");
     if sqlite_path.is_file() {
-        let conn = rusqlite::Connection::open(&sqlite_path).map_err(|e| e.to_string())?;
-        ensure_sqlite_schema(&conn)?;
+        let open_result = rusqlite::Connection::open(&sqlite_path)
+            .map_err(|e| e.to_string())
+            .and_then(|conn| match ensure_sqlite_schema(&conn) {
+                Ok(()) => Ok(conn),
+                Err(message) => Err(message),
+            })
+            .map_err(|message| {
+                crate::utils::db_integrity::user_db_open_error(
+                    &sqlite_path.to_string_lossy(),
+                    &message,
+                )
+            });
+        let conn = open_result?;
         Ok(PlayGraphDb {
             backend: Backend::Sqlite { conn },
         })

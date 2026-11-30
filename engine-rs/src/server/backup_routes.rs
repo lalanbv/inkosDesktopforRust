@@ -267,6 +267,26 @@ pub fn run_export(
         return Err(error);
     }
 
+    // R95/1733 号：备份走快照——staging 内 `.db` 用在线备份 API 从源库
+    // 重新快照（WAL 活跃下字节拷贝是撕裂拷贝，包内库丢最近事务）；同时
+    // 剔除 `*.db-wal`/`*.db-shm`（快照产物自洽，旧附属文件还原时混进新库）。
+    // 单库失败保留字节拷贝产物（次优仍可用），不阻断导出。
+    match crate::utils::db_snapshot::snapshot_staging_databases(root, &staging) {
+        Ok((snapshotted, dropped)) => {
+            if snapshotted > 0 || dropped > 0 {
+                tracing::info!(
+                    target: "request_log",
+                    snapshotted,
+                    dropped_sidecars = dropped,
+                    "backup: sqlite databases snapshotted via online backup API"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(target: "request_log", error = %error, "backup: staging db snapshot pass failed");
+        }
+    }
+
     let mut files = Vec::new();
     if list_archive_files(&staging, "", &mut files).is_err() {
         let _ = std::fs::remove_dir_all(&staging);
@@ -342,6 +362,22 @@ pub fn run_export(
         }
     };
     let _ = std::fs::remove_dir_all(&staging);
+    // R95/1733 号：滚动库快照——导出成功即对用户数据库另留最近两份独立
+    // 快照（每日至多一次）。失败不阻断导出（warn 一条）。
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    match crate::utils::db_snapshot::write_daily_db_snapshots(root, now_ms) {
+        Ok(message) => {
+            if !message.contains("skipped") {
+                tracing::info!(target: "request_log", "{message}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(target: "request_log", error = %error, "backup: rolling db snapshots failed");
+        }
+    }
     tar_buffer
 }
 
@@ -697,6 +733,16 @@ fn run_import_with_clock(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        // R95/1733 号：sqlite 主库写回前清目标位置的旧附属文件——包内库是
+        // 快照产物（自洽单文件），旧 `-wal`/`-shm` 残留会让下一次连接把
+        // 陈旧日志恢复进新库（写回前清：写回后清存在连接窗口）。
+        let target_name = target.file_name().map(|n| n.to_string_lossy().to_string());
+        if let Some(name) = target_name {
+            if name.ends_with(".db") && !name.ends_with(".db-wal") && !name.ends_with(".db-shm") {
+                let _ = std::fs::remove_file(target.with_file_name(format!("{name}-wal")));
+                let _ = std::fs::remove_file(target.with_file_name(format!("{name}-shm")));
+            }
+        }
         // 779 号：恢复是覆盖写——撕裂=毁掉现有文件换成残缺恢复件，原子替换。
         crate::utils::atomic_file_set::write_file_atomic_sync(&target, &entry.bytes)
             .map_err(|e| e.to_string())?;
@@ -1016,6 +1062,76 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R95/1733 号：导出快照语义集成夹具——hot WAL（autocheckpoint=0、写
+    /// 连接保持打开）下导出的包内库必须含导出前已提交的全部行（在线备份
+    /// API 快照语义）且 quick_check 通过、附属文件不进包。**必红语义本体**：
+    /// 改回字节拷贝（摘 snapshot pass）时主文件缺 wal 行 → count 断言红。
+    #[test]
+    fn export_snapshot_survives_hot_wal_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let play_db = root
+            .join("worlds")
+            .join("w1")
+            .join("runs")
+            .join("main")
+            .join("play.db");
+        std::fs::create_dir_all(play_db.parent().unwrap()).unwrap();
+        let writer = rusqlite::Connection::open(&play_db).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        writer
+            .execute_batch("CREATE TABLE t (v TEXT NOT NULL);")
+            .unwrap();
+        for i in 0..30 {
+            writer
+                .execute("INSERT INTO t VALUES (?1)", [format!("row-{i}")])
+                .unwrap();
+        }
+        // 夹具自检：字节拷贝（主文件）确实缺 wal 内容——这是快照语义要防的撕裂形态。
+        let byte_copy = dir.path().join("byte-copy.db");
+        std::fs::copy(&play_db, &byte_copy).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&byte_copy).unwrap();
+            let copied: Result<i64, _> =
+                conn.query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0));
+            assert!(
+                copied.is_err() || copied.unwrap_or(-1) == 0,
+                "夹具前置失败：主文件不应含 wal 内容"
+            );
+        }
+
+        let archive = run_export(&root, false, false).expect("export");
+        let (entries, _rejected) = parse_archive(&archive).unwrap();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name == "inkos-backup/worlds/w1/runs/main/play.db")
+            .expect("play.db must be in archive");
+        let extracted = dir.path().join("extracted.db");
+        std::fs::write(&extracted, &entry.bytes).unwrap();
+        let conn = rusqlite::Connection::open_with_flags(
+            &extracted,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .expect("包内库可读");
+        assert!(
+            count >= 30,
+            "包内库必须含导出前已提交的全部行（快照语义），实际 {count}"
+        );
+        let check: String = conn
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .expect("quick_check");
+        assert_eq!(check, "ok");
+        assert!(
+            entries.iter().all(|entry| !entry.name.ends_with(".db-wal")),
+            "sqlite 附属文件不得进包"
+        );
+        drop(writer);
+    }
 
     fn temp_root() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();

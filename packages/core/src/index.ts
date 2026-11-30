@@ -200,6 +200,16 @@ export {
 } from "./utils/proxy-fetch.js";
 export { assertSafeBookId, deriveBookIdFromTitle, isSafeBookId } from "./utils/book-id.js";
 export { sanitizeErrorText, REDACTED, DEFAULT_MAX_ERROR_CHARS } from "./utils/sanitize-error.js";
+// R95/1733 号：数据库性质分类与损坏处置决定（备份快照化/打开即检消费）。
+export {
+  classifyDbKind,
+  decideCorruptionAction,
+  isSqliteCorruptionMessage,
+  DB_INTEGRITY_GUIDE_MESSAGE,
+  isolatedDbPath,
+  type CorruptionAction,
+  type DbKind,
+} from "./state/db-integrity.js";
 // 707 号：series 域回收——R20/390 号契约真源（Rust series_canon.rs 1:1 镜像）。
 export { SERIES_CANON_VERSION, isValidSeriesId, parseSeriesCanonFile, type SeriesCanonFile } from "./utils/series-canon.js";
 export { safeChildPath } from "./utils/path-safety.js";

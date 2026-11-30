@@ -405,6 +405,42 @@ tasklist /FI "IMAGENAME eq inkos-desktop.exe"   # Windows
 
 ## 数据问题
 
+### 数据库完整性与备份（R95/1733 号）
+
+应用的数据面有三类 SQLite 库，损坏后的处置**按性质分流**（打开即检自动执行）：
+
+| 库 | 位置 | 性质 | 损坏后行为 |
+| --- | --- | --- | --- |
+| 互动叙事库 | `worlds/<w>/runs/<r>/play.db` | **用户数据**（逐轮生成累积） | 不自动修——错误文案引导从备份恢复 |
+| 故事记忆 | `works/<w>/source/story/memory.db` | **用户数据**（创作上下文） | 同上 |
+| 检索索引 | `.inkos/retrieval.db` | **派生可重建**（works 全文的 FTS5 投影） | 自动隔离旧库（改名 `*.corrupt-<时间戳>`，不删除）并重建索引 |
+
+用户库的引导文案：`Data integrity check failed for this database. Your data was NOT
+modified automatically. Restore from a backup to recover.`——看到此文案请从
+**备份恢复**（设置 → 备份）找回最近可用版本。
+
+**备份包里的库是快照产物**（R95 起两腿同语义）：导出备份时对包内 `.db` 走
+SQLite 在线备份接口（Rust rusqlite `backup` / Node `node:sqlite` `backup()`，
+Node 版本过低时回退字节拷贝），产物是自洽单文件、不再连带 `-wal`/`-shm`
+预写日志；**恢复（导入）时应用会先清掉目标位置的旧日志文件**再写回——旧日志
+混进新库会把陈旧事务「恢复」回来。
+
+**滚动库快照**：每次导出备份成功后，用户数据库另留最近两份独立快照
+（每日至多一次），落 `<项目根>/.inkos/backups/db-snapshots/<YYYYMMDD>/`——
+包内备份是「导出时刻」单点，滚动快照给「最近两日」时间梯度（单点损坏时仍有
+前一日可退）。手工恢复某一份：把对应 `.db` 文件复制回原路径（**先删原路径的
+`-wal`/`-shm`**）。
+
+**知识入库三条**（SQLite 官方文档口径）：
+
+1. `PRAGMA synchronous = NORMAL` 只在**预写日志（WAL）模式**下安全——回滚
+   日志模式下 NORMAL 意味着掉电可能损坏库；应用两侧库均运行在 WAL 模式。
+2. WAL 检查点期间的写锁冲突要配**忙等待**（`busy_timeout`）——应用两腿均设
+   5000ms；手写脚本操作这些库时同样建议先设。
+3. **同步盘托管工程目录有风险**（OneDrive/iCloud Drive 等）：同步器对
+   `-wal`/`-shm` 的半写状态会造成库损坏，且可能与应用的原子写竞争。建议把
+   工程目录放在本地盘、用应用自带的备份/恢复做迁移。
+
 ### 项目损坏无法打开
 
 **诊断与修复**：

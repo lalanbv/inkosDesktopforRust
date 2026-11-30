@@ -612,9 +612,42 @@ pub async fn retrieve_materials(
         .map(|purpose| vec![format!("material:{purpose}")])
         .unwrap_or_default();
     let hits = tokio::task::spawn_blocking(move || {
-        let index =
-            crate::utils::local_search::LocalSearchIndex::new(&index_path.to_string_lossy())
-                .ok()?;
+        // R95/1733 号：派生库打开即检——retrieval.db 是 works 全文的 FTS5
+        // 投影（派生可重建）。打开/迁移失败 → 按性质分类处置：旧库改名
+        // 隔离（corrupt-<毫秒>，隔离不删除）后重开一次；重建由随后的
+        // replace_scope 全量写回完成。诊断一条（隔离动作可观测）。
+        let open_index =
+            || crate::utils::local_search::LocalSearchIndex::new(&index_path.to_string_lossy());
+        let index = match open_index() {
+            Ok(index) => Some(index),
+            Err(open_error) => {
+                let kind = crate::utils::db_integrity::classify_db_kind(".inkos/retrieval.db");
+                if crate::utils::db_integrity::decide_corruption_action(kind)
+                    == crate::utils::db_integrity::CorruptionAction::IsolateRebuild
+                {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let isolated =
+                        crate::utils::db_integrity::isolate_derived_db(&index_path, now_ms);
+                    tracing::warn!(
+                        target: "request_log",
+                        isolated_path = ?isolated,
+                        error = %open_error,
+                        "retrieval.db 打开失败：旧库已隔离并重建（派生库，重建不丢用户数据）"
+                    );
+                    open_index().ok()
+                } else {
+                    None
+                }
+            }
+        };
+        let index = match index {
+            Some(index) => index,
+            // 打开与隔离重建都失败 → 空（原 765 号「打开失败 → 空」语义）。
+            None => return None,
+        };
         let _ = index.replace_scope(MATERIAL_SCOPE, &documents_for_index);
         Some(index.search(
             &query_for_index,
