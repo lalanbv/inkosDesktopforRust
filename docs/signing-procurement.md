@@ -97,3 +97,28 @@ INKOS_ENGINE_PUBKEY=d4e5f6... cargo build --release
 | `gen-keypair` | `src-tauri/examples/gen-keypair.rs` | 生成密钥对（发布方本地） |
 | `sign-bundle` | `src-tauri/src/bin/sign-bundle.rs` | 签 bundle（发布方本地发版时手动调用） |
 | `sig::verify` | `src-tauri/src/updater/sig.rs` | 客户端验证（运行时） |
+
+
+## 七、壳更新件产出三步（R97/1739 号；tauri-plugin-updater 通道）
+
+> 壳通道（`tauri.conf.json` `plugins.updater`）与上文的 engine 通道独立。
+> R97 起配置已开 `bundle.createUpdaterArtifacts: true`——`tauri build` 的
+> bundle 步骤会产出壳更新件（`*.app.tar.gz` / `*.nsis.zip` / `*.msu`）与
+> 对应 `.sig`，并生成可上传的 `latest.json` 清单。
+
+1. **构建（需签名私钥）**：`TAURI_SIGNING_PRIVATE_KEY` 环境变量注入私钥
+   （勿写命令行字面量；`tauri dev` 不走 bundle，开发期无需私钥）。
+2. **上传**：更新件 + `.sig` + `latest.json` 三件同传 release 附件（
+   `endpoints` 指向 `releases/latest/download/latest.json`——路径固定，
+   latest release 替换即生效）。
+3. **核验**：`node scripts/release-check.mjs --tag vX.Y.Z --artifacts-dir
+   <产物目录>`——版本三处一致 / 更新件与签名存在 / 清单必填键（version、
+   notes、pub_date、platforms.*.{signature,update_url}）/ 端点 HTTPS /
+   签名未截断。版本真源=根 `package.json`，壳两处经
+   `node scripts/sync-versions.mjs` 同步（门禁 check-versions 腿常驻）。
+
+**WebView2 安装模式**：已设 `embedBootstrapper`（内嵌引导，安装包增大约
+1.8MB）——默认的下载引导程序需联网，国内网络易失败。
+
+**密钥位置口径**：私钥只走环境变量或系统钥匙串；源码、文档、测试零凭据
+字面量（本文件只描述流程不含密钥）。

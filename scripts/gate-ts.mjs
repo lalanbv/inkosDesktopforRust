@@ -47,6 +47,10 @@ const steps = [
   // （离线跑快照；基线只许收缩；改一个窗口值即红）。快照刷新=手动
   // `node scripts/model-catalog-diff.mjs --fetch`（外网），门禁不联网。
   ["model-catalog-diff", ["node", ["scripts/model-catalog-diff.mjs"]]],
+  // R97（1739 号）：版本三处一致守卫（根 package.json 真源 vs 壳两处——
+  // 施工图验收「门禁里新增一项版本三处一致」；0.1s 纯读）。--check 只校
+  // 验不写盘，不一致 exit 1。
+  ["check-versions", ["node", ["scripts/sync-versions.mjs", "--check"]]],
   ...(fast
     ? []
     : [
