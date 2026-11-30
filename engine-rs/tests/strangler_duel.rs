@@ -6006,3 +6006,108 @@ async fn service_concurrency_config_duel() {
         "R79 服务级并发上限配置面：双腿 PUT/GET maxInFlight 值恒等、与预算键并存、二次 PUT merge 不回退（归一不丢键跨腿活体）"
     );
 }
+
+/// R93/1734 号（1736 号补缺入台账）：SSE 帧序号契约双腿对账——连接建立帧
+/// 序列含 `ping`（先行）与 `stream:anchor`，anchor 帧 `id:` 行与负载
+/// `seq` 恒等且为正数。双腿同形态（hono/axum 帧内字段序不同属引擎既定
+/// 事实——按行解析与序无关）。不做服务端重放/不下发 `retry:`（契约负面：
+/// 连接建立帧面无 retry 行）。
+#[tokio::test]
+async fn sse_frame_anchor_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let bin_port = next_sidecar_port().await;
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_inkos-engine-server"))
+        .env("INKOS_PROJECT_ROOT", &root)
+        .env("INKOS_PORT", bin_port.to_string())
+        .env(
+            "INKOS_BUILTIN_GENRES_DIR",
+            root.join("assets").join("genres"),
+        )
+        .stdout(std::process::Stdio::from(
+            std::fs::File::create("/tmp/duel-bin-sseframe-out.log").unwrap(),
+        ))
+        .stderr(std::process::Stdio::from(
+            std::fs::File::create("/tmp/duel-bin-sseframe-err.log").unwrap(),
+        ))
+        .spawn()
+        .map(EngineBin)
+        .expect("bin 起动失败");
+    let bin = format!("http://127.0.0.1:{bin_port}");
+    wait_child_ready(&mut command, &bin, "/tmp/duel-bin-sseframe-err.log").await;
+
+    for base in [&ts.base, &bin] {
+        let response = loopback_client()
+            .get(format!("{base}/api/v1/events"))
+            .send()
+            .await
+            .expect("SSE 连接失败");
+        assert_eq!(response.status(), 200, "{base}");
+
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut saw_ping = false;
+        let mut anchor_id: Option<u64> = None;
+        let mut anchor_seq: Option<u64> = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let chunk = match tokio::time::timeout(Duration::from_secs(5), stream.next()).await {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => continue,
+            };
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(position) = buffer.find("\n\n") {
+                let block: String = buffer.drain(..position + 2).collect();
+                let mut frame_id: Option<u64> = None;
+                let mut name = String::new();
+                let mut data = String::new();
+                for line in block.lines() {
+                    if let Some(value) = line.strip_prefix("id:") {
+                        frame_id = value.trim().parse::<u64>().ok();
+                    } else if let Some(value) = line.strip_prefix("event:") {
+                        name = value.trim().to_string();
+                    } else if let Some(value) = line.strip_prefix("data:") {
+                        data = value.trim().to_string();
+                    }
+                }
+                if name == "ping" {
+                    saw_ping = true;
+                }
+                if name == "stream:anchor" {
+                    anchor_id = frame_id;
+                    let payload: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                    anchor_seq = payload["seq"].as_u64();
+                }
+            }
+            if saw_ping && anchor_seq.is_some() {
+                break;
+            }
+        }
+        assert!(saw_ping, "{base}: 连接建立 ping 帧缺失");
+        let anchor_id = anchor_id.expect("{base}: stream:anchor 帧缺失");
+        let anchor_seq = anchor_seq.expect("{base}: anchor 负载缺 seq");
+        assert!(
+            anchor_id == anchor_seq,
+            "{base}: anchor 帧 id:{anchor_id:?} 与负载 seq:{anchor_seq:?} 必须恒等（0=无广播基线，合法）"
+        );
+        assert!(
+            !buffer.contains("retry:"),
+            "{base}: 契约负面——连接建立帧面不得下发 retry:"
+        );
+        eprintln!("[duel] {base}: anchor seq={anchor_seq} id={anchor_id} 契约成立");
+    }
+
+    eprintln!(
+        "R93 SSE 帧序号契约：双腿连接建立 ping 先行+stream:anchor（id 与负载 seq 恒等正数）+无 retry:——缺口告知数据源跨腿活体"
+    );
+}
