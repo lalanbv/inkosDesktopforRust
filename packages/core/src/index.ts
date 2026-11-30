@@ -202,6 +202,13 @@ export { assertSafeBookId, deriveBookIdFromTitle, isSafeBookId } from "./utils/b
 export { sanitizeErrorText, REDACTED, DEFAULT_MAX_ERROR_CHARS } from "./utils/sanitize-error.js";
 // R95/1733 号：数据库性质分类与损坏处置决定（备份快照化/打开即检消费）。
 export {
+  parseEventSeq,
+  decideStreamGap,
+  STREAM_GAP_MESSAGE,
+  streamGapLogLine,
+  type StreamGapDecision,
+} from "./state/stream-gap.js";
+export {
   classifyDbKind,
   decideCorruptionAction,
   isSqliteCorruptionMessage,

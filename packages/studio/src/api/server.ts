@@ -1638,7 +1638,10 @@ interface StudioBookListSummary {
 
 // --- Event bus for SSE ---
 
-type EventHandler = (event: string, data: unknown) => void;
+// R93/1734 号：SSE 全局单调序号——每帧 `id:` 与 anchor/gap 公告号同源。
+// 进程内单调即可（跨重启由 task:snapshot / session replay 对齐）。
+let sseEventSeq = 0;
+type EventHandler = (event: string, data: unknown, seq: number) => void;
 const subscribers = new Set<EventHandler>();
 const bookCreateStatus = new Map<string, { status: "creating" | "error"; error?: string }>();
 // 985 号：写入面有界（cap 64 最旧逐出，contextMeterRegistry/引擎侧 984 同族）
@@ -1720,8 +1723,10 @@ interface ServiceProbeResult {
 }
 
 function broadcast(event: string, data: unknown): void {
+  sseEventSeq += 1;
+  const seq = sseEventSeq;
   for (const handler of subscribers) {
-    handler(event, data);
+    handler(event, data, seq);
   }
 }
 
@@ -4289,11 +4294,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.get("/api/v1/events", (c) => {
     return streamSSE(c, async (stream) => {
-      const handler: EventHandler = (event, data) => {
-        stream.writeSSE({ event, data: JSON.stringify(data) });
+      const handler: EventHandler = (event, data, seq) => {
+        // R93/1734 号：帧带 `id:`（全局单调序号）——客户端缺口计算数据源。
+        stream.writeSSE({ id: String(seq), event, data: JSON.stringify(data) });
       };
       subscribers.add(handler);
       await stream.writeSSE({ event: "ping", data: "" });
+      // R93/1734 号：连接建立发 `stream:anchor`（当前公告号）——客户端用
+      // 它与本端已见号做缺口计算（首连=基线，重连=缺口判定）。不做服务端
+      // 重放（缺口只告知）；不下发 `retry:`。TS 腿无积压队列（subscribers
+      // 同步遍历），`stream:gap` 帧仅 Rust 腿产生——客户端缺口判定主要走
+      // anchor 对比路径。
+      await stream.writeSSE({
+        id: String(sseEventSeq),
+        event: "stream:anchor",
+        data: JSON.stringify({ seq: sseEventSeq }),
+      });
       const sessionId = c.req.query("sessionId");
       if (sessionId) {
         const task = await loadReconciledTaskSnapshot(sessionId);

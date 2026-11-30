@@ -82,6 +82,7 @@ pub mod series_canon;
 pub mod source_text;
 pub mod spot_fix_patches;
 pub mod story_markdown;
+pub mod stream_gap;
 pub mod style_feature_engine;
 pub mod tension_curve;
 pub mod text_diff;

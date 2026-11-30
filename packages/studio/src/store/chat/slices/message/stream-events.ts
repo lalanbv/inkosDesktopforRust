@@ -1,4 +1,5 @@
 import type { StateCreator } from "zustand";
+import { streamGapLogLine } from "@actalk/inkos-core/state/stream-gap";
 import type { ChatStore, Message, MessageActions, MessagePart, PipelineStage, ToolExecution } from "../../types";
 import { shouldRefreshSidebarForTool } from "../../message-policy";
 import { tr } from "../../../../lib/app-language";
@@ -592,6 +593,31 @@ export function attachSessionStreamListeners({
           const messages = executionId
             ? updateToolPartById(runtime.messages, executionId, appendLog)
             : updateLatestRunningToolMessage(runtime.messages, appendLog);
+          return messages ? { messages } : {};
+        }),
+      }));
+    } catch {
+      // ignore
+    }
+  });
+
+  // R93/1734 号：`stream:gap`（服务端积压丢帧/anchor 缺口判定合成）——
+  // 任务卡日志区显示一行「事件流曾中断，已按快照对齐」。状态对齐由重连的
+  // task:snapshot / session replay 承担，缺口只影响增量事件（不重放）。
+  // 无运行中任务卡时 updateLatestRunningToolMessage 回 null → 零变化。
+  streamEs.addEventListener("stream:gap", (event: MessageEvent) => {
+    try {
+      const data = event.data ? JSON.parse(event.data) : null;
+      const skipped = typeof data?.skipped === "number" && data.skipped > 0 ? data.skipped : 0;
+      const message = streamGapLogLine(skipped);
+      flushTextDeltas();
+      set((state) => ({
+        sessions: updateSession(state.sessions, sessionId, (runtime) => {
+          const appendLog = (execution: ToolExecution): ToolExecution => ({
+            ...execution,
+            logs: appendBoundedToolLogs(execution.logs, [message]),
+          });
+          const messages = updateLatestRunningToolMessage(runtime.messages, appendLog);
           return messages ? { messages } : {};
         }),
       }));

@@ -1,0 +1,20 @@
+{
+  "comment": "R93/1734 号：SSE 序号解析与缺口计算——双端同读锁死（TS readFile / Rust include_str!）。",
+  "parseSeq": [
+    { "lastEventId": "42", "expected": 42 },
+    { "lastEventId": "", "expected": 0 },
+    { "lastEventId": "abc", "expected": 0 },
+    { "lastEventId": "-3", "expected": 0 },
+    { "lastEventId": "7.9", "expected": 7 }
+  ],
+  "gapDecisions": [
+    { "localSeen": 0, "announcedSeq": 5, "missed": 0, "isFirstConnect": true },
+    { "localSeen": 1, "announcedSeq": 5, "missed": 4, "isFirstConnect": false },
+    { "localSeen": 5, "announcedSeq": 5, "missed": 0, "isFirstConnect": false },
+    { "localSeen": 9, "announcedSeq": 5, "missed": 0, "isFirstConnect": false }
+  ],
+  "gapLogLines": [
+    { "skipped": 3, "expected": "事件流曾中断，已按快照对齐（丢弃 3 条）" },
+    { "skipped": 0, "expected": "事件流曾中断，已按快照对齐" }
+  ]
+}

@@ -15,17 +15,25 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
 use tokio::sync::{broadcast, watch};
 
-/// 事件通道承载单元（事件名 + JSON 负载）。
+/// 事件通道承载单元（事件名 + JSON 负载 + 全局单调序号）。
+///
+/// R93/1734 号：`seq` 由 hub 在广播时分配（进程内单调），帧写出为 SSE
+/// `id:` 字段——客户端用它与 `stream:anchor`/`stream:gap` 做缺口计算。
 #[derive(Debug, Clone)]
 pub struct SsePayload {
     pub event: String,
     pub data: String,
+    pub seq: u64,
 }
 
 /// 进程内广播总线（TS subscribers Set 的等价物）。
 #[derive(Clone)]
 pub struct BroadcastHub {
     sender: broadcast::Sender<SsePayload>,
+    /// 全局单调序号（R93/1734 号）：广播时分配，帧 `id:` 与 anchor/gap 的
+    /// 公告号同源。进程内单调即可（跨重启由 task:snapshot/session replay
+    /// 对齐，客户端以首连 anchor 为基线）。
+    seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// 优雅停机信号（172 号 W-B2）：独立 watch 通道而非广播特殊事件——
     /// broadcast 的 `RecvError::Closed` 依赖全部 sender drop（hub 被 Clone
     /// 持有永不发生）；且"流终结"是生命周期信号不是业务事件，语义分层。
@@ -36,7 +44,11 @@ impl Default for BroadcastHub {
     fn default() -> Self {
         let (sender, _) = broadcast::channel(256);
         let (shutdown, _) = watch::channel(false);
-        BroadcastHub { sender, shutdown }
+        BroadcastHub {
+            sender,
+            shutdown,
+            seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
     }
 }
 
@@ -47,10 +59,17 @@ impl BroadcastHub {
 
     /// 广播事件（无订阅者时静默——TS 同语义）。
     pub fn broadcast(&self, event: &str, data: &serde_json::Value) {
+        let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let _ = self.sender.send(SsePayload {
             event: event.to_string(),
             data: serde_json::to_string(data).unwrap_or_default(),
+            seq,
         });
+    }
+
+    /// 当前公告号（连接建立 `stream:anchor` 的取值源）。
+    pub fn current_seq(&self) -> u64 {
+        self.seq.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SsePayload> {
@@ -96,6 +115,14 @@ pub async fn events_handler(
     let stream = async_stream::stream! {
         // 连接建立即 ping（TS await stream.writeSSE({ event: "ping", data: "" })）。
         yield Ok(Event::default().event("ping").data(""));
+        // R93/1734 号：连接建立发 `stream:anchor`（当前公告号，帧 `id:` 同值）
+        // ——客户端用它与本端已见号做缺口计算（首连=基线，重连=缺口判定）。
+        // 不做服务端重放（缺口只告知）；不下发 `retry:`。
+        let anchor_seq = events.hub.current_seq();
+        yield Ok(Event::default()
+            .id(anchor_seq.to_string())
+            .event("stream:anchor")
+            .data(serde_json::json!({ "seq": anchor_seq }).to_string()));
 
         // task:snapshot（sessionId 存在时）。用对账读取（TS loadReconciledTaskSnapshot
         // 同款，174 号 W-C5）：running 快照若本进程无存活任务（引擎重启遗留），
@@ -117,7 +144,8 @@ pub async fn events_handler(
         // match 里，避免嵌套宏内 yield 的展开顺序问题）。
         enum Step {
             Event(SsePayload),
-            Ping,
+            /// 慢消费者被广播通道丢帧（携带丢弃条数——R93/1734 号 gap 告知）。
+            Gap(u64),
             Closed,
             Shutdown,
         }
@@ -127,7 +155,7 @@ pub async fn events_handler(
                 _ = shutdown_rx.changed() => Step::Shutdown,
                 result = receiver.recv() => match result {
                     Ok(payload) => Step::Event(payload),
-                    Err(broadcast::error::RecvError::Lagged(_)) => Step::Ping,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => Step::Gap(skipped),
                     Err(broadcast::error::RecvError::Closed) => Step::Closed,
                 },
             };
@@ -137,16 +165,36 @@ pub async fn events_handler(
                     // 路径先发的 engine:shutdown——biased 下它可能尚未被
                     // recv，不排空会丢帧），再终结流（EOF）。
                     while let Ok(payload) = receiver.try_recv() {
-                        yield Ok(Event::default().event(payload.event).data(payload.data));
+                        yield Ok(Event::default()
+                            .id(payload.seq.to_string())
+                            .event(payload.event)
+                            .data(payload.data));
                     }
                     break;
                 }
                 Step::Event(payload) => {
-                    yield Ok(Event::default().event(payload.event).data(payload.data));
+                    // R93/1734 号：帧带 `id:`（全局单调序号）——SSE 规范的
+                    // Last-Event-ID 面，客户端缺口计算的数据源。
+                    yield Ok(Event::default()
+                        .id(payload.seq.to_string())
+                        .event(payload.event)
+                        .data(payload.data));
                 }
-                Step::Ping => {
-                    // 慢消费者丢帧——发 ping 保活并继续。
-                    yield Ok(Event::default().event("ping").data(""));
+                Step::Gap(skipped) => {
+                    // R93/1734 号：慢消费者被广播通道丢帧（Lagged(n)=丢弃 n
+                    // 条）——改发 `stream:gap` 带丢弃条数后继续（原形态发
+                    // ping 静默丢帧，客户端无从得知增量缺口）。不重放。
+                    let gap_seq = events.hub.current_seq();
+                    tracing::warn!(
+                        target: "request_log",
+                        skipped,
+                        seq = gap_seq,
+                        "sse subscriber lagged: gap announced"
+                    );
+                    yield Ok(Event::default()
+                        .id(gap_seq.to_string())
+                        .event("stream:gap")
+                        .data(serde_json::json!({ "skipped": skipped }).to_string()));
                 }
                 Step::Closed => {
                     break;
@@ -202,6 +250,69 @@ mod tests {
         assert!(text.contains("event: ping"));
         assert!(text.contains("event: write:start"));
         assert!(text.contains("{\"bookId\":\"b1\"}"));
+        // R93/1734 号：连接建立 anchor 帧（当前公告号）+ 业务帧带 `id:`。
+        assert!(
+            text.contains("event: stream:anchor"),
+            "anchor 帧缺失: {text}"
+        );
+        assert!(text.contains("id: "), "帧须带 id: 字段: {text}");
+        assert!(text.contains("\"seq\":"), "anchor 负载含 seq: {text}");
+        // 业务帧必红断言：write:start 帧带 id（axum Event 输出序=id→event，
+        // 帧内相邻正则；变异摘 Event 臂 .id() 时本断言红——anchor 帧的 id
+        // 掩护不了业务帧）。
+        let write_start_frame = text
+            .split("\n\n")
+            .find(|frame| frame.contains("event: write:start"))
+            .expect("write:start frame present");
+        assert!(
+            write_start_frame.contains("id: "),
+            "业务帧必须带 id: 字段（Last-Event-ID 面）: {write_start_frame}"
+        );
+    }
+
+    /// R93/1734 号：seq 全局单调——两条广播分配连续递增号；hub 克隆共享
+    /// 同一计数器（Arc 语义，多消费者/多生产者一致）。
+    #[test]
+    fn hub_seq_is_monotonic_across_clones() {
+        let hub = Arc::new(BroadcastHub::new());
+        let cloned = hub.clone();
+        hub.broadcast("e", &serde_json::json!(1));
+        cloned.broadcast("e", &serde_json::json!(2));
+        hub.broadcast("e", &serde_json::json!(3));
+        assert_eq!(cloned.current_seq(), 3);
+        assert_eq!(hub.current_seq(), 3);
+    }
+
+    /// R93/1734 号：慢消费者丢帧 → `stream:gap` 帧带丢弃条数（积压告知，
+    /// 不重放）。制造形态：订阅者先挂起不消费，广播塞满通道（容量 256）
+    /// 后再消费——recv 返回 Lagged(n) → gap 帧。
+    #[tokio::test]
+    async fn lagged_subscriber_sees_stream_gap_frame() {
+        let hub = Arc::new(BroadcastHub::new());
+        let mut receiver = hub.subscribe();
+        // 塞满通道并溢出（256 容量 → 300 条广播使订阅者 lag）
+        for i in 0..300 {
+            hub.broadcast("write:delta", &serde_json::json!({ "i": i }));
+        }
+        let mut lagged_seen = None;
+        for _ in 0..310 {
+            match receiver.recv().await {
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    lagged_seen = Some(n);
+                    break;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+        let skipped = lagged_seen.expect("hot subscriber must lag");
+        assert!(skipped > 0, "丢弃条数必须为正");
+        // 流层语义：Step::Gap 臂发 stream:gap 帧（本测试直验 recv 层 lagged
+        // 形态；帧形态断言在 events 流测试与 gap 负载单测覆盖）。
+        assert_eq!(
+            crate::utils::stream_gap::stream_gap_log_line(skipped),
+            format!("事件流曾中断，已按快照对齐（丢弃 {skipped} 条）")
+        );
     }
 
     #[tokio::test]
