@@ -233,6 +233,65 @@ pub async fn export_manifest(
     (StatusCode::OK, Json(manifest)).into_response()
 }
 
+/// R84 批一/1745 号：全书与分章 AI 参与度估算报告（依据既有章版本来源标签，
+/// 非法 bookId 400 INVALID_BOOK_ID，书缺失 404 同 books/:id 文案，与 TS
+/// `GET /api/v1/books/:id/ai-provenance` 逐键同构）。
+pub async fn ai_provenance(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+) -> Response {
+    if !is_safe_book_id(&book_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": {
+                    "code": "INVALID_BOOK_ID",
+                    "message": format!("Invalid book ID: \"{book_id}\"")
+                }
+            })),
+        )
+            .into_response();
+    }
+    let book = runtime.state.load_book_config(&book_id).await;
+    let chapters = runtime.state.load_chapter_index(&book_id).await;
+    let (Ok(book), Ok(chapters)) = (book, chapters) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Book \"{book_id}\" not found") })),
+        )
+            .into_response();
+    };
+
+    let store = FsStateStore;
+    let book_dir = runtime
+        .state
+        .book_dir(&book_id)
+        .to_string_lossy()
+        .into_owned();
+    let mut chapter_sources: Vec<Vec<ChapterVersionSource>> = Vec::with_capacity(chapters.len());
+    for chapter in &chapters {
+        let sources = list_chapter_versions(&store, &book_dir, chapter.number)
+            .await
+            .map(|versions| versions.into_iter().map(|v| v.source).collect())
+            .unwrap_or_default();
+        chapter_sources.push(sources);
+    }
+    let inputs: Vec<crate::state::ai_provenance::ChapterProvenanceInput<'_>> = chapters
+        .iter()
+        .zip(chapter_sources.iter())
+        .map(
+            |(chapter, sources)| crate::state::ai_provenance::ChapterProvenanceInput {
+                number: chapter.number,
+                title: chapter.title.as_str(),
+                word_count: chapter.word_count as usize,
+                sources: sources.as_slice(),
+            },
+        )
+        .collect();
+    let report = crate::state::ai_provenance::build_ai_provenance_report(&book.title, &inputs);
+    (StatusCode::OK, Json(report)).into_response()
+}
+
 pub async fn book_detail(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
@@ -2848,6 +2907,104 @@ mod tests {
         assert_eq!(body["error"]["message"], "Invalid book ID: \"bad..id\"");
     }
 
+    /// R84 批一/1745 号：AI 参与度报告端点——200（三类章+字数加权+中性来源隔离）+
+    /// 404 书缺失 + 400 INVALID_BOOK_ID（与 TS `ai-provenance.test.ts` 同水位）。
+    #[tokio::test]
+    async fn ai_provenance_report_and_error_contracts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let book = root.join("books").join("b1");
+        let versions = book.join("chapters").join(".versions");
+        std::fs::create_dir_all(versions.join("0001")).unwrap();
+        std::fs::create_dir_all(versions.join("0002")).unwrap();
+        std::fs::create_dir_all(versions.join("0003")).unwrap();
+        std::fs::write(
+            book.join("book.json"),
+            r#"{"id":"b1","title":"人机共写","platform":"other","genre":"other","status":"active","createdAt":"","updatedAt":""}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            book.join("chapters").join("index.json"),
+            r#"[
+                {"number":2,"title":"渡口","status":"approved","wordCount":1000,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"},
+                {"number":1,"title":"山门","status":"approved","wordCount":3000,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"},
+                {"number":3,"title":"拆章","status":"approved","wordCount":500,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}
+            ]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            versions
+                .join("0001")
+                .join("1767225601000_manual_00000000-0000-4000-8000-000000000001.md"),
+            "人工正文",
+        )
+        .unwrap();
+        std::fs::write(
+            versions
+                .join("0002")
+                .join("1767225602000_agent_00000000-0000-4000-8000-000000000002.md"),
+            "AI初稿",
+        )
+        .unwrap();
+        std::fs::write(
+            versions
+                .join("0002")
+                .join("1767225603000_revision_00000000-0000-4000-8000-000000000003.md"),
+            "AI修订",
+        )
+        .unwrap();
+        std::fs::write(
+            versions
+                .join("0002")
+                .join("1767225604000_manual_00000000-0000-4000-8000-000000000004.md"),
+            "人工精修",
+        )
+        .unwrap();
+        std::fs::write(
+            versions
+                .join("0003")
+                .join("1767225605000_structure_00000000-0000-4000-8000-000000000005.md"),
+            "结构留档",
+        )
+        .unwrap();
+
+        let response = app(runtime_for(root))
+            .oneshot(request("GET", "/api/v1/books/b1/ai-provenance", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["bookTitle"], "人机共写");
+        assert_eq!(body["disclosureLabel"], "ai_assisted");
+        assert_eq!(body["summary"]["estimatedAiRatio"], 0.5);
+        assert_eq!(body["summary"]["estimatedAiWordRatio"], 0.1667);
+        assert_eq!(body["chapters"][0]["classification"], "human_only");
+        assert_eq!(body["chapters"][0]["aiRatio"], 0);
+        assert_eq!(body["chapters"][1]["classification"], "ai_assisted");
+        assert_eq!(body["chapters"][1]["aiRatio"], 0.6667);
+        assert_eq!(body["chapters"][2]["classification"], "unknown");
+        assert!(body["chapters"][2]["aiRatio"].is_null());
+
+        let missing = app(runtime_for(root))
+            .oneshot(request("GET", "/api/v1/books/missing/ai-provenance", None))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            json_body(missing).await["error"],
+            "Book \"missing\" not found"
+        );
+
+        let bad = app(runtime_for(root))
+            .oneshot(request("GET", "/api/v1/books/bad..id/ai-provenance", None))
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let bad_body = json_body(bad).await;
+        assert_eq!(bad_body["error"]["code"], "INVALID_BOOK_ID");
+        assert_eq!(bad_body["error"]["message"], "Invalid book ID: \"bad..id\"");
+    }
+
     #[tokio::test]
     async fn put_chapter_basehash_baseline_conflict_semantics() {
         let dir = tempfile::tempdir().unwrap();
@@ -2947,6 +3104,11 @@ mod tests {
             .route(
                 "/api/v1/books/:id/export-manifest",
                 axum::routing::get(export_manifest),
+            )
+            // R84 批一/1745 号：AI 参与度报告端点。
+            .route(
+                "/api/v1/books/:id/ai-provenance",
+                axum::routing::get(ai_provenance),
             )
             .route(
                 "/api/v1/books/:id/chapters/:num",

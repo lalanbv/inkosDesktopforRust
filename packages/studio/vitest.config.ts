@@ -36,6 +36,8 @@ export default defineConfig({
       "@actalk/inkos-core/state/export-draft-manifest": resolve(__dirname, "../core/src/state/export-draft-manifest.ts"),
       // R96 批三/1743 号：state/footnotes subpath（脚注解析与出稿渲染）
       "@actalk/inkos-core/state/footnotes": resolve(__dirname, "../core/src/state/footnotes.ts"),
+      // R84 批一/1745 号：state/ai-provenance subpath（AI 参与度报告估算与合规元数据，浏览器安全）
+      "@actalk/inkos-core/state/ai-provenance": resolve(__dirname, "../core/src/state/ai-provenance.ts"),
       // R72 批二/1718 号：state/typography subpath（排版令牌单源，浏览器安全纯常量，阅读设置消费）
       "@actalk/inkos-core/state/typography": resolve(__dirname, "../core/src/state/typography.ts"),
       // R49/1644 号：state/volumes subpath（卷分组投影纯函数，卷管理卡消费）

@@ -85,12 +85,21 @@ async fn real_inkos_sidecar_serves_spa() {
     let project_root = std::env::temp_dir().join("inkos-m1-demo-realtest");
     std::fs::create_dir_all(&project_root).expect("创建 temp project_root 失败");
     let paths = AppPaths::new(project_root, launch_engine).expect("AppPaths 解析失败");
-    let port = config::DEFAULT_STUDIO_PORT;
-
-    // 预检：端口未占用。如被占，说明上一次测试的孤儿进程残留。
-    if TcpListener::bind(("127.0.0.1", port)).is_err() {
-        panic!(":4567 已被占用，请先清理上一次测试的孤儿进程（lsof -i :4567）");
-    }
+    // 优先 4567；若本机常驻网页面（如 com.inkos.webface）或桌面壳已占用 4567，
+    // 自动退回空闲端口（与 1741 live-ports.mjs 同理念），依然真跑 SPA 探测与
+    // kill_tree 端口释放校验，避免把用户常驻进程误判为孤儿。
+    let port = match TcpListener::bind(("127.0.0.1", config::DEFAULT_STUDIO_PORT)) {
+        Ok(listener) => {
+            drop(listener);
+            config::DEFAULT_STUDIO_PORT
+        }
+        Err(_) => {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("回环分配临时空闲端口失败");
+            let ephemeral = listener.local_addr().expect("读取临时端口失败").port();
+            drop(listener);
+            ephemeral
+        }
+    };
 
     let spec = build_launch(&paths, port, "node");
     let mut child = spawn(&spec).expect("spawn inkos");
@@ -116,7 +125,7 @@ async fn real_inkos_sidecar_serves_spa() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(port_released, "kill_tree 后 :4567 仍被占，孤儿进程残留");
+    assert!(port_released, "kill_tree 后 :{port} 仍被占，孤儿进程残留");
 
     assert!(ok, "inkos sidecar 应在 60s 内于 :{port} 提供 SPA");
 }

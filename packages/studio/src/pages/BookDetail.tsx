@@ -6,6 +6,7 @@ import type { BookStatus } from "@actalk/inkos-core/models/book";
 import { formatAuditOutcome, summarizeAuditResult } from "../lib/audit-outcome";
 import { ChapterTrashPanel } from "../components/ChapterTrashPanel";
 import { VersionRetentionPanel } from "../components/VersionRetentionPanel";
+import { AiProvenancePanel } from "../components/AiProvenancePanel";
 import { QualityDebtsCard } from "../components/QualityDebtsCard";
 import { PromiseTimelineCard } from "../components/PromiseTimelineCard";
 import { StyleBindingCard } from "../components/StyleBindingCard";
@@ -1401,6 +1402,9 @@ export function BookDetail({
       {/* R67 展示层/1714 号：版本保留报告（book 级 stats 报告——三参数显式、
           只读预演不删除；章级时间轴/预览/恢复在 ChapterWorkspacePanel）。 */}
       <VersionRetentionPanel bookId={bookId} />
+
+      {/* R84 批一/1745 号：AI 参与度报告（估算；默认折叠按需拉取，不增首开请求）。 */}
+      <AiProvenancePanel bookId={bookId} t={t} />
 
       <ConfirmDialog
         open={confirmDeleteOpen}

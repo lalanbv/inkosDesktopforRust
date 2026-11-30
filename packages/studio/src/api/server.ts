@@ -220,6 +220,7 @@ import {
   sanitizeErrorText,
   writeTextAtomic,
   buildExportDraftManifest,
+  buildAiProvenanceReport,
 } from "@actalk/inkos-core";
 import { parsePendingHooks } from "../lib/truth-display.js";
 // 692 号：R36 会话树化重施（fork 会话分支面；store 模块独立于 2.0 book-session-store）。
@@ -9310,6 +9311,32 @@ function yamlScalar(value: unknown): string {
         book.writing?.volumes ?? [],
       );
       return c.json(manifest);
+    } catch {
+      return c.json({ error: `Book "${id}" not found` }, 404);
+    }
+  });
+
+  // R84 批一/1745 号：全书与分章 AI 参与度估算报告（依据既有章版本来源标签，
+  // 非法 bookId 由上方 BookId 中间件统一拦 400 INVALID_BOOK_ID，书缺失 404
+  // 与 books/:id 同文案；Rust books_state_routes::ai_provenance 逐键同构）。
+  app.get("/api/v1/books/:id/ai-provenance", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const book = await state.loadBookConfig(id);
+      const chapters = await state.loadChapterIndex(id);
+      const bookDir = state.bookDir(id);
+      const inputs = await Promise.all(
+        chapters.map(async (ch) => {
+          const versions = await listChapterVersions(bookDir, ch.number).catch(() => []);
+          return {
+            number: ch.number,
+            title: ch.title,
+            wordCount: ch.wordCount ?? 0,
+            sources: versions.map((v) => v.source),
+          };
+        }),
+      );
+      return c.json(buildAiProvenanceReport(book.title, inputs));
     } catch {
       return c.json({ error: `Book "${id}" not found` }, 404);
     }

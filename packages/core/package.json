@@ -45,6 +45,10 @@
       "types": "./dist/state/editor-draft.d.ts",
       "import": "./dist/state/editor-draft.js"
     },
+    "./state/ai-provenance": {
+      "types": "./dist/state/ai-provenance.d.ts",
+      "import": "./dist/state/ai-provenance.js"
+    },
     "./llm/error-copy": {
       "types": "./dist/llm/error-copy.d.ts",
       "import": "./dist/llm/error-copy.js"

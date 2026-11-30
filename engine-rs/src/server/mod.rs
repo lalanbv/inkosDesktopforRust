@@ -532,6 +532,12 @@ fn books_domain_router(
             "/api/v1/books/:id/export-manifest",
             get(books_state_routes::export_manifest).with_state(books.clone()),
         )
+        // R84 批一/1745 号：AI 参与度报告（书级与章级版本来源估算，
+        // 与 TS /api/v1/books/:id/ai-provenance 同契约，受 route-parity 守卫约束）。
+        .route(
+            "/api/v1/books/:id/ai-provenance",
+            get(books_state_routes::ai_provenance).with_state(books.clone()),
+        )
         // 443 号：R18 备份双端点移植（386 备案随 164 号默认引擎切换失效后翻案）。
         .route(
             "/api/v1/backup/export",

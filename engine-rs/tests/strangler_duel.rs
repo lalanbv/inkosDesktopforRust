@@ -6486,3 +6486,137 @@ async fn export_manifest_duel() {
 
     eprintln!("R96 export-manifest：两腿 200（卷序/空卷/默认卷殿后/章升序）/ 404 / 400 逐键等价");
 }
+
+/// R84 批一/1745 号：`GET /api/v1/books/:id/ai-provenance` 跨引擎活体对跑——
+/// 双根播 3 章实文件与版本来源（纯人工 / AI+人工混合 / 仅结构中性），验 200 响应体
+/// 逐键逐值全等（含 0/1 整数序列化与万分位半向上舍入）+ 404 + 400 INVALID_BOOK_ID。
+/// 地板 28 → 29。
+#[tokio::test]
+async fn ai_provenance_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let book_json = r#"{
+        "id": "b1",
+        "title": "人机共写",
+        "platform": "other",
+        "genre": "xuanhuan",
+        "status": "active",
+        "targetChapters": 8,
+        "chapterWordCount": 1600,
+        "language": "zh",
+        "createdAt": "2026-11-22T00:00:00.000Z",
+        "updatedAt": "2026-11-22T00:00:00.000Z"
+    }"#;
+    let index_json = r#"[
+        {"number":2,"title":"渡口","status":"approved","wordCount":1000,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z","auditIssues":[],"lengthWarnings":[]},
+        {"number":1,"title":"山门","status":"approved","wordCount":3000,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z","auditIssues":[],"lengthWarnings":[]},
+        {"number":3,"title":"拆章","status":"approved","wordCount":500,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z","auditIssues":[],"lengthWarnings":[]}
+    ]"#;
+    for tree in [
+        root.join("books").join("b1"),
+        root.join("works").join("b1").join("source"),
+    ] {
+        let chapters_dir = tree.join("chapters");
+        let versions_dir = chapters_dir.join(".versions");
+        std::fs::create_dir_all(versions_dir.join("0001")).unwrap();
+        std::fs::create_dir_all(versions_dir.join("0002")).unwrap();
+        std::fs::create_dir_all(versions_dir.join("0003")).unwrap();
+        std::fs::write(tree.join("book.json"), book_json).unwrap();
+        std::fs::write(chapters_dir.join("index.json"), index_json).unwrap();
+        std::fs::write(chapters_dir.join("0001.md"), "# 山门\n\n一章正文。").unwrap();
+        std::fs::write(chapters_dir.join("0002.md"), "# 渡口\n\n二章正文。").unwrap();
+        std::fs::write(chapters_dir.join("0003.md"), "# 拆章\n\n三章正文。").unwrap();
+        std::fs::write(
+            versions_dir
+                .join("0001")
+                .join("1767225601000_manual_00000000-0000-4000-8000-000000000001.md"),
+            "人工正文",
+        )
+        .unwrap();
+        std::fs::write(
+            versions_dir
+                .join("0002")
+                .join("1767225602000_agent_00000000-0000-4000-8000-000000000002.md"),
+            "AI初稿",
+        )
+        .unwrap();
+        std::fs::write(
+            versions_dir
+                .join("0002")
+                .join("1767225603000_revision_00000000-0000-4000-8000-000000000003.md"),
+            "AI修订",
+        )
+        .unwrap();
+        std::fs::write(
+            versions_dir
+                .join("0002")
+                .join("1767225604000_manual_00000000-0000-4000-8000-000000000004.md"),
+            "人工精修",
+        )
+        .unwrap();
+        std::fs::write(
+            versions_dir
+                .join("0003")
+                .join("1767225605000_structure_00000000-0000-4000-8000-000000000005.md"),
+            "结构留档",
+        )
+        .unwrap();
+    }
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let client = loopback_client();
+
+    // ① 200 AI 参与度报告：两腿 JSON 逐键逐值全等。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/b1/ai-provenance",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (200, 200), "rust={rb} ts={tsb}");
+    assert_eq!(rb, tsb, "ai-provenance 两腿响应分歧");
+    assert_eq!(rb["disclosureLabel"], "ai_assisted");
+    assert_eq!(rb["summary"]["estimatedAiRatio"], 0.5);
+    assert_eq!(rb["summary"]["estimatedAiWordRatio"], 0.1667);
+
+    // ② 404 书缺失：两腿状态码与错误体逐键全等。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/missing/ai-provenance",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (404, 404));
+    assert_eq!(rb, tsb, "404 错误体两腿分歧");
+    assert_eq!(rb["error"], "Book \"missing\" not found");
+
+    // ③ 400 非法 bookId：两腿状态码与结构化信封逐键全等。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/bad..id/ai-provenance",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (400, 400));
+    assert_eq!(rb, tsb, "400 错误体两腿分歧");
+    assert_eq!(rb["error"]["code"], "INVALID_BOOK_ID");
+
+    eprintln!("R84 ai-provenance：两腿 200（书级+章级估算与字数加权）/ 404 / 400 逐键全等");
+}

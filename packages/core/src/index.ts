@@ -216,6 +216,21 @@ export {
   type ManifestChapter,
   type ManifestVolume,
 } from "./state/export-draft-manifest.js";
+// R84 批一/1745 号：AI 参与度报告估算与合规元数据构造（双端单源）。
+export {
+  AI_PROVENANCE_DISCLAIMER,
+  AI_PROVENANCE_METHODOLOGY,
+  buildAiDisclosureMetadata,
+  buildAiProvenanceReport,
+  classifyVersionSource,
+  type AiDisclosureLabel,
+  type AiDisclosureMetadata,
+  type AiProvenanceReport,
+  type AiProvenanceSummary,
+  type ChapterAiClassification,
+  type ChapterAiProvenance,
+  type ChapterProvenanceInput,
+} from "./state/ai-provenance.js";
 // R96 批三/1743 号 + 1744 号加固：脚注解析与出稿渲染+结构校验（双端单源）。
 export {
   buildFontFaceCss,

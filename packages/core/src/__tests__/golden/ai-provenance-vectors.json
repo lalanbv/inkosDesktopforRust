@@ -1,0 +1,353 @@
+{
+  "comment": "R84 批一（1745 号）：AI 参与度报告估算与国标要素合规元数据——双端同读锁死（TS readFileSync / Rust include_str!）。所有比率使用整数半向上舍入至万分位（0.0000..=1.0000），0 与 1 序列化为整数。",
+  "vectors": [
+    {
+      "name": "empty-book",
+      "bookTitle": "空书",
+      "chapters": [],
+      "disclosureInput": {
+        "contentProducer": "  InkOS Desktop  ",
+        "produceId": " book-empty-001 "
+      },
+      "expectedReport": {
+        "bookTitle": "空书",
+        "methodology": "version-source-attribution-v1",
+        "disclaimer": "Estimated from chapter version source metadata; informational only and not legal advice.",
+        "disclosureLabel": "unattributed",
+        "summary": {
+          "totalChapters": 0,
+          "attributedChapters": 0,
+          "humanOnlyChapters": 0,
+          "aiAssistedChapters": 0,
+          "aiGeneratedChapters": 0,
+          "unknownChapters": 0,
+          "aiVersionEvents": 0,
+          "manualVersionEvents": 0,
+          "neutralVersionEvents": 0,
+          "estimatedAiRatio": null,
+          "estimatedAiWordRatio": null
+        },
+        "chapters": []
+      },
+      "expectedMetadata": {
+        "label": "unattributed",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-empty-001",
+        "estimatedAiRatio": null,
+        "estimatedAiWordRatio": null,
+        "chapterCount": 0,
+        "methodology": "version-source-attribution-v1"
+      }
+    },
+    {
+      "name": "human-only-book",
+      "bookTitle": "手写长篇",
+      "chapters": [
+        { "number": 1, "title": "起风", "wordCount": 1000, "sources": ["manual"] },
+        { "number": 2, "title": "点灯", "wordCount": 2000, "sources": ["manual", "manual"] }
+      ],
+      "disclosureInput": {
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-human-002"
+      },
+      "expectedReport": {
+        "bookTitle": "手写长篇",
+        "methodology": "version-source-attribution-v1",
+        "disclaimer": "Estimated from chapter version source metadata; informational only and not legal advice.",
+        "disclosureLabel": "human_only",
+        "summary": {
+          "totalChapters": 2,
+          "attributedChapters": 2,
+          "humanOnlyChapters": 2,
+          "aiAssistedChapters": 0,
+          "aiGeneratedChapters": 0,
+          "unknownChapters": 0,
+          "aiVersionEvents": 0,
+          "manualVersionEvents": 3,
+          "neutralVersionEvents": 0,
+          "estimatedAiRatio": 0,
+          "estimatedAiWordRatio": 0
+        },
+        "chapters": [
+          {
+            "number": 1,
+            "title": "起风",
+            "wordCount": 1000,
+            "aiEvents": 0,
+            "manualEvents": 1,
+            "neutralEvents": 0,
+            "classification": "human_only",
+            "aiRatio": 0
+          },
+          {
+            "number": 2,
+            "title": "点灯",
+            "wordCount": 2000,
+            "aiEvents": 0,
+            "manualEvents": 2,
+            "neutralEvents": 0,
+            "classification": "human_only",
+            "aiRatio": 0
+          }
+        ]
+      },
+      "expectedMetadata": {
+        "label": "human_only",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-human-002",
+        "estimatedAiRatio": 0,
+        "estimatedAiWordRatio": 0,
+        "chapterCount": 2,
+        "methodology": "version-source-attribution-v1"
+      }
+    },
+    {
+      "name": "ai-generated-all-variants",
+      "bookTitle": "全自动试作",
+      "chapters": [
+        { "number": 1, "title": "初稿", "wordCount": 1200, "sources": ["agent", "revision"] },
+        { "number": 2, "title": "重写", "wordCount": 800, "sources": ["regeneration"] }
+      ],
+      "disclosureInput": {
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-ai-003"
+      },
+      "expectedReport": {
+        "bookTitle": "全自动试作",
+        "methodology": "version-source-attribution-v1",
+        "disclaimer": "Estimated from chapter version source metadata; informational only and not legal advice.",
+        "disclosureLabel": "ai_generated",
+        "summary": {
+          "totalChapters": 2,
+          "attributedChapters": 2,
+          "humanOnlyChapters": 0,
+          "aiAssistedChapters": 0,
+          "aiGeneratedChapters": 2,
+          "unknownChapters": 0,
+          "aiVersionEvents": 3,
+          "manualVersionEvents": 0,
+          "neutralVersionEvents": 0,
+          "estimatedAiRatio": 1,
+          "estimatedAiWordRatio": 1
+        },
+        "chapters": [
+          {
+            "number": 1,
+            "title": "初稿",
+            "wordCount": 1200,
+            "aiEvents": 2,
+            "manualEvents": 0,
+            "neutralEvents": 0,
+            "classification": "ai_generated",
+            "aiRatio": 1
+          },
+          {
+            "number": 2,
+            "title": "重写",
+            "wordCount": 800,
+            "aiEvents": 1,
+            "manualEvents": 0,
+            "neutralEvents": 0,
+            "classification": "ai_generated",
+            "aiRatio": 1
+          }
+        ]
+      },
+      "expectedMetadata": {
+        "label": "ai_generated",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-ai-003",
+        "estimatedAiRatio": 1,
+        "estimatedAiWordRatio": 1,
+        "chapterCount": 2,
+        "methodology": "version-source-attribution-v1"
+      }
+    },
+    {
+      "name": "mixed-unsorted-word-weighted",
+      "bookTitle": "人机共写",
+      "chapters": [
+        { "number": 2, "title": "渡口", "wordCount": 1000, "sources": ["agent", "revision", "manual"] },
+        { "number": 1, "title": "山门", "wordCount": 3000, "sources": ["manual"] }
+      ],
+      "disclosureInput": {
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-mixed-004"
+      },
+      "expectedReport": {
+        "bookTitle": "人机共写",
+        "methodology": "version-source-attribution-v1",
+        "disclaimer": "Estimated from chapter version source metadata; informational only and not legal advice.",
+        "disclosureLabel": "ai_assisted",
+        "summary": {
+          "totalChapters": 2,
+          "attributedChapters": 2,
+          "humanOnlyChapters": 1,
+          "aiAssistedChapters": 1,
+          "aiGeneratedChapters": 0,
+          "unknownChapters": 0,
+          "aiVersionEvents": 2,
+          "manualVersionEvents": 2,
+          "neutralVersionEvents": 0,
+          "estimatedAiRatio": 0.5,
+          "estimatedAiWordRatio": 0.1667
+        },
+        "chapters": [
+          {
+            "number": 1,
+            "title": "山门",
+            "wordCount": 3000,
+            "aiEvents": 0,
+            "manualEvents": 1,
+            "neutralEvents": 0,
+            "classification": "human_only",
+            "aiRatio": 0
+          },
+          {
+            "number": 2,
+            "title": "渡口",
+            "wordCount": 1000,
+            "aiEvents": 2,
+            "manualEvents": 1,
+            "neutralEvents": 0,
+            "classification": "ai_assisted",
+            "aiRatio": 0.6667
+          }
+        ]
+      },
+      "expectedMetadata": {
+        "label": "ai_assisted",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-mixed-004",
+        "estimatedAiRatio": 0.5,
+        "estimatedAiWordRatio": 0.1667,
+        "chapterCount": 2,
+        "methodology": "version-source-attribution-v1"
+      }
+    },
+    {
+      "name": "neutral-sources-isolated",
+      "bookTitle": "结构重构卷",
+      "chapters": [
+        { "number": 1, "title": "拆章留档", "wordCount": 500, "sources": ["restore", "structure"] },
+        { "number": 2, "title": "零字人工", "wordCount": 0, "sources": ["manual", "restore"] }
+      ],
+      "disclosureInput": {
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-neutral-005"
+      },
+      "expectedReport": {
+        "bookTitle": "结构重构卷",
+        "methodology": "version-source-attribution-v1",
+        "disclaimer": "Estimated from chapter version source metadata; informational only and not legal advice.",
+        "disclosureLabel": "human_only",
+        "summary": {
+          "totalChapters": 2,
+          "attributedChapters": 1,
+          "humanOnlyChapters": 1,
+          "aiAssistedChapters": 0,
+          "aiGeneratedChapters": 0,
+          "unknownChapters": 1,
+          "aiVersionEvents": 0,
+          "manualVersionEvents": 1,
+          "neutralVersionEvents": 3,
+          "estimatedAiRatio": 0,
+          "estimatedAiWordRatio": null
+        },
+        "chapters": [
+          {
+            "number": 1,
+            "title": "拆章留档",
+            "wordCount": 500,
+            "aiEvents": 0,
+            "manualEvents": 0,
+            "neutralEvents": 2,
+            "classification": "unknown",
+            "aiRatio": null
+          },
+          {
+            "number": 2,
+            "title": "零字人工",
+            "wordCount": 0,
+            "aiEvents": 0,
+            "manualEvents": 1,
+            "neutralEvents": 1,
+            "classification": "human_only",
+            "aiRatio": 0
+          }
+        ]
+      },
+      "expectedMetadata": {
+        "label": "human_only",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-neutral-005",
+        "estimatedAiRatio": 0,
+        "estimatedAiWordRatio": null,
+        "chapterCount": 2,
+        "methodology": "version-source-attribution-v1"
+      }
+    },
+    {
+      "name": "rounding-half-up-boundary",
+      "bookTitle": "舍入边界卷",
+      "chapters": [
+        { "number": 1, "title": "三分之一", "wordCount": 1000, "sources": ["agent", "manual", "manual"] },
+        { "number": 2, "title": "纯人工对照", "wordCount": 1000, "sources": ["manual"] }
+      ],
+      "disclosureInput": {
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-round-006"
+      },
+      "expectedReport": {
+        "bookTitle": "舍入边界卷",
+        "methodology": "version-source-attribution-v1",
+        "disclaimer": "Estimated from chapter version source metadata; informational only and not legal advice.",
+        "disclosureLabel": "ai_assisted",
+        "summary": {
+          "totalChapters": 2,
+          "attributedChapters": 2,
+          "humanOnlyChapters": 1,
+          "aiAssistedChapters": 1,
+          "aiGeneratedChapters": 0,
+          "unknownChapters": 0,
+          "aiVersionEvents": 1,
+          "manualVersionEvents": 3,
+          "neutralVersionEvents": 0,
+          "estimatedAiRatio": 0.25,
+          "estimatedAiWordRatio": 0.1667
+        },
+        "chapters": [
+          {
+            "number": 1,
+            "title": "三分之一",
+            "wordCount": 1000,
+            "aiEvents": 1,
+            "manualEvents": 2,
+            "neutralEvents": 0,
+            "classification": "ai_assisted",
+            "aiRatio": 0.3333
+          },
+          {
+            "number": 2,
+            "title": "纯人工对照",
+            "wordCount": 1000,
+            "aiEvents": 0,
+            "manualEvents": 1,
+            "neutralEvents": 0,
+            "classification": "human_only",
+            "aiRatio": 0
+          }
+        ]
+      },
+      "expectedMetadata": {
+        "label": "ai_assisted",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-round-006",
+        "estimatedAiRatio": 0.25,
+        "estimatedAiWordRatio": 0.1667,
+        "chapterCount": 2,
+        "methodology": "version-source-attribution-v1"
+      }
+    }
+  ]
+}
