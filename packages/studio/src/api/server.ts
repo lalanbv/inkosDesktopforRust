@@ -232,9 +232,11 @@ import { BUILTIN_PROMPT_PACKS, BUILTIN_PROMPTS } from "@actalk/inkos-core/prompt
 import { access, appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
 import {
+  BACKUP_EXPORT_WARN_BYTES,
   listBackupSnapshots,
   runBackupImport,
   runBackupRollback,
+  sizeWarnLine,
   snapshotStagingDatabases,
   writeDailyDbSnapshots,
 } from "./backup-snapshot.js";
@@ -7139,9 +7141,9 @@ function yamlScalar(value: unknown): string {
     // 除 `*.db-wal`/`*.db-shm`。单库失败保留字节拷贝，不阻断导出（Rust 腿
     // backup_routes run_export 同位同语义）。
     try {
-      const { snapshotted, dropped } = await snapshotStagingDatabases(root, staging);
-      if (snapshotted > 0 || dropped > 0) {
-        console.log(`[studio] backup: ${snapshotted} sqlite db(s) snapshotted, ${dropped} sidecar file(s) dropped`);
+      const { snapshotted, dropped, fallbackCopied } = await snapshotStagingDatabases(root, staging);
+      if (snapshotted > 0 || dropped > 0 || fallbackCopied > 0) {
+        console.log(`[studio] backup: ${snapshotted} sqlite db(s) snapshotted, ${dropped} sidecar file(s) dropped${fallbackCopied > 0 ? `, ${fallbackCopied} via paused-write fallback` : ""}`);
       }
     } catch (error) {
       console.warn(`[studio] backup: staging db snapshot pass failed:`, error instanceof Error ? error.message : error);
@@ -7152,6 +7154,9 @@ function yamlScalar(value: unknown): string {
       fileCount += 1;
       totalBytes += (await stat(join(staging, file))).size;
     }
+    // R95 批二/1735 号：备份包体积守卫——超引导值告警不阻断（用户数据无价）。
+    const sizeWarning = sizeWarnLine(totalBytes, BACKUP_EXPORT_WARN_BYTES, "backup archive staging");
+    if (sizeWarning) console.warn("[studio] " + sizeWarning);
     await writeFile(
       join(staging, "backup-manifest.json"),
       JSON.stringify({

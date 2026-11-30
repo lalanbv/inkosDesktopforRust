@@ -300,6 +300,14 @@ pub fn run_export(
             .map(|m| m.len())
             .unwrap_or(0);
     }
+    // R95 批二/1735 号：备份包体积守卫——超引导值告警不阻断（用户数据无价）。
+    if let Some(warning) = crate::utils::db_snapshot::size_warn_line(
+        total_bytes,
+        crate::utils::db_snapshot::BACKUP_EXPORT_WARN_BYTES,
+        "backup archive staging",
+    ) {
+        tracing::warn!(target: "request_log", "{warning}");
+    }
     let manifest = json!({
         "version": 1,
         "createdAt": iso_now(),

@@ -20,6 +20,43 @@ use std::time::Duration;
 /// 快照保留份数（施工图：最近两份）。
 pub const DB_SNAPSHOT_KEEP: usize = 2;
 
+// ── 备份包体积守卫（R95 批二/1735 号）——告警不阻断（用户数据无价）──
+
+/// 导出包体积告警阈值（字节）。
+pub const BACKUP_EXPORT_WARN_BYTES: u64 = 256 * 1024 * 1024;
+/// 滚动快照目录体积告警阈值（字节）。
+pub const DB_SNAPSHOT_WARN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 体积告警行（纯函数：超阈值 → 一行诊断文案；未超 → None）。
+/// 双腿同文案（TS backup-snapshot sizeWarnLine 镜像）。
+pub fn size_warn_line(total_bytes: u64, threshold_bytes: u64, subject: &str) -> Option<String> {
+    if total_bytes <= threshold_bytes {
+        return None;
+    }
+    let over_mb = (total_bytes - threshold_bytes).div_ceil(1024 * 1024);
+    Some(format!(
+        "backup size warning: {subject} is {over_mb}MB over the {}MB guide ({subject})",
+        threshold_bytes / (1024 * 1024)
+    ))
+}
+
+/// 目录递归字节统计（滚动快照守卫用；IO 失败条目按 0 计）。
+fn dir_total_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for child in entries.filter_map(Result::ok) {
+        let path = child.path();
+        if path.is_dir() {
+            total += dir_total_bytes(&path);
+        } else if let Ok(meta) = std::fs::metadata(&path) {
+            total += meta.len();
+        }
+    }
+    total
+}
+
 /// 单库快照：源库在线备份 API → 目标单文件（WAL 内容随备份读出，
 /// 目标自洽——全新连接 quick_check 可过）。
 pub fn snapshot_sqlite_db(source: &Path, target: &Path) -> rusqlite::Result<()> {
@@ -189,9 +226,18 @@ pub fn write_daily_db_snapshots(root: &Path, now_ms: u64) -> std::io::Result<Str
             removed += 1;
         }
     }
-    Ok(format!(
-        "db-snapshots {today}: wrote {written} (failed {failed}), rotated {removed} old"
-    ))
+    let mut base =
+        format!("db-snapshots {today}: wrote {written} (failed {failed}), rotated {removed} old");
+    // R95 批二/1735 号：滚动快照目录体积守卫（告警不阻断）。
+    if let Some(warning) = size_warn_line(
+        dir_total_bytes(&dir),
+        DB_SNAPSHOT_WARN_BYTES,
+        "db-snapshots dir",
+    ) {
+        base.push_str(" | ");
+        base.push_str(&warning);
+    }
+    Ok(base)
 }
 
 #[cfg(test)]
@@ -366,6 +412,19 @@ mod tests {
         assert!(snapshot_dir.join("20261119").is_dir());
         assert!(snapshot_dir.join("20261120").is_dir());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn size_warn_line_threshold_and_copy() {
+        assert_eq!(size_warn_line(100, 256 * 1024 * 1024, "x"), None);
+        let warning = size_warn_line(
+            256 * 1024 * 1024 + 3 * 1024 * 1024,
+            256 * 1024 * 1024,
+            "backup archive staging",
+        )
+        .expect("over threshold");
+        assert!(warning.contains("3MB over"), "{warning}");
+        assert!(warning.contains("backup archive staging"));
     }
 
     #[test]

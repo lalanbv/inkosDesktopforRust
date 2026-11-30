@@ -9,6 +9,7 @@ import { createStudioServer } from "../api/server.js";
 import {
   collectUserDbPaths,
   isSqliteMainDb,
+  sizeWarnLine,
   snapshotSqliteDb,
   snapshotStagingDatabases,
   utcDateCompact,
@@ -62,6 +63,36 @@ describe("SQLite 快照化备份（R95/1733 号）", () => {
     const integrity = check.prepare("PRAGMA quick_check").get() as { quick_check: string };
     expect(integrity.quick_check).toBe("ok");
     check.close();
+  });
+
+  it("回退语义：backup 不可用→暂停写入拷贝+quick_check 校验（R95 批二/1735）", async () => {
+    const dbRel = join("works", "b1", "source", "story", "memory.db");
+    const writer = seedDb(join(root, dbRel), 9);
+    const staging = join(root, "staging-fallback");
+    const stagingDb = join(staging, dbRel);
+    await mkdir(join(stagingDb, ".."), { recursive: true });
+    writeFileSync(stagingDb, await readFile(join(root, dbRel)));
+    // 注入 backup 不可用 → 走 copyWithPausedWrites（BEGIN IMMEDIATE 持锁拷贝）
+    const { snapshotted, fallbackCopied } = await snapshotStagingDatabases(root, staging, {
+      backupAvailable: false,
+    });
+    expect(snapshotted).toBe(0);
+    expect(fallbackCopied).toBe(1);
+    // 拷贝产物可被全新连接校验（quick_check ok + 行数一致）
+    const check = new DatabaseSync(stagingDb, { readOnly: true });
+    const count = check.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number };
+    expect(count.n).toBe(9);
+    const integrity = check.prepare("PRAGMA quick_check").get() as { quick_check: string };
+    expect(integrity.quick_check).toBe("ok");
+    check.close();
+    writer.close();
+  });
+
+  it("体积守卫：sizeWarnLine 阈值判定与超阈文案（告警不阻断）", () => {
+    expect(sizeWarnLine(100, 256 * 1024 * 1024, "x")).toBeNull();
+    const warning = sizeWarnLine(256 * 1024 * 1024 + 3 * 1024 * 1024, 256 * 1024 * 1024, "backup archive staging");
+    expect(warning).toContain("3MB over");
+    expect(warning).toContain("backup archive staging");
   });
 
   it("staging pass：主库快照替换、wal/shm 剔除", async () => {

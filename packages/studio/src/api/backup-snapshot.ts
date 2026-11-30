@@ -28,7 +28,7 @@
  * 留档=完全回滚自身也有保险）；import 端点（Ignore 模式）契约面不变。
  */
 
-import { lstat, mkdir, readFile, readdir, rm, stat, unlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 import { writeTextAtomic } from "@actalk/inkos-core";
@@ -523,19 +523,67 @@ async function walkDbFiles(dir: string, out: string[]): Promise<void> {
 }
 
 /**
+ * 暂停写入 → 拷贝 → 校验（R95 批二/1735 号：backup() 不可用时的完整回退
+ * 语义——v14 §3.4 施工图原文三步）。
+ *
+ * BEGIN IMMEDIATE 持源库写锁（其他写者被 busy_timeout 阻塞=「暂停写入」），
+ * 拷贝主文件与附属文件，拷贝产物新连接 `quick_check` 校验；校验失败丢弃
+ * 拷贝产物（保留 staging 原字节拷贝形态）并释放锁。返回是否拷贝成功。
+ */
+export async function copyWithPausedWrites(sourceDb: string, stagingDb: string): Promise<boolean> {
+  let lockDb: DatabaseSync | null = null;
+  try {
+    lockDb = new DatabaseSync(sourceDb);
+    lockDb.exec("PRAGMA busy_timeout = 3000");
+    // 持写锁暂停其他写者（BEGIN IMMEDIATE 在锁忙时按 busy_timeout 排队）
+    lockDb.exec("BEGIN IMMEDIATE");
+    await copyFile(sourceDb, stagingDb);
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = sourceDb + suffix;
+      if (await stat(sidecar).then(() => true).catch(() => false)) {
+        await copyFile(sidecar, stagingDb + suffix).catch(() => undefined);
+      }
+    }
+    const check = new DatabaseSync(stagingDb, { readOnly: true });
+    const row = check.prepare("PRAGMA quick_check").get() as { quick_check?: string };
+    check.close();
+    if (row.quick_check !== "ok") throw new Error("quick_check failed on fallback copy");
+    return true;
+  } catch {
+    // 校验失败：丢弃拷贝产物（回退到 staging 原字节拷贝形态），不阻断导出
+    await rm(stagingDb + "-wal", { force: true }).catch(() => undefined);
+    await rm(stagingDb + "-shm", { force: true }).catch(() => undefined);
+    return false;
+  } finally {
+    try {
+      lockDb?.exec("ROLLBACK");
+    } catch { /* 事务可能未开启 */ }
+    lockDb?.close();
+  }
+}
+
+export interface SnapshotFallbackDeps {
+  /** 注入测试：backup API 可用性（生产 = 运行时探测 typeof backup）。 */
+  readonly backupAvailable?: boolean;
+}
+
+/**
  * staging 后处理：`.db` 主库用在线备份 API 从源库重新快照（覆盖字节拷贝
  * 产物）；`*.db-wal`/`*.db-shm` 从包剔除。单库失败保留字节拷贝（次优仍
- * 可用）。backup() 不可用（Node <22.16）→ 全部保留字节拷贝并计数告警。
+ * 可用）。backup() 不可用（Node <22.16，运行时探测/注入）→ 走「暂停写
+ * 入、拷贝、校验」回退（copyWithPausedWrites），仍失败保留字节拷贝。
  */
 export async function snapshotStagingDatabases(
   root: string,
   staging: string,
-): Promise<{ snapshotted: number; dropped: number }> {
+  deps?: SnapshotFallbackDeps,
+): Promise<{ snapshotted: number; dropped: number; fallbackCopied: number }> {
   let snapshotted = 0;
   let dropped = 0;
+  let fallbackCopied = 0;
   const files: string[] = [];
   await walkDbFiles(staging, files);
-  const backupAvailable = typeof sqliteBackup === "function";
+  const backupAvailable = deps?.backupAvailable ?? typeof sqliteBackup === "function";
   for (const stagingDb of files) {
     const fileName = stagingDb.split(/[\\/]/).pop() ?? "";
     if (!isSqliteMainDb(fileName)) {
@@ -543,19 +591,22 @@ export async function snapshotStagingDatabases(
       dropped += 1;
       continue;
     }
-    if (!backupAvailable) continue;
     const relative = stagingDb.slice(staging.length + 1);
     const sourceDb = join(root, relative);
+    if (!await stat(sourceDb).then(() => true).catch(() => false)) continue;
+    if (!backupAvailable) {
+      // 回退语义：暂停写入→拷贝→校验；失败保留原字节拷贝（不阻断导出）
+      if (await copyWithPausedWrites(sourceDb, stagingDb)) fallbackCopied += 1;
+      continue;
+    }
     try {
-      if ((await stat(sourceDb).then(() => true).catch(() => false))) {
-        await snapshotSqliteDb(sourceDb, stagingDb);
-        snapshotted += 1;
-      }
+      await snapshotSqliteDb(sourceDb, stagingDb);
+      snapshotted += 1;
     } catch {
       // 快照失败保留字节拷贝产物——不阻断导出
     }
   }
-  return { snapshotted, dropped };
+  return { snapshotted, dropped, fallbackCopied };
 }
 
 /** 用户数据库清单（滚动快照范围）：worlds 互动叙事库 + works 故事记忆。 */
@@ -621,5 +672,38 @@ export async function writeDailyDbSnapshots(root: string, nowMs: number): Promis
   for (const stale of dayDirs.slice(0, keepCount)) {
     if (await rm(join(dir, stale), { recursive: true }).then(() => true).catch(() => false)) removed += 1;
   }
-  return `db-snapshots ${today}: wrote ${written} (failed ${failed}), rotated ${removed} old`;
+  const base = `db-snapshots ${today}: wrote ${written} (failed ${failed}), rotated ${removed} old`;
+  // R95 批二/1735 号：滚动快照目录体积守卫（告警不阻断）。
+  const dirBytes = await dirTotalBytes(dir);
+  const warning = sizeWarnLine(dirBytes, DB_SNAPSHOT_WARN_BYTES, "db-snapshots dir");
+  return warning ? base + " | " + warning : base;
+}
+
+async function dirTotalBytes(dir: string): Promise<number> {
+  const files: string[] = [];
+  await walkDbFiles(dir, files);
+  let total = 0;
+  for (const file of files) {
+    total += (await stat(file).then((s) => s.size).catch(() => 0));
+  }
+  return total;
+}
+
+
+// ── 备份包体积守卫（R95 批二/1735 号）——告警不阻断（用户数据无价，大包也该让它出）──
+
+/** 导出包体积告警阈值（字节）。 */
+export const BACKUP_EXPORT_WARN_BYTES = 256 * 1024 * 1024;
+/** 滚动快照目录体积告警阈值（字节）。 */
+export const DB_SNAPSHOT_WARN_BYTES = 64 * 1024 * 1024;
+
+/**
+ * 体积告警行（纯函数：超阈值 → 一行诊断文案；未超 → null）。
+ * 双腿同文案（Rust backup_routes/db_snapshot 镜像）。
+ */
+export function sizeWarnLine(totalBytes: number, thresholdBytes: number, subject: string): string | null {
+  if (totalBytes <= thresholdBytes) return null;
+  const overMb = Math.ceil((totalBytes - thresholdBytes) / (1024 * 1024));
+  return "backup size warning: " + subject + " is " + overMb + "MB over the " +
+    Math.round(thresholdBytes / (1024 * 1024)) + "MB guide (" + subject + ")";
 }
