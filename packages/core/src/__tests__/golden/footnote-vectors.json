@@ -1,0 +1,62 @@
+{
+  "comment": "R96 批三（1743 号）：脚注解析与出稿渲染——双端同读锁死（TS readFile / Rust include_str!）。向量：输入纯文本→（剥定义后正文/定义清单/引用序/序号映射/渲染 HTML/文末区块）。",
+  "vectors": [
+    {
+      "name": "two-defs-referenced-in-order",
+      "input": "正文一[^1]与正文二[^2]。\n\n[^1]: 首条脚注\n[^2]: 次条脚注",
+      "body": "正文一[^1]与正文二[^2]。",
+      "defs": [
+        { "id": "1", "content": "首条脚注" },
+        { "id": "2", "content": "次条脚注" }
+      ],
+      "refOrder": ["1", "2"],
+      "numbering": { "1": 1, "2": 2 },
+      "renderedBody": "正文一<sup class=\"fnref\"><a href=\"#fn-1\">1</a></sup>与正文二<sup class=\"fnref\"><a href=\"#fn-2\">2</a></sup>。",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-1\">1. 首条脚注</li><li id=\"fn-2\">2. 次条脚注</li></ol></section>"
+    },
+    {
+      "name": "out-of-order-refs-renumber-by-appearance",
+      "input": "先引第二条[^b]，再引第一条[^a]。\n\n[^a]: 定义甲\n[^b]: 定义乙",
+      "body": "先引第二条[^b]，再引第一条[^a]。",
+      "defs": [
+        { "id": "a", "content": "定义甲" },
+        { "id": "b", "content": "定义乙" }
+      ],
+      "refOrder": ["b", "a"],
+      "numbering": { "b": 1, "a": 2 },
+      "renderedBody": "先引第二条<sup class=\"fnref\"><a href=\"#fn-b\">1</a></sup>，再引第一条<sup class=\"fnref\"><a href=\"#fn-a\">2</a></sup>。",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-a\">2. 定义甲</li><li id=\"fn-b\">1. 定义乙</li></ol></section>"
+    },
+    {
+      "name": "unreferenced-def-appended-last",
+      "input": "正文[^1]。\n\n[^1]: 被引用\n[^3]: 未被引用",
+      "body": "正文[^1]。",
+      "defs": [
+        { "id": "1", "content": "被引用" },
+        { "id": "3", "content": "未被引用" }
+      ],
+      "refOrder": ["1"],
+      "numbering": { "1": 1, "3": 2 },
+      "renderedBody": "正文<sup class=\"fnref\"><a href=\"#fn-1\">1</a></sup>。",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-1\">1. 被引用</li><li id=\"fn-3\">2. 未被引用</li></ol></section>"
+    },
+    {
+      "name": "no-footnotes-clean-body",
+      "input": "普通正文两段。\n\n第二段。",
+      "body": "普通正文两段。\n\n第二段。",
+      "defs": [],
+      "refOrder": [],
+      "numbering": {},
+      "renderedBody": "普通正文两段。\n\n第二段。",
+      "section": ""
+    }
+  ],
+  "footnoteCssCanonical": "sup.fnref{font-size:.75em}sup.fnref a{text-decoration:none;color:inherit}section.footnotes{font-size:.85em;margin-top:1.5em}section.footnotes hr{border:none;border-top:1px solid #999;margin:0 0 .5em}section.footnotes ol{margin:0;padding-left:1.5em}\n",
+  "fontFaceCssVectors": [
+    {
+      "family": "Noto Serif CJK SC",
+      "src": "fonts/NotoSerifCJKsc-Regular.otf",
+      "expected": "@font-face{font-family:\"Noto Serif CJK SC\";src:url(fonts/NotoSerifCJKsc-Regular.otf)}"
+    }
+  ]
+}

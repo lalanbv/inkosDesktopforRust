@@ -122,3 +122,22 @@ INKOS_ENGINE_PUBKEY=d4e5f6... cargo build --release
 
 **密钥位置口径**：私钥只走环境变量或系统钥匙串；源码、文档、测试零凭据
 字面量（本文件只描述流程不含密钥）。
+
+### Windows 直接出 PDF 评估（R96 批三/1743 号，决策单）
+
+**平台事实（wry 0.57 锁定版源码核对）**：
+
+1. wry 提供的是**打印对话框**能力（`WebView::print()` / `print_with_options`），
+   **没有**程序化 `print_to_pdf` API——WebView2 的 `PrintToPdf`（ICoreWebView2_16
+   COM 接口）未被 wry 封装；macOS WKWebView 的 `createPDF` 同样未暴露。
+2. Tauri 2.12（锁定版）webview 层同样无 `print_to_pdf`。
+3. 默认 WebView2 启动参数已禁用 `msPdfOOUI`（PDF 工具条 UI）。
+
+**决策**：出 PDF 主路径维持「Paged.js 分页 → 系统 `window.print()` / 壳
+`print()` 对话框 → 用户选『另存为 PDF』」——跨平台一致且零新依赖。程序化
+出 PDF 三候选均不立项：a) 等 wry 上游暴露 `print_to_pdf`（观察清单）；
+b) 自写 WebView2 COM 封装（维护成本高）；c) Rust 侧 HTML→PDF 库（headless
+浏览器依赖过重）。产物结构校验（qpdf 本机路径
+`~/.zcode/preinstalled-tools/production/bin/qpdf`；lopdf 暂不进依赖）在
+真实 PDF 产物接线后启用——当前出稿产物为 HTML 分页预览，结构完整性由
+双端 `validate_outdraft_html` 纯函数护栏承接（1743 号）。

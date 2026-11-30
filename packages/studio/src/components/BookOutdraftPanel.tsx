@@ -3,7 +3,8 @@ import {
   TOC_CSS,
   type ExportDraftManifest,
 } from "@actalk/inkos-core/state/export-draft-manifest";
-import { paragraphsToHtml } from "../lib/paragraph-html";
+import { FOOTNOTE_CSS } from "@actalk/inkos-core/state/footnotes";
+import { chapterToOutdraftHtml } from "../lib/paragraph-html";
 import { fetchJson } from "../hooks/use-api";
 import { OutdraftPreview, type PagedPreviewerLike } from "./OutdraftPreview";
 import type { TFunction } from "../hooks/use-i18n";
@@ -138,7 +139,7 @@ export function BookOutdraftPanel({
             .filter((line) => line !== titleLine)
             .join("\n")
             .trim();
-          bodies.set(number, paragraphsToHtml(body));
+          bodies.set(number, chapterToOutdraftHtml(body));
           if (cancelled) return;
         }
         if (cancelled) return;
@@ -192,7 +193,7 @@ export function BookOutdraftPanel({
         <OutdraftPreview
           chapterTitle={manifest.bookTitle}
           html={bookHtml}
-          extraCss={TOC_CSS}
+          extraCss={`${TOC_CSS}${FOOTNOTE_CSS}`}
           previewer={previewer}
           t={t}
         />

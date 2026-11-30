@@ -45,7 +45,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { OutdraftPreview } from "../components/OutdraftPreview";
-import { paragraphsToHtml } from "../lib/paragraph-html";
+import { chapterToOutdraftHtml } from "../lib/paragraph-html";
+import { FOOTNOTE_CSS } from "@actalk/inkos-core/state/footnotes";
 
 interface ChapterData {
   readonly chapterNumber: number;
@@ -425,9 +426,10 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
     .filter((l) => l !== titleLine)
     .join("\n")
     .trim();
-  // R96 批一/1740 号：出稿预览输入（正文段化 HTML——纯函数 paragraphsToHtml）。
+  // R96 批一/1740 号：出稿预览输入（R96 批三/1743 切 chapterToOutdraftHtml——
+  // 单章同样支持脚注引用/文末区块）。
   const chapterTitle = title;
-  const paragraphHtml = paragraphsToHtml(body);
+  const paragraphHtml = chapterToOutdraftHtml(body);
 
   const paragraphs = body.split(/\n\n+/).filter(Boolean);
 
@@ -479,7 +481,12 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
           ) : null}
           {outdraftOpen ? (
             <div className="basis-full">
-              <OutdraftPreview chapterTitle={chapterTitle} html={paragraphHtml} t={t} />
+              <OutdraftPreview
+                chapterTitle={chapterTitle}
+                html={paragraphHtml}
+                extraCss={FOOTNOTE_CSS}
+                t={t}
+              />
             </div>
           ) : null}
           {/* R96 批一/1740 号：出稿预览（Paged.js 分页页盒；页码/页眉打印形态）。 */}

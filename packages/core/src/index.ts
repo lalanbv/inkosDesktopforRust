@@ -216,6 +216,19 @@ export {
   type ManifestChapter,
   type ManifestVolume,
 } from "./state/export-draft-manifest.js";
+// R96 批三/1743 号：脚注解析与出稿渲染（脚注语法/序号/区块 CSS）。
+export {
+  buildFontFaceCss,
+  collectFootnoteRefs,
+  extractFootnoteDefs,
+  FOOTNOTE_CSS,
+  footnoteNumbering,
+  parseFootnoteDefLine,
+  renderFootnoteRefs,
+  renderFootnotesSection,
+  type FootnoteDef,
+  type FootnoteRenderResult,
+} from "./state/footnotes.js";
 export {
   classifyDbKind,
   decideCorruptionAction,

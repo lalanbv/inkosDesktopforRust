@@ -101,6 +101,10 @@
       "types": "./dist/state/export-draft-manifest.d.ts",
       "import": "./dist/state/export-draft-manifest.js"
     },
+    "./state/footnotes": {
+      "types": "./dist/state/footnotes.d.ts",
+      "import": "./dist/state/footnotes.js"
+    },
     "./retrieval/global-search": {
       "types": "./dist/retrieval/global-search.d.ts",
       "import": "./dist/retrieval/global-search.js"

@@ -75,7 +75,9 @@ describe("BookOutdraftPanel（R96 批二/1741 号）", () => {
     expect(content).toContain('id="ch-3"');
     expect(content).toContain('class="chapter chapter-start"');
     expect(styles).toContain(PAGE_CSS);
-    expect(styles).toContain(TOC_CSS);
+    // TOC_CSS 与 FOOTNOTE_CSS 在 extraCss 拼接串内一并注入（R96 批三/1743）
+    expect(styles.some((style) => style.includes(TOC_CSS))).toBe(true);
+    expect(styles.some((style) => style.includes("target-counter(attr(href url),page)"))).toBe(true);
     expect(styles.some((style) => style.includes("string-set:chapter-title"))).toBe(true);
     vi.unstubAllGlobals();
   });

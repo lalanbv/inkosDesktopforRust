@@ -34,6 +34,8 @@ export default defineConfig({
       "@actalk/inkos-core/state/stream-gap": resolve(__dirname, "../core/src/state/stream-gap.ts"),
       // R96 批二/1741 号：state/export-draft-manifest subpath（整书出稿清单+TOC CSS）
       "@actalk/inkos-core/state/export-draft-manifest": resolve(__dirname, "../core/src/state/export-draft-manifest.ts"),
+      // R96 批三/1743 号：state/footnotes subpath（脚注解析与出稿渲染）
+      "@actalk/inkos-core/state/footnotes": resolve(__dirname, "../core/src/state/footnotes.ts"),
       // R72 批二/1718 号：state/typography subpath（排版令牌单源，浏览器安全纯常量，阅读设置消费）
       "@actalk/inkos-core/state/typography": resolve(__dirname, "../core/src/state/typography.ts"),
       // R49/1644 号：state/volumes subpath（卷分组投影纯函数，卷管理卡消费）
