@@ -30,14 +30,35 @@ export interface OutdraftPreviewProps {
   readonly previewer?: PagedPreviewerLike;
   /** i18n（1004 守卫：React 组件面走 t() 键，键登记 hooks/use-i18n.ts） */
   readonly t: TFunction;
-  /** 追加样式（R96 批二：整书 TOC 页码回填 CSS） */
+  /** 追加样式（R96 批二：整书 TOC 页码回填 CSS / 脚注样式） */
   readonly extraCss?: string;
+  /**
+   * 是否用单章容器 `<section class="outdraft-chapter chapter-start"><h1 class="chapter-title">...</h1>`
+   * 包裹 `html`（默认 true=单章预览；整书模式 html 已含 TOC 与章 section，传 false 防双层包裹与页眉污染）。
+   */
+  readonly wrapChapter?: boolean;
 }
 
 /** 帧面配套规则：章题 string-set（PAGE_CSS 的 string(chapter-title) 引用源）。 */
 export const CHAPTER_TITLE_STRING_SET_RULE = "h1.chapter-title{string-set:chapter-title content(text)}";
 
-export function OutdraftPreview({ chapterTitle, html, previewer, t, extraCss }: OutdraftPreviewProps) {
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function OutdraftPreview({
+  chapterTitle,
+  html,
+  previewer,
+  t,
+  extraCss,
+  wrapChapter = true,
+}: OutdraftPreviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [pageCount, setPageCount] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -46,10 +67,15 @@ export function OutdraftPreview({ chapterTitle, html, previewer, t, extraCss }: 
     let cancelled = false;
     const container = containerRef.current;
     if (!container) return;
+    setFailed(false);
+    setPageCount(null);
+    container.innerHTML = "";
     const run = async (): Promise<void> => {
       try {
         const styles = [PAGE_CSS, CHAPTER_TITLE_STRING_SET_RULE, ...(extraCss ? [extraCss] : [])];
-        const body = `<section class="outdraft-chapter"><h1 class="chapter-title">${chapterTitle}</h1>${html}</section>`;
+        const body = wrapChapter
+          ? `<section class="outdraft-chapter chapter-start"><h1 class="chapter-title">${escapeHtml(chapterTitle)}</h1>${html}</section>`
+          : html;
         let engine: PagedPreviewerLike;
         if (previewer) {
           engine = previewer;
@@ -59,6 +85,8 @@ export function OutdraftPreview({ chapterTitle, html, previewer, t, extraCss }: 
           };
           engine = new mod.Previewer();
         }
+        if (cancelled) return;
+        container.innerHTML = "";
         const result = await engine.preview(body, styles, container);
         if (cancelled) return;
         // R96 必红语义组件面：空数组=引擎未真正分页（页码与页眉消失形态）
@@ -72,7 +100,7 @@ export function OutdraftPreview({ chapterTitle, html, previewer, t, extraCss }: 
     return () => {
       cancelled = true;
     };
-  }, [chapterTitle, html, previewer, extraCss]);
+  }, [chapterTitle, html, previewer, extraCss, wrapChapter]);
 
   return (
     <div className="space-y-2" data-testid="outdraft-preview">

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-//! R51/1653 号：写作目标面板交互测试——账本行面 → 月历三档着色/streak/
-//! 日目标编辑（localStorage 持久）。纯函数语义由 core golden 锁定，此处
-//! 锁渲染接线（dayKey 前端本地计算、月首偏移、三档 class）。真实时钟 +
-//! 相对日期（今天/昨/前日），零 fake timers（waitFor 与假时钟死锁）。
+//! R51/1653 号 + 1744 号月初边界修复：写作目标面板交互测试——账本行面 → 月历三档着色/
+//! streak/日目标编辑（localStorage 持久）。仅伪造 Date 至月中 15 日 12:00（不伪造
+//! setTimeout/setInterval，故 waitFor 零死锁），消除每月 1–4 日 shiftDays(-2/-4)
+//! 跨入上月导致当月月历查不到格子的日历边界假红。
 import { localDayKey } from "@actalk/inkos-core/utils/writing-goal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -13,6 +13,8 @@ const fetchJsonMock = vi.hoisted(() => vi.fn());
 vi.mock("../hooks/use-api", () => ({
   fetchJson: (path: string) => fetchJsonMock(path),
 }));
+
+const FIXED_MID_MONTH = new Date(2026, 10, 15, 12, 0, 0);
 
 function shiftDays(offset: number): string {
   const now = new Date();
@@ -34,10 +36,13 @@ function seedRows(): Array<{ bookId: string; ts: string; chapterNum: number; bef
 
 describe("WritingGoalPanel（R51/1653 号）", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(FIXED_MID_MONTH);
     globalThis.localStorage?.clear();
     fetchJsonMock.mockReset();
   });
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
   });
 

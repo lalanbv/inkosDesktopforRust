@@ -6378,3 +6378,111 @@ async fn request_id_and_diagnostics_contract_duel() {
         "R94 关联号+诊断端点：三腿（进程内 router_books / 真 bin / TS）books 域回显·透传·回退·404·守卫 403·SSE 头部回显、诊断端点 200/400 契约与脱敏落盘逐格一致"
     );
 }
+
+/// R96/1744 号：出稿清单 `GET /api/v1/books/:id/export-manifest` 跨引擎活体对跑——
+/// 200 卷序（含空卷）/未分组默认卷殿后/组内章升序/章题回填逐键等价 + 缺失书 404
+/// + 非法 bookId 400（校验先于存在性）。地板 27 → 28。
+#[tokio::test]
+async fn export_manifest_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let book_json = r#"{
+        "id": "b1",
+        "title": "风起之卷",
+        "platform": "other",
+        "genre": "xuanhuan",
+        "status": "active",
+        "targetChapters": 8,
+        "chapterWordCount": 1600,
+        "language": "zh",
+        "createdAt": "2026-11-22T00:00:00.000Z",
+        "updatedAt": "2026-11-22T00:00:00.000Z",
+        "writing": {
+            "volumes": [
+                { "id": "v2", "title": "第二卷", "order": 2 },
+                { "id": "v1", "title": "第一卷", "order": 1 }
+            ]
+        }
+    }"#;
+    let index_json = r#"[
+        {"number":2,"title":"灯下","status":"approved","wordCount":100,"createdAt":"2026-11-30T00:00:00Z","updatedAt":"2026-11-30T00:00:00Z","auditIssues":[],"lengthWarnings":[],"volumeId":"v1"},
+        {"number":1,"title":"风起","status":"approved","wordCount":120,"createdAt":"2026-11-30T00:00:00Z","updatedAt":"2026-11-30T00:00:00Z","auditIssues":[],"lengthWarnings":[],"volumeId":"v1"},
+        {"number":3,"title":"渡口","status":"approved","wordCount":90,"createdAt":"2026-11-30T00:00:00Z","updatedAt":"2026-11-30T00:00:00Z","auditIssues":[],"lengthWarnings":[]}
+    ]"#;
+    for tree in [
+        root.join("books").join("b1"),
+        root.join("works").join("b1").join("source"),
+    ] {
+        let chapters_dir = tree.join("chapters");
+        std::fs::create_dir_all(&chapters_dir).unwrap();
+        std::fs::write(tree.join("book.json"), book_json).unwrap();
+        std::fs::write(chapters_dir.join("index.json"), index_json).unwrap();
+        std::fs::write(chapters_dir.join("0001.md"), "# 风起\n\n一章正文。").unwrap();
+        std::fs::write(chapters_dir.join("0002.md"), "# 灯下\n\n二章正文。").unwrap();
+        std::fs::write(chapters_dir.join("0003.md"), "# 渡口\n\n三章正文。").unwrap();
+    }
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let client = loopback_client();
+
+    // ① 正常出稿清单：卷序（v1 → v2 空卷 → 默认卷殿后）+ 组内章升序 + 章题回填，两腿逐键全等。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/b1/export-manifest",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (200, 200), "rust={rb} ts={tsb}");
+    assert_eq!(rb, tsb, "export-manifest 两腿响应分歧");
+    assert_eq!(rb["bookTitle"], "风起之卷");
+    assert_eq!(rb["volumes"].as_array().unwrap().len(), 3);
+    assert_eq!(rb["volumes"][0]["volumeId"], "v1");
+    assert_eq!(rb["volumes"][0]["chapters"][0]["number"], 1);
+    assert_eq!(rb["volumes"][0]["chapters"][1]["number"], 2);
+    assert_eq!(rb["volumes"][1]["volumeId"], "v2");
+    assert!(rb["volumes"][1]["chapters"].as_array().unwrap().is_empty());
+    assert!(rb["volumes"][2]["volumeId"].is_null());
+    assert_eq!(rb["volumes"][2]["chapters"][0]["number"], 3);
+
+    // ② 书缺失 → 404 同文案。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/missing/export-manifest",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (404, 404));
+    assert_eq!(rb, tsb, "404 错误体两腿分歧");
+    assert_eq!(rb["error"], "Book \"missing\" not found");
+
+    // ③ 非法 bookId → 400 同文案（校验先于存在性）。
+    let (rs, rb, tss, tsb) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/books/bad..id/export-manifest",
+        None,
+    )
+    .await;
+    assert_eq!((rs, tss), (400, 400));
+    assert_eq!(rb, tsb, "400 错误体两腿分歧");
+    assert_eq!(rb["error"]["code"], "INVALID_BOOK_ID");
+    assert_eq!(rb["error"]["message"], "Invalid book ID: \"bad..id\"");
+
+    eprintln!("R96 export-manifest：两腿 200（卷序/空卷/默认卷殿后/章升序）/ 404 / 400 逐键等价");
+}

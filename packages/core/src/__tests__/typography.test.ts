@@ -48,13 +48,34 @@ describe("typography tokens 共享 golden freshness（engine-rs 同读）", () =
   it("出稿 pageCss canonical==生成器输出==PAGE_CSS（字节钉定）", () => {
     expect(file.pageCssCanonical).toBe(PAGE_CSS);
     expect(buildPageCss(EXPORT_DRAFT_TOKENS)).toBe(PAGE_CSS);
-    // 字节形态：@page 开本/边距、页边距盒页眉页脚、章首隐藏页眉、孤寡阈值。
+    // 字节形态：@page 开本/边距、无引号 string(chapter-title)、命名页绑定、孤寡阈值（1744 修正）。
     expect(PAGE_CSS.startsWith("@page{size:A5;margin:18mm 15mm;")).toBe(true);
-    expect(PAGE_CSS).toContain("@top-center{content:");
+    expect(PAGE_CSS).toContain("@top-center{content:string(chapter-title)}");
+    expect(PAGE_CSS).not.toContain('"string(');
+    expect(PAGE_CSS).not.toContain("string(content(");
     expect(PAGE_CSS).toContain("@bottom-center{content:counter(page)}");
-    expect(PAGE_CSS).toContain("@page chapter-start{@top-center{content:none}}");
+    expect(PAGE_CSS).toContain(
+      ".chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}",
+    );
     expect(PAGE_CSS).toContain("p{widows:2;orphans:2}");
     expect(PAGE_CSS.endsWith("\n")).toBe(true);
+  });
+
+  it("buildPageCss 支持静态前后缀模板、特殊字符转义与关停章首隐藏（1744）", () => {
+    const custom = buildPageCss({
+      ...EXPORT_DRAFT_TOKENS,
+      headerTemplate: '卷一 "甲" \\ {chapter} · 校稿',
+      hideHeaderOnChapterStart: false,
+    });
+    expect(custom).toContain(
+      '@top-center{content:"卷一 \\"甲\\" \\\\ " string(chapter-title) " · 校稿"}',
+    );
+    expect(custom).not.toContain("chapter-start");
+    const emptyHeader = buildPageCss({
+      ...EXPORT_DRAFT_TOKENS,
+      headerTemplate: "",
+    });
+    expect(emptyHeader).toContain('@top-center{content:""}');
   });
 
   it("EPUB 样式字节形态：尾随换行+CJK 栈/行高/缩进/三级标题在位", () => {

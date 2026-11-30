@@ -40,22 +40,55 @@ pub static EXPORT_DRAFT_TOKENS: std::sync::LazyLock<ExportDraftTokens> =
         orphans: 2,
     });
 
-/// 出稿 @page CSS 生成（与 TS buildPageCss 同构——输出字节==共享
-/// pageCssCanonical，漂移即红）。
+fn format_css_string_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\r' | '\n' => {}
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 将页眉模板编译为 CSS Paged Media `content` 表达式（与 TS `formatHeaderTemplateContent`
+/// 逐字节同构：`{chapter}` → 无引号 `string(chapter-title)`，静态片段转义加引号）。
+fn format_header_template_content(template: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut parts = template.split("{chapter}").peekable();
+    while let Some(part) = parts.next() {
+        if !part.is_empty() {
+            tokens.push(format_css_string_literal(part));
+        }
+        if parts.peek().is_some() {
+            tokens.push("string(chapter-title)".to_string());
+        }
+    }
+    if tokens.is_empty() {
+        "\"\"".to_string()
+    } else {
+        tokens.join(" ")
+    }
+}
+
+/// 出稿 @page CSS 生成（1744 号修正 Paged Media 语法与命名页绑定；与 TS
+/// `buildPageCss` 逐字节同构——输出字节==共享 pageCssCanonical，漂移即红）。
 pub fn build_page_css(t: &ExportDraftTokens) -> String {
-    let header = t
-        .header_template
-        .replace("{chapter}", "string(content(chapter-title))");
+    let header_content = format_header_template_content(&t.header_template);
     let header_rule = if t.hide_header_on_chapter_start {
-        "@page chapter-start{@top-center{content:none}}"
+        ".chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}"
     } else {
         ""
     };
     format!(
-        "@page{{size:{size};margin:{margin};@top-center{{content:\"{header}\"}};@bottom-center{{content:counter(page)}}}}{header_rule}p{{widows:{widows};orphans:{orphans}}}\n",
+        "@page{{size:{size};margin:{margin};@top-center{{content:{header}}};@bottom-center{{content:counter(page)}}}}{header_rule}p{{widows:{widows};orphans:{orphans}}}\n",
         size = t.page_size,
         margin = t.margin,
-        header = header,
+        header = header_content,
         header_rule = header_rule,
         widows = t.widows,
         orphans = t.orphans,
@@ -148,6 +181,24 @@ mod tests {
             "pageCss 字节漂移（Rust 生成器 vs 共享 canonical）"
         );
         assert_eq!(build_page_css(&tokens), canonical, "golden 令牌再生成漂移");
+        assert!(
+            canonical.contains("@top-center{content:string(chapter-title)}"),
+            "页眉必须是无引号 string(chapter-title)"
+        );
+        assert!(
+            canonical.contains(".chapter-start{page:chapter-start}@page chapter-start"),
+            "章首页必须绑定命名页"
+        );
+        // 与 TS 自定义模板/转义/空模板逐字节同构
+        let mut custom = EXPORT_DRAFT_TOKENS.clone();
+        custom.header_template = "卷一 \"甲\" \\ {chapter} · 校稿".to_string();
+        custom.hide_header_on_chapter_start = false;
+        let custom_css = build_page_css(&custom);
+        assert!(custom_css
+            .contains(r#"@top-center{content:"卷一 \"甲\" \\ " string(chapter-title) " · 校稿"}"#));
+        assert!(!custom_css.contains("chapter-start"));
+        custom.header_template.clear();
+        assert!(build_page_css(&custom).contains(r#"@top-center{content:""}"#));
     }
 
     /// R96 批二/1741 号：出稿清单 golden——夹具输入（ChapterMeta/BookVolume

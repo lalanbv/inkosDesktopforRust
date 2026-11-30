@@ -9296,11 +9296,9 @@ function yamlScalar(value: unknown): string {
     }
   });
 
-  // R96 批二/1741 号：出稿清单（整书/按卷出稿结构面——章序列+卷分组+章题，
-  // 前端整书分页预览的 TOC 锚点与批三产物校验数据源）。组织语义单源=
-  // projectVolumeGroups（R49）；卷序/默认卷殿后/组内章升序由
-  // buildExportDraftManifest（core，golden export-manifest-vectors.json
-  // 双端字节钉）承接。书缺失 404 与 books/:id 同文案。
+  // R96 批二/1741 号 + 1744 号对账：出稿清单（整书/按卷出稿结构面——章序列+卷分组+
+  // 章题）。非法 bookId 由上方 BookId 校验中间件统一拦 400 INVALID_BOOK_ID（Rust 腿
+  // export_manifest 镜像同信封）；书缺失 404 与 books/:id 同文案。
   app.get("/api/v1/books/:id/export-manifest", async (c) => {
     const id = c.req.param("id");
     try {

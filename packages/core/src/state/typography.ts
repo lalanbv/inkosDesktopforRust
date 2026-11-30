@@ -112,21 +112,48 @@ export function buildEpubStyleCss(t: TypographyTokens): string {
 
 export const EPUB_STYLE_CSS = buildEpubStyleCss(TYPOGRAPHY_TOKENS);
 
+function formatCssStringLiteral(value: string): string {
+  const cleaned = value.replaceAll("\r", "").replaceAll("\n", "");
+  const escaped = cleaned.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  return `"${escaped}"`;
+}
+
 /**
- * 出稿 @page CSS 生成（R96 批一；双端同构——engine-rs utils/export_draft.rs
- * 持同款生成器，输出字节=共享 canonical 字段，漂移即红）。
+ * 将页眉模板编译为 CSS Paged Media `@top-center { content: ... }` 表达式：
+ * `{chapter}` 展开为无引号的 `string(chapter-title)`，静态片段转义为 CSS 字符串
+ * 字面量，避免引号包裹导致字面文本输出或注入。
+ */
+function formatHeaderTemplateContent(template: string): string {
+  const parts = template.split("{chapter}");
+  const tokens: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i].length > 0) {
+      tokens.push(formatCssStringLiteral(parts[i]));
+    }
+    if (i < parts.length - 1) {
+      tokens.push("string(chapter-title)");
+    }
+  }
+  return tokens.length === 0 ? '""' : tokens.join(" ");
+}
+
+/**
+ * 出稿 @page CSS 生成（R96 批一；1744 号修正 Paged Media 语法与命名页绑定；
+ * 双端同构——engine-rs utils/export_draft.rs 持同款生成器，输出字节==共享
+ * canonical 字段，漂移即红）。
  *
- * Paged.js 约定：@page 页边距盒计数器（counter(page)）由引擎展开；章首
- * 页（.chapter-start 页盒命名页）隐藏页眉只留页码。
+ * Paged.js 约定：@page 页边距盒计数器（counter(page)）与命名字符串
+ * `string(chapter-title)` 由引擎展开；章首页经 `.chapter-start{page:chapter-start}`
+ * 绑定至命名页隐藏页眉只留页码。
  */
 export function buildPageCss(t: ExportDraftTokens): string {
-  const header = t.headerTemplate.replace("{chapter}", "string(content(chapter-title))");
+  const headerContent = formatHeaderTemplateContent(t.headerTemplate);
   const headerRule = t.hideHeaderOnChapterStart
-    ? `@page chapter-start{@top-center{content:none}}`
+    ? ".chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}"
     : "";
   return [
     `@page{size:${t.pageSize};margin:${t.margin};`,
-    `@top-center{content:"${header}"};`,
+    `@top-center{content:${headerContent}};`,
     `@bottom-center{content:counter(page)}}`,
     headerRule,
     `p{widows:${t.widows};orphans:${t.orphans}}`,

@@ -87,12 +87,20 @@ describe("GET /api/v1/books/:id/export-manifest（R96 批二/1741 号）", () =>
     });
   });
 
-  it("书缺失 → 404 同 books/:id 文案", async () => {
+  it("书缺失 → 404 同 books/:id 文案；非法 bookId → 400（1744）", async () => {
     const app = createStudioServer({} as never, root);
     const response = await app.request("/api/v1/books/missing/export-manifest");
     expect(response.status).toBe(404);
     const body = (await response.json()) as { error: string };
     expect(body.error).toContain("missing");
+
+    const bad = await app.request("/api/v1/books/bad..id/export-manifest");
+    expect(bad.status).toBe(400);
+    const badBody = (await bad.json()) as { error: { code: string; message: string } };
+    expect(badBody.error).toEqual({
+      code: "INVALID_BOOK_ID",
+      message: 'Invalid book ID: "bad..id"',
+    });
   });
 
   it("golden 导出清单向量可读", async () => {

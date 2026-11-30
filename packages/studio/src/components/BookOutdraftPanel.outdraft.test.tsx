@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BookOutdraftPanel, assembleBookHtml } from "./BookOutdraftPanel";
 import { PAGE_CSS } from "@actalk/inkos-core/state/typography";
 import { TOC_CSS } from "@actalk/inkos-core/state/export-draft-manifest";
+import { validateOutdraftHtml } from "@actalk/inkos-core/state/footnotes";
 import type { ExportDraftManifest } from "@actalk/inkos-core/state/export-draft-manifest";
 
 /**
@@ -47,7 +48,7 @@ function mockFetch(manifest: unknown, bodies: ReadonlyArray<{ number: number; co
       }
     }
     return new Response("{}", { status: 404 });
-  }) as unknown as typeof fetch;
+  });
 }
 
 describe("BookOutdraftPanel（R96 批二/1741 号）", () => {
@@ -127,5 +128,51 @@ describe("BookOutdraftPanel（R96 批二/1741 号）", () => {
     );
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("整书多章同名脚注隔离防 ID 碰撞 + 无双层包裹 + validateOutdraftHtml 零问题（1744）", async () => {
+    const fetchMock = mockFetch(MANIFEST, [
+      { number: 1, content: "# 风起\n\n一章正文[^1]。\n\n[^1]: 一章注" },
+      { number: 2, content: "# 灯下\n\n二章正文[^1]。\n\n[^1]: 二章注" },
+      { number: 3, content: "# 渡口\n\n三章无注。" },
+    ]);
+    vi.stubGlobal("fetch", fetchMock);
+    const previewer = {
+      preview: vi.fn(async () => ({ pages: [1, 2] })),
+    };
+    const { rerender } = render(
+      <BookOutdraftPanel bookId="b1" t={(k) => k} previewer={previewer as never} />,
+    );
+    await waitFor(() => {
+      expect(previewer.preview).toHaveBeenCalledTimes(1);
+    });
+    const [content] = previewer.preview.mock.calls[0] as unknown as [string, string[]];
+    expect(content).not.toContain("outdraft-chapter");
+    expect(content).toContain('href="#fn-ch-1-1"');
+    expect(content).toContain('id="fn-ch-1-1"');
+    expect(content).toContain('href="#fn-ch-2-1"');
+    expect(content).toContain('id="fn-ch-2-1"');
+    expect(validateOutdraftHtml(content)).toEqual([]);
+
+    // 父组件 re-render 传入新函数引用 t 时，不应重拉任何章节
+    const callsAfterFirstLoad = fetchMock.mock.calls.length;
+    rerender(
+      <BookOutdraftPanel bookId="b1" t={(k) => k} previewer={previewer as never} />,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFirstLoad);
+    vi.unstubAllGlobals();
+  });
+
+  it("空书（0 章）展示空态提示而不卡加载中（1744）", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockFetch({ bookTitle: "空书", volumes: [] }, []),
+    );
+    render(<BookOutdraftPanel bookId="empty" t={identityT} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("book-outdraft-empty")).toBeTruthy();
+    });
+    vi.unstubAllGlobals();
   });
 });

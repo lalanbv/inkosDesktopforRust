@@ -43,15 +43,18 @@ export function paragraphsToHtml(text: string): string {
   return paragraphs.map(paragraphToHtml).join("");
 }
 
-/** 章文本 → 出稿 HTML（含脚注；无脚注时区块为空串不出节点）。 */
-export function chapterToOutdraftHtml(text: string): string {
+/**
+ * 章文本 → 出稿 HTML（含脚注；无脚注时区块为空串不出节点）。
+ * `idPrefix` 用于整书多章去重（如 `"ch-2-"`，防多章 `fn-1` ID 碰撞）。
+ */
+export function chapterToOutdraftHtml(text: string, idPrefix = ""): string {
   const { body, defs } = extractFootnoteDefs(text);
   const numbering = footnoteNumbering(collectFootnoteRefs(body), defs);
   const paragraphs = body
     .split(/\n\s*\n/)
     .map((paragraph) => paragraph.trim())
     .filter((paragraph) => paragraph.length > 0)
-    .map((paragraph) => renderFootnoteRefs(paragraphToHtml(paragraph), numbering))
+    .map((paragraph) => renderFootnoteRefs(paragraphToHtml(paragraph), numbering, idPrefix))
     .join("");
-  return paragraphs + renderFootnotesSection(defs, numbering);
+  return paragraphs + renderFootnotesSection(defs, numbering, idPrefix);
 }

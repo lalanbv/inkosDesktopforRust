@@ -201,6 +201,18 @@ pub async fn export_manifest(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
 ) -> Response {
+    if !is_safe_book_id(&book_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": {
+                    "code": "INVALID_BOOK_ID",
+                    "message": format!("Invalid book ID: \"{book_id}\"")
+                }
+            })),
+        )
+            .into_response();
+    }
     let book = runtime.state.load_book_config(&book_id).await;
     let chapters = runtime.state.load_chapter_index(&book_id).await;
     let (Ok(book), Ok(chapters)) = (book, chapters) else {
@@ -2820,6 +2832,20 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let body = json_body(response).await;
         assert_eq!(body["error"], "Book \"missing\" not found");
+
+        // 非法 bookId → 400（1744：校验先于存在性，对齐 TS INVALID_BOOK_ID 结构化信封）
+        let response = app(runtime_for(root))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/bad..id/export-manifest",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["code"], "INVALID_BOOK_ID");
+        assert_eq!(body["error"]["message"], "Invalid book ID: \"bad..id\"");
     }
 
     #[tokio::test]

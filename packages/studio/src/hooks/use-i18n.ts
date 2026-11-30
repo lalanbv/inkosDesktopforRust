@@ -134,6 +134,7 @@ const strings = {
   "book.outdraftWholeBook": { zh: "整书", en: "Whole book" },
   "book.outdraftToc": { zh: "目录", en: "Table of Contents" },
   "book.outdraftLoading": { zh: "分页组装中…", en: "Assembling pages…" },
+  "book.outdraftEmpty": { zh: "当前范围内暂无章节", en: "No chapters in selected scope" },
   "book.outdraftFailed": { zh: "出稿清单拉取失败", en: "Failed to load export manifest" },
   "reader.draftFound": { zh: "发现未保存的编辑草稿（自动保存于本机）。", en: "An unsaved draft was found (auto-saved on this device)." },
   "reader.draftStale": { zh: "发现草稿，但本章在草稿保存后被外部修改过——恢复前请先比较内容。", en: "A draft was found, but the chapter was modified externally after it was saved. Compare before restoring." },

@@ -92,9 +92,16 @@ export function BookOutdraftPanel({
   const [selectedVolume, setSelectedVolume] = useState<string>("all");
   const [bookHtml, setBookHtml] = useState<string | null>(null);
   const [error, setError] = useState(false);
+  // 1744 号修正：useI18n() 的 t 每次渲染新建函数引用，提取稳定字符串入 deps
+  // 防父组件任何 re-render 触发整书 200 章重拉。
+  const tocTitle = t("book.outdraftToc");
 
   useEffect(() => {
     let cancelled = false;
+    setManifest(null);
+    setSelectedVolume("all");
+    setBookHtml(null);
+    setError(false);
     void (async () => {
       try {
         const data = await fetchJson<ExportDraftManifest>(
@@ -134,12 +141,14 @@ export function BookOutdraftPanel({
             `/books/${encodeURIComponent(bookId)}/chapters/${number}`,
           );
           const lines = chapter.content.split("\n");
-          const titleLine = lines.find((line) => line.startsWith("# "));
-          const body = lines
-            .filter((line) => line !== titleLine)
+          const titleIndex = lines.findIndex((line) => line.startsWith("# "));
+          const body = (
+            titleIndex === -1 ? lines : [...lines.slice(0, titleIndex), ...lines.slice(titleIndex + 1)]
+          )
             .join("\n")
             .trim();
-          bodies.set(number, chapterToOutdraftHtml(body));
+          // 每章带独立脚注 ID 前缀，防整书多章 fn-1 碰撞错跳（1744）。
+          bodies.set(number, chapterToOutdraftHtml(body, `ch-${number}-`));
           if (cancelled) return;
         }
         if (cancelled) return;
@@ -147,7 +156,7 @@ export function BookOutdraftPanel({
           bookTitle: manifest.bookTitle,
           volumes: scopedVolumes,
         };
-        setBookHtml(assembleBookHtml(scoped, bodies, t("book.outdraftToc")));
+        setBookHtml(assembleBookHtml(scoped, bodies, tocTitle));
       } catch {
         if (!cancelled) setError(true);
       }
@@ -155,7 +164,7 @@ export function BookOutdraftPanel({
     return () => {
       cancelled = true;
     };
-  }, [manifest, scopedVolumes, bookId, chapterNumbers, t]);
+  }, [manifest, scopedVolumes, bookId, chapterNumbers, tocTitle]);
 
   if (error) {
     return (
@@ -189,11 +198,16 @@ export function BookOutdraftPanel({
             ))}
         </select>
       </div>
-      {bookHtml ? (
+      {chapterNumbers.length === 0 ? (
+        <div className="text-muted-foreground text-xs" data-testid="book-outdraft-empty">
+          {t("book.outdraftEmpty")}
+        </div>
+      ) : bookHtml ? (
         <OutdraftPreview
           chapterTitle={manifest.bookTitle}
           html={bookHtml}
           extraCss={`${TOC_CSS}${FOOTNOTE_CSS}`}
+          wrapChapter={false}
           previewer={previewer}
           t={t}
         />

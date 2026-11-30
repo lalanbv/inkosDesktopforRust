@@ -54,4 +54,10 @@ describe("paragraphsToHtml（R96 批一/1740 号）", () => {
     // FOOTNOTE_CSS 契约常量在位（面板注入消费）
     expect(FOOTNOTE_CSS).toContain("sup.fnref");
   });
+
+  it("chapterToOutdraftHtml 支持多章前缀隔离（1744）", () => {
+    const html = chapterToOutdraftHtml("正文[^1]。\n\n[^1]: 注", "ch-2-");
+    expect(html).toContain('href="#fn-ch-2-1"');
+    expect(html).toContain('id="fn-ch-2-1"');
+  });
 });

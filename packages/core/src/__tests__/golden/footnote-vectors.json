@@ -1,5 +1,5 @@
 {
-  "comment": "R96 批三（1743 号）：脚注解析与出稿渲染——双端同读锁死（TS readFile / Rust include_str!）。向量：输入纯文本→（剥定义后正文/定义清单/引用序/序号映射/渲染 HTML/文末区块）。",
+  "comment": "R96 批三（1743 号）+ 1744 号加固：脚注解析/出稿渲染/多章前缀/字体注入防线/结构校验——双端同读锁死（TS readFile / Rust include_str!）。",
   "vectors": [
     {
       "name": "two-defs-referenced-in-order",
@@ -25,7 +25,7 @@
       "refOrder": ["b", "a"],
       "numbering": { "b": 1, "a": 2 },
       "renderedBody": "先引第二条<sup class=\"fnref\"><a href=\"#fn-b\">1</a></sup>，再引第一条<sup class=\"fnref\"><a href=\"#fn-a\">2</a></sup>。",
-      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-a\">2. 定义甲</li><li id=\"fn-b\">1. 定义乙</li></ol></section>"
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-b\">1. 定义乙</li><li id=\"fn-a\">2. 定义甲</li></ol></section>"
     },
     {
       "name": "unreferenced-def-appended-last",
@@ -49,14 +49,91 @@
       "numbering": {},
       "renderedBody": "普通正文两段。\n\n第二段。",
       "section": ""
+    },
+    {
+      "name": "unknown-ref-stays-literal",
+      "input": "甲[^ghost]与乙[^1]。\n\n[^1]: 真注",
+      "body": "甲[^ghost]与乙[^1]。",
+      "defs": [
+        { "id": "1", "content": "真注" }
+      ],
+      "refOrder": ["ghost", "1"],
+      "numbering": { "1": 1 },
+      "renderedBody": "甲[^ghost]与乙<sup class=\"fnref\"><a href=\"#fn-1\">1</a></sup>。",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-1\">1. 真注</li></ol></section>"
+    },
+    {
+      "name": "malicious-id-ignored-and-content-escaped",
+      "input": "引[^a\"onclick=\"x]与[^注一]。\r\n\r\n[^a\"onclick=\"x]: 恶意\r\n[^注一]: 含<script>与\"引号\"'单'",
+      "body": "引[^a\"onclick=\"x]与[^注一]。\n\n[^a\"onclick=\"x]: 恶意",
+      "defs": [
+        { "id": "注一", "content": "含<script>与\"引号\"'单'" }
+      ],
+      "refOrder": ["注一"],
+      "numbering": { "注一": 1 },
+      "renderedBody": "引[^a\"onclick=\"x]与<sup class=\"fnref\"><a href=\"#fn-注一\">1</a></sup>。\n\n[^a\"onclick=\"x]: 恶意",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-注一\">1. 含&lt;script&gt;与&quot;引号&quot;&#39;单&#39;</li></ol></section>"
+    },
+    {
+      "name": "duplicate-def-keeps-first",
+      "input": "正文[^1]。\n\n[^1]: 首版\n[^1]: 次版",
+      "body": "正文[^1]。",
+      "defs": [
+        { "id": "1", "content": "首版" }
+      ],
+      "refOrder": ["1"],
+      "numbering": { "1": 1 },
+      "renderedBody": "正文<sup class=\"fnref\"><a href=\"#fn-1\">1</a></sup>。",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-1\">1. 首版</li></ol></section>"
     }
   ],
-  "footnoteCssCanonical": "sup.fnref{font-size:.75em}sup.fnref a{text-decoration:none;color:inherit}section.footnotes{font-size:.85em;margin-top:1.5em}section.footnotes hr{border:none;border-top:1px solid #999;margin:0 0 .5em}section.footnotes ol{margin:0;padding-left:1.5em}\n",
+  "prefixedVectors": [
+    {
+      "name": "chapter-prefix-isolates-ids",
+      "prefix": "ch-2-",
+      "input": "二章[^1]。\n\n[^1]: 二章注",
+      "renderedBody": "二章<sup class=\"fnref\"><a href=\"#fn-ch-2-1\">1</a></sup>。",
+      "section": "<section class=\"footnotes\"><hr /><ol><li id=\"fn-ch-2-1\">1. 二章注</li></ol></section>"
+    }
+  ],
+  "footnoteCssCanonical": "sup.fnref{font-size:.75em}sup.fnref a{text-decoration:none;color:inherit}section.footnotes{font-size:.85em;margin-top:1.5em}section.footnotes hr{border:none;border-top:1px solid #999;margin:0 0 .5em}section.footnotes ol{list-style:none;margin:0;padding-left:1.5em}\n",
   "fontFaceCssVectors": [
     {
       "family": "Noto Serif CJK SC",
       "src": "fonts/NotoSerifCJKsc-Regular.otf",
       "expected": "@font-face{font-family:\"Noto Serif CJK SC\";src:url(fonts/NotoSerifCJKsc-Regular.otf)}"
+    },
+    {
+      "family": "Evil\\\";body{color:red}\n",
+      "src": "f.woff2)}body{color:red}\n",
+      "expected": "@font-face{font-family:\"Evilbodycolor:red\";src:url(f.woff2bodycolor:red)}"
+    }
+  ],
+  "validateVectors": [
+    {
+      "name": "valid-with-data-testid-noise",
+      "html": "<nav class=\"toc\" data-testid=\"ch-99\"><a href=\"#ch-1\">一</a></nav><section><h1 id=\"ch-1\">一</h1><p>文<sup class=\"fnref\"><a href=\"#fn-ch-1-1\">1</a></sup></p><section class=\"footnotes\"><ol><li id=\"fn-ch-1-1\">1. 注</li></ol></section></section>",
+      "problems": []
+    },
+    {
+      "name": "empty-whitespace",
+      "html": "   \n\t ",
+      "problems": ["outdraft HTML is empty"]
+    },
+    {
+      "name": "dangling-toc-anchor-not-masked-by-data-testid",
+      "html": "<div data-testid=\"ch-99\"><nav class=\"toc\"><a href=\"#ch-99\">缺失章</a></nav><h1 id=\"ch-1\">一</h1></div>",
+      "problems": ["dangling anchor target: #ch-99"]
+    },
+    {
+      "name": "dangling-footnote-anchor",
+      "html": "<p><sup class=\"fnref\"><a href=\"#fn-ghost\">1</a></sup></p>",
+      "problems": ["dangling anchor target: #fn-ghost"]
+    },
+    {
+      "name": "duplicate-footnote-id-collision",
+      "html": "<section><p><sup class=\"fnref\"><a href=\"#fn-1\">1</a></sup></p><li id=\"fn-1\">1. 甲</li></section><section><p><sup class=\"fnref\"><a href=\"#fn-1\">1</a></sup></p><li id=\"fn-1\">1. 乙</li></section>",
+      "problems": ["duplicate id: fn-1"]
     }
   ]
 }
