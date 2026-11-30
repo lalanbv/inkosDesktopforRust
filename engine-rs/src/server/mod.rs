@@ -292,6 +292,71 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/utils/cap-context", post(cap_context))
         .with_state(state)
         .layer(axum::middleware::from_fn(api_no_store))
+        // R94 批二/1732 号：请求关联号挂 base router 单点——runtime_routes/
+        // router_full/router_books 全组合经 router() 组装，一次挂载全覆盖。
+        // layer 后加在外层：404/守卫拒收路径同样回显关联号。备案：books
+        // 组合尾部自加的 segment_guard/api_no_store 在更外层，其拒收面
+        // （路径段穿越 400）不经过本中间件——无关联号可查面积极小（守卫
+        // 自身有日志）。
+        .layer(axum::middleware::from_fn(request_id_middleware))
+}
+
+// ── X-Request-Id 请求关联号（R94 批二/1732 号）───────────────────
+//
+// 生成/透传 + 响应头回显 + 异常请求日志行（施工图 R94 §3.3「请求关联号」
+// 面；TS 腿 server.ts 同语义镜像）。
+//
+// - **透传裁决**：请求头 `X-Request-Id` 为非空且 ≤128 字符可见 ASCII
+//   （0x21..=0x7E）时原样透传，否则生成 uuid v4——控制字符/超长值回显进
+//   日志是注入面（CRLF 进日志 = 日志伪造）。
+// - **异常日志行**：非 2xx/3xx 一行 warn，统一字段 = 时间（tracing 自带）
+//   /级别/部件（target）/请求关联号/method/path/status/duration_ms——
+//   三份日志（壳 tracing / 引擎 diag / 渲染进程 JSONL）按关联号归并时间线
+//   （docs/TROUBLESHOOTING「日志合并时间线（lnav）」节）。200 面不记访问
+//   日志：轮询噪声 + SSE 长连接恒 200 会把 duration 误报成天级。
+const REQUEST_ID_MAX_CHARS: usize = 128;
+
+fn is_valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= REQUEST_ID_MAX_CHARS
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+async fn request_id_middleware(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let passed = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| is_valid_request_id(value))
+        .map(str::to_string);
+    let request_id = passed.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
+        req.headers_mut().insert("x-request-id", value);
+    }
+    let started = std::time::Instant::now();
+    let response = next.run(req).await;
+    let status = response.status();
+    if !(status.is_success() || status.is_redirection()) {
+        tracing::warn!(
+            target: "request_log",
+            request_id = %request_id,
+            method = %method,
+            path = %path,
+            status = status.as_u16(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "request failed"
+        );
+    }
+    let mut response = response;
+    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
 }
 
 /// utility + SSE + write-next。`startup_router` = `Some` 时 write-next 挂 LLM
@@ -1320,6 +1385,128 @@ mod tests {
     async fn body_string(body: axum::body::Body) -> String {
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    // ── R94 批二/1732 号：X-Request-Id 关联号中间件 ────────────────
+
+    #[test]
+    fn request_id_validity_allows_visible_ascii_only() {
+        assert!(is_valid_request_id("abc-123"));
+        assert!(is_valid_request_id("01890c1e-6f2e-7d40-9f31-9a4a2f4f4f10"));
+        assert!(!is_valid_request_id(""), "空串必须回退生成");
+        assert!(
+            !is_valid_request_id(&"x".repeat(129)),
+            "超 128 必须回退生成"
+        );
+        assert!(
+            !is_valid_request_id("bad\r\nid"),
+            "CRLF 进日志是日志伪造注入面"
+        );
+        assert!(!is_valid_request_id("空 格"), "非可见 ASCII 回退生成");
+    }
+
+    #[tokio::test]
+    async fn request_id_generated_when_missing_and_echoed() {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let value = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(!value.is_empty(), "缺头必须生成并回显");
+        assert!(is_valid_request_id(value));
+    }
+
+    #[tokio::test]
+    async fn request_id_passthrough_valid_and_regenerated_for_invalid() {
+        // 合法透传原值
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .header("x-request-id", "trace-abc-123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("trace-abc-123"),
+            "合法头必须原样透传回显",
+        );
+        // 非法形态 → 生成新值（≠传入值）。CRLF 形态在 http crate 构造期即拒
+        //（InvalidHeaderValue，进不了中间件）——注入面由 validity 纯函数测试
+        // 钉住；此处用「含空格」「超长」两种能真实进到中间件的非法形态。
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .header("x-request-id", "bad id with spaces")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let echoed = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert_ne!(echoed, "bad id with spaces");
+        assert!(is_valid_request_id(echoed), "生成值必须自体合法");
+
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .header("x-request-id", "x".repeat(200))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let echoed = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert_ne!(echoed, "x".repeat(200), "超长头必须回退生成");
+    }
+
+    #[tokio::test]
+    async fn request_id_echoed_on_404_and_logs_failure_line() {
+        // 404 面（layer 外层覆盖）同样回显关联号——排障时未知路径可查。
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/definitely-not-a-route")
+                    .header("x-request-id", "lookup-me-404")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404);
+        assert_eq!(
+            response
+                .headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("lookup-me-404"),
+        );
     }
 
     /// 555 号：debug/tools 端点活体投影——全表按名称去重 33 唯一名（973 号

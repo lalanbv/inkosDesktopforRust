@@ -2879,6 +2879,44 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   const bindHostname = overrides.hostname?.trim().toLowerCase() || "127.0.0.1";
   const allowedOrigins = new Set((overrides.allowedOrigins ?? []).map(origin => new URL(origin).origin));
   const allowedHosts = new Set([...loopbackHosts, ...[...allowedOrigins].map(origin => new URL(origin).hostname)]);
+  // R94 批二/1732 号：X-Request-Id 请求关联号——生成/透传+响应头回显+异常
+  // 请求日志行（Rust 腿 request_id_middleware 同语义镜像；施工图 R94 §3.3）。
+  // - 透传裁决：请求头为非空且 ≤128 字符可见 ASCII（0x21-0x7E）时原样透传，
+  //   否则生成 randomUUID——控制字符/超长值回显进日志是日志伪造注入面。
+  // - 挂最外（loopback 守卫之前）：403/500 拒收路径也有关联号可查。
+  // - after-next 回显必须走 1455/1456 三步形态（固化 body→重建 Response）——
+  //   after-next 直接 set 头在 @hono/node-server 下对「无 Origin+裸 Response」
+  //   组合静默失效。X-Request-Id 无端点自设形态，无需摘旧键。
+  // - 异常（非 2xx/3xx）一行 warn，统一字段=时间/级别/部件/请求关联号/
+  //   method/path/status/durationMs——三份日志按关联号归并时间线
+  //   （docs/TROUBLESHOOTING「日志合并时间线（lnav）」节）。200 面不记访问
+  //   日志：轮询噪声 + SSE 长连接恒 200 会把 duration 误报成天级。
+  const REQUEST_ID_HEADER = "X-Request-Id";
+  const isValidRequestId = (value: string): boolean =>
+    value.length > 0 && value.length <= 128 && /^[\x21-\x7e]+$/.test(value);
+  app.use("/*", async (c, next) => {
+    const passed = c.req.header(REQUEST_ID_HEADER);
+    const requestId = passed && isValidRequestId(passed) ? passed : randomUUID();
+    const startedAt = Date.now();
+    await next();
+    const res = c.res;
+    const status = res.status;
+    if (!(status >= 200 && status < 400)) {
+      const failureLog = {
+        component: "studio",
+        requestId,
+        method: c.req.method,
+        path: new URL(c.req.url).pathname,
+        status,
+        durationMs: Date.now() - startedAt,
+      };
+      console.warn("[studio] request failed", failureLog);
+    }
+    const headers = new Headers(res.headers);
+    headers.set(REQUEST_ID_HEADER, requestId);
+    const body = res.body;
+    c.res = new Response(body, { status, statusText: res.statusText, headers });
+  });
   app.use("/*", async (c, next) => {
     const url = new URL(c.req.url);
     // A loopback listener must not become an API for an arbitrary DNS name.

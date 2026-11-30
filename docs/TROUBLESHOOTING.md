@@ -474,6 +474,43 @@ set RUST_LOG=debug && set RUST_BACKTRACE=1 && inkos-desktop.exe
 RUST_LOG=debug RUST_BACKTRACE=1 inkos-desktop
 ```
 
+### 三份日志合并成一条时间线（lnav，R94/1732 号）
+
+排查跨进程问题时，**壳日志**、**引擎诊断日志**、**渲染进程诊断**三份文件可以
+用 [lnav](https://lnav.org) 合并成一条按时间排序的统一时间线：
+
+| 日志 | 落点 | 格式 |
+| --- | --- | --- |
+| 壳日志 | `app_data/logs/inkos.YYYY-MM-DD.log`（macOS：`~/Library/Application Support/inkosDesktop/logs/`；Linux：`~/.local/share/inkosDesktop/logs/`） | tracing 文本行 |
+| 引擎诊断日志 | `<项目根>/.inkos/logs/engine-*.log`（`INKOS_LOG_FORMAT=json` 时为 JSON 行） | 文本 / JSON 行 |
+| 渲染进程诊断 | 壳内：`app_data/diagnostics/renderer.log`；网页版：`<项目根>/.inkos/diagnostics/renderer.log` | JSON 行 |
+
+```bash
+# 三份并一条时间线（lnav 按每行的时间戳自动归并排序）
+lnav ~/Library/Application\ Support/inkosDesktop/logs/inkos.*.log \
+     /path/to/project/.inkos/logs/engine-*.log \
+     ~/Library/Application\ Support/inkosDesktop/diagnostics/renderer.log
+
+# 只看错误级以上
+lnav -c 'filter-in level >= warning' <上述文件...>
+```
+
+**按请求关联号归并（X-Request-Id，R94 批二/1732 号）**：所有 API 响应都带
+`X-Request-Id` 响应头（客户端自带头会原样透传；非法形态自动换成新 UUID）。
+浏览器 DevTools「网络」面板复制某条失败请求的 `X-Request-Id`，即可在三份
+日志里串起同一请求的完整轨迹（引擎腿对失败请求还会写一行含同号的 warn）：
+
+```bash
+grep -r "01890c1e-6f2e-7d40-9f31-9a4a2f4f4f10" \
+     ~/Library/Application\ Support/inkosDesktop/logs/ \
+     /path/to/project/.inkos/logs/ \
+     ~/Library/Application\ Support/inkosDesktop/diagnostics/
+```
+
+日志行统一字段约定：**时间 / 级别 / 部件（壳=`inkos_desktop`·引擎=各模块
+target·请求访问日志=`request_log`·渲染进程=`renderer_diagnostic`）/
+请求关联号 / 会话号（渲染进程信封 `sessionId`）/ 事件 / 说明**。
+
 ---
 
 ## 联系支持
