@@ -211,6 +211,8 @@ fn build_router_with_root(project_root: &std::path::Path) -> (axum::Router, Arc<
                 .and_then(|exe| exe.parent().map(|dir| dir.join("static")))?;
             candidate.is_dir().then_some(candidate)
         });
+    // 生产装配出口（1737 号：静态面 → CORS → 回环守卫 → 请求关联号的层序
+    // 收进库函数，bin 只负责读 env 组装守卫配置——单测可按同一调用构造）。
     let app = inkos_engine::server::static_routes::router_books_with_static(
         // 编译期宏（非运行时 env()——CARGO_PKG_VERSION 仅构建期存在，
         // 运行时读取恒 miss 导致版本恒为 fallback，发布冒烟已证实）。
@@ -222,20 +224,11 @@ fn build_router_with_root(project_root: &std::path::Path) -> (axum::Router, Arc<
         audit,
         books,
         static_dir,
-    );
-    // CORS（125 号引入，173 号 W-A4a 收紧为回环 Origin 反射）：跨源前端
-    // （vite dev server / 浏览器直连）经 API base 的场景；反射判定与下方
-    // 守卫同规则。在最终组合路由（含静态面）之上一次性施加。
-    let app = app.layer(inkos_engine::server::sidecar_cors_layer());
-    // 回环守卫（170 号 W-A1）：后加的 layer 在外——请求先过守卫再过 CORS，
-    // 远端 Origin / DNS rebinding Host 在 CORS 放大面之前被 403 短路。
-    // `router_books` 本身不挂（duel/单测零扰动）；env：
-    // INKOS_ENGINE_LOOPBACK_GUARD=0 可一键回退旧行为。
-    let guarded = inkos_engine::server::loopback_guard::with_loopback_guard(
-        app,
+        // 回环守卫（170 号 W-A1）：`router_books` 本身不挂（duel/单测零
+        // 扰动）；env：INKOS_ENGINE_LOOPBACK_GUARD=0 可一键回退旧行为。
         inkos_engine::server::loopback_guard::LoopbackGuardConfig::from_env(),
     );
-    (guarded, hub)
+    (app, hub)
 }
 
 /// 优雅停机信号链（172 号 W-B2；173 号修正超时语义）：ctrl_c / SIGTERM

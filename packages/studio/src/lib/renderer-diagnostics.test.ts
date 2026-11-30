@@ -45,6 +45,34 @@ describe("渲染进程诊断状态机（R94/1731 号）", () => {
     expect(shouldSendReport(state, "after-window", 2000 + RATE_WINDOW_MS)).toBe(true);
   });
 
+  // 1737 号：时钟回拨防护——「未来」时间戳（now < ts：系统休眠唤醒 / NTP 校正 /
+  // 双系统切换后的墙钟回跳）一律视为已过期；否则裸比较 `now - ts < window` 对
+  // 全部既有记录恒真，上报被整体抑制到时钟追平为止（回拨多久就哑多久）。
+  it("时钟回拨后限流窗口里的『未来』时间戳视为过期，上报不被整体抑制", () => {
+    const STEP_BACK = 3_600_000; // 回拨 1 小时
+    let state = createReporterRateState();
+    const beforeJump = 10_000_000;
+    for (let i = 0; i < RATE_MAX_REPORTS; i += 1) {
+      state = recordReportSent(state, `sig-${i}`, beforeJump + i);
+    }
+    const afterJump = beforeJump - STEP_BACK;
+    expect(shouldSendReport(state, "fresh-after-clock-step", afterJump)).toBe(true);
+    // 下一次记账把「未来」条目清出窗口与签名表（不随回拨累积）
+    state = recordReportSent(state, "fresh-after-clock-step", afterJump);
+    expect(state.sentAt).toEqual([afterJump]);
+    expect(state.lastSentAtBySignature.has("sig-0")).toBe(false);
+  });
+
+  it("时钟回拨后同签名去重窗口同样不抑制；正常时间轴既有语义零变化", () => {
+    let state = createReporterRateState();
+    state = recordReportSent(state, "boom", 5_000);
+    // 回拨到该记录之前 → 视为过期，放行
+    expect(shouldSendReport(state, "boom", 1_000)).toBe(true);
+    // 正常时间轴：窗口内仍然抑制
+    expect(shouldSendReport(state, "boom", 5_000 + DEDUP_WINDOW_MS - 1)).toBe(false);
+    expect(shouldSendReport(state, "boom", 5_000 + DEDUP_WINDOW_MS)).toBe(true);
+  });
+
   it("reportSignature 取 message 前 200 字符（跨通道同源收敛）", () => {
     const long = "x".repeat(500);
     expect(reportSignature(long)).toHaveLength(200);

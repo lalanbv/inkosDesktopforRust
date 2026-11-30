@@ -176,7 +176,16 @@ async fn spa_fallback(
     }
 }
 
-/// 组装带静态面的完整路由（bin 复用；测试亦直接构造）。
+/// 生产装配出口（bin 唯一调用点）——层序由内到外固定为：
+///
+/// `books 域全量路由` → `静态前端面` → `CORS` → `回环守卫` → `请求关联号`。
+///
+/// - 关联号必须在**最后**挂（axum `Router::layer` 只覆盖调用时已存在的路由，
+///   且挂在守卫之外才罩得住守卫 403 拒收面）——1737 号勘误 1732：此前挂在
+///   base `router()` 上，生产组合里 books 域/未路由 404/守卫 403 全部无关联号。
+/// - 守卫/CORS 自此归入本函数（bin 只读 env 组装配置传入）——生产层序成为
+///   可直接单测的库函数（测试按与 bin 相同的调用构造）。`guard` 由调用方
+///   给值，库函数不读 env。
 pub fn router_books_with_static(
     state: AppState,
     hub: std::sync::Arc<BroadcastHub>,
@@ -184,11 +193,23 @@ pub fn router_books_with_static(
     audit: crate::server::audit_route::AuditRuntime,
     books: crate::server::books_routes::BooksRuntime,
     static_dir: Option<PathBuf>,
+    guard: crate::server::loopback_guard::LoopbackGuardConfig,
 ) -> Router {
-    with_static_face(
-        crate::server::router_books(state, hub, write_next, audit, books),
+    use crate::server::loopback_guard::with_loopback_guard;
+
+    let app = with_static_face(
+        super::books_domain_router(state, hub, write_next, audit, books),
         static_dir,
-    )
+    );
+    // CORS（125 号引入，173 号 W-A4a 收紧为回环 Origin 反射）：跨源前端
+    // （vite dev server / 浏览器直连）经 API base 的场景；在最终组合路由
+    // （含静态面）之上一次性施加。
+    let app = app.layer(crate::server::sidecar_cors_layer());
+    // 回环守卫（170 号 W-A1）：后加的 layer 在外——请求先过守卫再过 CORS，
+    // 远端 Origin / DNS rebinding Host 在 CORS 放大面之前被 403 短路。
+    // `router_books` 本身不挂（duel/单测零扰动）。
+    let guarded = with_loopback_guard(app, guard);
+    super::with_request_id(guarded)
 }
 
 #[cfg(test)]

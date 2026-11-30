@@ -89,6 +89,14 @@ const selfCheckOnly = process.argv.includes("--self-check-only");
 // 断言串行打，新增真跑对跑一条（trash_endpoints_duel）。1681 与 1679 两轮并行开发、
 // 同树合并后：22 个对跑真跑 20 / 豁免 2——地板 19 → 20，上限不变。
 //
+// 1736 号：R93 SSE 帧序号契约对跑（sse_frame_anchor_duel）新增真跑对跑一条。
+// 28 个对跑真跑 26 / 豁免 2——地板 25 → 26，上限不变。
+//
+// 1737 号：R94 关联号+诊断端点跨腿契约对跑（request_id_and_diagnostics_
+// contract_duel：三腿 = 进程内 router_books / 真 bin 生产装配 / TS sidecar）
+// 新增真跑对跑一条。1736 与本轮并行开发、同树合并：两个追加对跑并存，
+// 29 个对跑真跑 27 / 豁免 2——地板按合并事实一步到位 26 → 27，上限不变。
+//
 // 测试总数怎么取：本脚本把 cargo 的 stdout 与 stderr **分开采集后拼接**
 // （stdout 在前、stderr 在后）。`Running <binary>` 走 stderr、`running N tests`
 // 走 stdout——两者在拼接输出里不相邻，不能按「节」取。靠序号对应：cargo
@@ -96,7 +104,7 @@ const selfCheckOnly = process.argv.includes("--self-check-only");
 // ↔ 第 k 条 `test result:`，并用 `passed + failed + ignored === N` 交叉验证
 // 对应没错位（1666 首版按节取数在真实日志上取到 0——合成夹具没复现拼接
 // 形态，真实日志才暴露；夹具此后按真实拼接形态构造）。
-const DUEL_EXECUTED_FLOOR = 26; // 1679+1681 两轮各 +1、1685 保留期清扫 +1、1688 结构撤销 +1、1703 敏感检查对跑 +1、1722 版本清理执行面对跑 +1、1726 并发上限配置面对跑 +1、1736 SSE 帧序号契约对跑 +1（18→…→24→25→26）
+const DUEL_EXECUTED_FLOOR = 27; // 1679+1681 两轮各 +1、1685 保留期清扫 +1、1688 结构撤销 +1、1703 敏感检查对跑 +1、1722 版本清理执行面对跑 +1、1726 并发上限配置面对跑 +1、1736 SSE 帧序号契约对跑 +1、1737 R94 关联号+诊断端点对跑 +1（18→…→25→26→27）
 const DUEL_EXEMPT_CEILING = 2;
 const DUEL_LEDGER_ENV = "INKOS_DUEL_LEDGER";
 // 当前树形态的对跑总数 = 真跑地板 + 豁免上限。自检里「恰在两个水位上」的夹具

@@ -6111,3 +6111,243 @@ async fn sse_frame_anchor_duel() {
         "R93 SSE 帧序号契约：双腿连接建立 ping 先行+stream:anchor（id 与负载 seq 恒等正数）+无 retry:——缺口告知数据源跨腿活体"
     );
 }
+
+// ── 1737 号：请求关联号 + 渲染进程诊断端点跨腿契约对跑 ──────────────────────
+//
+// R94 批一/批二（1731/1732）两轮均未加 duel——「引擎腿 books 域无关联号」
+// （中间件挂在 base router() 上，axum layer 罩不住之后追加的路由）与「诊断端点
+// 缺 content-type 时引擎 415 / TS 200」两处跨腿分歧因此漏网。本对跑三条腿：
+// - 引擎进程内 `router_books` 出口（与 TS sidecar 同夹具同根）；
+// - **真实 bin**（`spawn_engine_bin`：生产装配 = 静态面 → CORS → 回环守卫 →
+//   关联号；bin 独有面 = 守卫 403 也回显）；
+// - TS sidecar（tsx 真进程）。
+
+/// 1737 号：带/不带关联号头打一枪，返回 (状态码, 回显的 x-request-id, 响应体文本)。
+async fn probe_request_id(
+    client: &reqwest::Client,
+    base: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&str>,
+    json_content_type: bool,
+    request_id: Option<&str>,
+) -> (u16, Option<String>, String) {
+    let mut request = client.request(method, format!("{base}{path}"));
+    if json_content_type {
+        request = request.header("content-type", "application/json");
+    }
+    if let Some(id) = request_id {
+        request = request.header("x-request-id", id);
+    }
+    if let Some(body) = body {
+        request = request.body(body.to_string());
+    }
+    let response = request.send().await.expect("请求失败");
+    let status = response.status().as_u16();
+    let echoed = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let text = response.text().await.unwrap_or_default();
+    (status, echoed, text)
+}
+
+fn is_visible_ascii(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+#[tokio::test]
+async fn request_id_and_diagnostics_contract_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let bin = spawn_engine_bin(&root, "request-id", Some(&llm)).await;
+    let client = loopback_client();
+
+    // 三条腿各自的请求面：进程内引擎 = `router_books` 出口；真 bin = 生产装配；
+    // TS = `app.use("/*")` 最外层。
+    let legs: [(&str, &str); 3] = [
+        ("engine:router_books", rust.as_str()),
+        ("engine:bin", bin.base.as_str()),
+        ("ts", ts.base.as_str()),
+    ];
+
+    for (label, base) in legs {
+        // ① books 域路由缺头 → 生成并回显（1732 时引擎两条腿在此恒 ABSENT）。
+        let (status, echoed, _) = probe_request_id(
+            &client,
+            base,
+            reqwest::Method::GET,
+            "/api/v1/books",
+            None,
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{label}");
+        let echoed = echoed.unwrap_or_else(|| panic!("{label}: books 域缺头必须生成并回显关联号"));
+        assert!(
+            is_visible_ascii(&echoed) && echoed.len() >= 8,
+            "{label}: 生成值形态非法 {echoed:?}"
+        );
+        // ② 合法头原样透传。
+        let (status, echoed, _) = probe_request_id(
+            &client,
+            base,
+            reqwest::Method::GET,
+            "/api/v1/books",
+            None,
+            false,
+            Some("duel-trace-1"),
+        )
+        .await;
+        assert_eq!(status, 200, "{label}");
+        assert_eq!(
+            echoed.as_deref(),
+            Some("duel-trace-1"),
+            "{label}: 合法头须原样回显"
+        );
+        // ③ 非法形态（含空格）→ 回退生成（日志伪造注入面）。
+        let (_, echoed, _) = probe_request_id(
+            &client,
+            base,
+            reqwest::Method::GET,
+            "/api/v1/books",
+            None,
+            false,
+            Some("bad id with spaces"),
+        )
+        .await;
+        assert_ne!(
+            echoed.as_deref(),
+            Some("bad id with spaces"),
+            "{label}: 非法头须回退"
+        );
+        assert!(
+            echoed.as_deref().is_some_and(is_visible_ascii),
+            "{label}: 回退值须合法"
+        );
+        // ④ 未路由 404 同样回显。
+        let (status, echoed, _) = probe_request_id(
+            &client,
+            base,
+            reqwest::Method::GET,
+            "/api/v1/definitely-not-a-route",
+            None,
+            false,
+            Some("duel-404"),
+        )
+        .await;
+        assert_eq!(status, 404, "{label}");
+        assert_eq!(echoed.as_deref(), Some("duel-404"), "{label}: 404 面须回显");
+    }
+
+    // ⑤ 诊断端点契约逐格对齐（1737 号修复面：此前引擎对缺 content-type 回 415、
+    //    错误体为空/text-plain，与 TS 的 400 INVALID_REPORT 不同形）。
+    const DIAG: &str = "/api/v1/diagnostics/renderer";
+    // 测试键：仅作脱敏哨兵（源码不落可用凭据字面量）。
+    const SENTINEL: &str = "test-key-duel-sentinel-9";
+    let valid = format!(
+        r##"{{"kind":"window-error","message":"fetch https://h.example/v1?key={SENTINEL}","route":"#/book/b1"}}"##
+    );
+    for (label, base) in legs {
+        // 带 content-type
+        let (status, _, text) = probe_request_id(
+            &client,
+            base,
+            reqwest::Method::POST,
+            DIAG,
+            Some(&valid),
+            true,
+            Some("duel-diag-1"),
+        )
+        .await;
+        assert_eq!(status, 200, "{label}: {text}");
+        assert_eq!(text, r#"{"ok":true}"#, "{label}: 成功体两腿同形");
+        // 缺 content-type：两腿同 200（TS c.req.json() 不校验 content-type）。
+        let (status, _, text) = probe_request_id(
+            &client,
+            base,
+            reqwest::Method::POST,
+            DIAG,
+            Some(&valid),
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "{label}: 缺 content-type 的合法信封须落盘（此前引擎 415）"
+        );
+        assert_eq!(text, r#"{"ok":true}"#, "{label}");
+        // 非法 JSON / kind 白名单外：两腿同 400 且错误体逐键同形。
+        for body in [r#"{"kind":"#, r#"{"kind":"bogus","message":"m"}"#] {
+            let (status, _, text) = probe_request_id(
+                &client,
+                base,
+                reqwest::Method::POST,
+                DIAG,
+                Some(body),
+                true,
+                None,
+            )
+            .await;
+            assert_eq!(status, 400, "{label}: {body} → {text}");
+            let parsed: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|_| panic!("{label}: 错误体须为 JSON（与 TS 同形）: {text:?}"));
+            assert_eq!(parsed["error"]["code"], "INVALID_REPORT", "{label}: {text}");
+            assert_eq!(
+                parsed["error"]["message"], "invalid renderer diagnostic report",
+                "{label}: {text}"
+            );
+        }
+    }
+    // ⑥ 落盘行：三腿同根同文件；每行是单个 JSON 值、密钥哨兵已脱敏（写盘前
+    //    不信任传输层——R92 脱敏面跨腿活体）。
+    let log_path = root.join(".inkos").join("diagnostics").join("renderer.log");
+    let written = std::fs::read_to_string(&log_path)
+        .unwrap_or_else(|_| panic!("诊断日志缺失（三腿共写同一根）：{}", log_path.display()));
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 6, "三腿 × 两次成功落盘 = 6 行：{written}");
+    for line in lines {
+        let parsed: Value = serde_json::from_str(line)
+            .unwrap_or_else(|_| panic!("JSONL 每行须是单个 JSON 值：{line}"));
+        assert_eq!(parsed["kind"], "window-error", "{line}");
+        assert!(line.contains("[REDACTED]"), "写盘行须已脱敏：{line}");
+        assert!(!line.contains(SENTINEL), "写盘行不得含原始密钥哨兵：{line}");
+    }
+
+    // ⑦ 回环守卫 403 拒收面：真 bin（生产装配）与 TS 腿都回显——关联号在守卫之外。
+    for (label, base) in [("engine:bin", bin.base.as_str()), ("ts", ts.base.as_str())] {
+        let response = client
+            .get(format!("{base}/api/v1/books"))
+            .header("origin", "http://evil.example")
+            .header("x-request-id", "duel-guard-403")
+            .send()
+            .await
+            .expect("请求失败");
+        assert_eq!(response.status().as_u16(), 403, "{label}");
+        let echoed = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok());
+        assert_eq!(
+            echoed,
+            Some("duel-guard-403"),
+            "{label}: 守卫 403 须回显关联号"
+        );
+    }
+
+    eprintln!(
+        "R94 关联号+诊断端点：三腿（进程内 router_books / 真 bin / TS）books 域回显·透传·回退·404·守卫 403、诊断端点 200/400 契约与脱敏落盘逐格一致"
+    );
+}

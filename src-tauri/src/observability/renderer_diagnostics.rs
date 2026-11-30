@@ -13,6 +13,7 @@
 //!（查询串敏感参数值 / Bearer / x-goog-api-key 值 → `[REDACTED]`，零新依赖）。
 
 use serde_json::{json, Value};
+use std::io::Write;
 
 /// kind 白名单（与前端 RENDERER_DIAGNOSTIC_KINDS、双腿服务端投影同集）。
 const RENDERER_KINDS: [&str; 6] = [
@@ -45,8 +46,13 @@ const SENSITIVE_QUERY_KEYS: [&str; 6] = [
 /// - 查询串敏感参数值 → `[REDACTED]`（值段读到下一个 `&` 或串尾）
 /// - `Bearer <token>` → `[REDACTED]`
 /// - `x-goog-api-key: <value>` → `[REDACTED]`
+///
+/// 大小写折叠必须是 **ASCII 逐字节**（`to_ascii_lowercase`，长度恒等）：
+/// `lower` 的下标要拿去切原串，Unicode `to_lowercase` 会改字节长度（`İ`
+/// 2→3、开尔文符号 3→1）→ 下标错位 = 整段不脱敏 / 字符中间切片 panic /
+/// 密钥尾部残留（1737 号三形态实测）。模式串全是 ASCII，ASCII 折叠即足够。
 pub fn redact_fragments(text: &str) -> String {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     let mut cuts: Vec<(usize, usize)> = Vec::new();
 
     for key in SENSITIVE_QUERY_KEYS {
@@ -237,28 +243,106 @@ pub fn append_renderer_diagnostic(
 ) -> std::io::Result<String> {
     let projected = project_renderer_report(raw_report)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid report"))?;
+    append_projected_line_with(dir, &projected, |log_path| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+    })
+}
+
+/// 追加核心（writer 经参数注入，供测试钉「整行单次 write」；与引擎腿
+/// `diagnostics_routes::append_renderer_diagnostic_line_with` 同形）。
+fn append_projected_line_with<W: std::io::Write>(
+    dir: &std::path::Path,
+    projected: &Value,
+    open: impl FnOnce(&std::path::Path) -> std::io::Result<W>,
+) -> std::io::Result<String> {
     std::fs::create_dir_all(dir)?;
     let log_path = dir.join("renderer.log");
     if let Ok(meta) = std::fs::metadata(&log_path) {
         if meta.is_file() && meta.len() >= RENDERER_LOG_MAX_BYTES {
             let rotated = dir.join("renderer.log.1");
             let _ = std::fs::remove_file(&rotated);
-            std::fs::rename(&log_path, rotated)?;
+            match std::fs::rename(&log_path, rotated) {
+                // 并发追加方（async 命令在线程池上并行）抢先完成同一次轮转
+                // ——日志已被挪走，照常追加到新文件，不是写入失败。
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                result => result?,
+            }
         }
     }
-    use std::io::Write;
     let line = projected.to_string();
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
-    writeln!(file, "{line}")?;
+    let mut writer = open(&log_path)?;
+    write_line(&mut writer, &line)?;
     Ok(line)
+}
+
+/// 整行（含换行）**单次 write**：`File` 无缓冲，`writeln!` 会把 serde_json 的
+/// Display 分片变成几十次小 write（引擎腿实测 34 次），并发追加可在行中间
+/// 交错；O_APPEND 下单次 write 原子落整行。
+fn write_line<W: Write>(writer: &mut W, line: &str) -> std::io::Result<()> {
+    let mut buffered = String::with_capacity(line.len() + 1);
+    buffered.push_str(line);
+    buffered.push('\n');
+    writer.write_all(buffered.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1737 号：整行（含换行）单次 write 落盘——经真实追加核心 + 注入的
+    /// 计数 writer 断言（`writeln!` 形态 = 几十次小 write）。
+    #[test]
+    fn append_line_is_a_single_write() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        struct CountingWriter {
+            buffer: Arc<Mutex<Vec<u8>>>,
+            writes: Arc<AtomicUsize>,
+        }
+        impl std::io::Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                self.buffer.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().expect("temp root");
+        let projected = json!({
+            "ts": 1,
+            "kind": "window-error",
+            "message": "多行\n内容",
+            "route": "#/x",
+        });
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let (writer_buffer, writer_writes) = (buffer.clone(), writes.clone());
+        let line = append_projected_line_with(root.path(), &projected, move |_| {
+            Ok(CountingWriter {
+                buffer: writer_buffer,
+                writes: writer_writes,
+            })
+        })
+        .expect("append");
+        assert_eq!(
+            writes.load(Ordering::SeqCst),
+            1,
+            "整行（含换行）必须单次 write 落盘"
+        );
+        let written = String::from_utf8(buffer.lock().unwrap().clone()).expect("utf-8 line");
+        assert_eq!(written, format!("{line}\n"), "写入内容 = 返回行 + 换行");
+        assert!(
+            !written.trim_end_matches('\n').contains('\n'),
+            "一行 = 一个物理行（内部换行已转义）: {written:?}"
+        );
+        let parsed: Value = serde_json::from_str(written.trim_end()).expect("行是单个 JSON 值");
+        assert_eq!(parsed["message"], "多行\n内容");
+    }
 
     #[test]
     fn redacts_query_bearer_and_goog_header_values() {
@@ -311,38 +395,88 @@ mod tests {
         );
     }
 
+    // 1737 号：小写化**不得改变字节长度**——`lower` 的下标是拿去切原串的。
+    //
+    // Unicode `to_lowercase` 会改长度（`İ` U+0130 → `i`+U+0307：2→3 字节；
+    // 开尔文符号 U+212A → `k`：3→1 字节），之后所有下标对原串错位。三个
+    // 失效形态各自独立钉（修复前实测：① 整段密钥原样返回、② panic、
+    // ③ 密钥尾部残留）。模式串全是 ASCII，ASCII 大小写折叠（逐字节 1:1）
+    // 即足够。
+
+    /// ① 膨胀 + 密钥在串尾：截取段 `end > len` 被整体跳过 → 整段密钥不脱敏。
+    #[test]
+    fn redaction_tail_secret_after_expanding_unicode_is_not_skipped() {
+        assert_eq!(
+            redact_fragments("İ failed https://api.example.com/v1?key=test-key-tail-77"),
+            "İ failed https://api.example.com/v1?key=[REDACTED]",
+        );
+        assert_eq!(
+            redact_fragments("İ Authorization: Bearer test-key-bearer-99"),
+            "İ Authorization: Bearer [REDACTED]",
+        );
+        assert_eq!(
+            redact_fragments("İ x-goog-api-key: test-key-goog-11"),
+            "İ x-goog-api-key: [REDACTED]",
+        );
+    }
+
+    /// ② 膨胀 + 密钥值含多字节字符：下标落在字符中间 → panic。
+    #[test]
+    fn redaction_multibyte_secret_after_expanding_unicode_does_not_panic() {
+        assert_eq!(
+            redact_fragments("İ?key=密钥secret&x=1"),
+            "İ?key=[REDACTED]&x=1",
+        );
+    }
+
+    /// ③ 收缩（开尔文符号）+ `&` 终止：截取段左移 → 密钥尾部残留。
+    #[test]
+    fn redaction_after_contracting_unicode_keeps_whole_secret_redacted() {
+        assert_eq!(
+            redact_fragments("\u{212A} ?key=test-key-shrink-88&x=1"),
+            "\u{212A} ?key=[REDACTED]&x=1",
+        );
+    }
+
+    /// ASCII 大小写不敏感匹配保持；非锚定的 `key=` 不误伤；非 ASCII 原样透传。
+    #[test]
+    fn redaction_ascii_case_folding_and_passthrough() {
+        assert_eq!(
+            redact_fragments("İstanbul 参数 key=普通文本"),
+            "İstanbul 参数 key=普通文本",
+        );
+        assert_eq!(
+            redact_fragments("?API_KEY=test-key-upper-5"),
+            "?API_KEY=[REDACTED]",
+        );
+    }
+
+    /// 临时根改 RAII `tempdir`（1737 号）：旧夹具以「pid + 纳秒时间戳」命名，
+    /// macOS 墙钟只到微秒级，并行用例同瞬间启动会拿到同一个根（引擎腿同款
+    /// 夹具整组连跑实测碰撞）。
     #[test]
     fn append_writes_jsonl_and_rotates() {
-        let dir = std::env::temp_dir().join(format!(
-            "r94-shell-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
+        let dir = tempfile::tempdir().expect("temp root");
         let line = append_renderer_diagnostic(
-            &dir,
+            dir.path(),
             r#"{"kind":"window-error","message":"?api_key=test-key-shell1"}"#,
         )
         .expect("append");
         assert!(!line.contains("test-key-shell1"), "返回行应已脱敏: {line}");
-        let written = std::fs::read_to_string(dir.join("renderer.log")).expect("file");
+        let written = std::fs::read_to_string(dir.path().join("renderer.log")).expect("file");
         assert!(written.trim_end().ends_with('}'));
         assert!(!written.contains("test-key-shell1"));
 
         // 轮转：凑满 1 MiB 后下一行触发 .1
         {
-            use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
-                .open(dir.join("renderer.log"))
+                .open(dir.path().join("renderer.log"))
                 .expect("open");
             f.write_all(&[b'x'; 1024 * 1024]).expect("fill");
         }
-        append_renderer_diagnostic(&dir, r#"{"kind":"window-error","message":"second"}"#)
+        append_renderer_diagnostic(dir.path(), r#"{"kind":"window-error","message":"second"}"#)
             .expect("append after rotate");
-        assert!(dir.join("renderer.log.1").is_file(), "应轮转出 .1");
-        std::fs::remove_dir_all(&dir).ok();
+        assert!(dir.path().join("renderer.log.1").is_file(), "应轮转出 .1");
     }
 }

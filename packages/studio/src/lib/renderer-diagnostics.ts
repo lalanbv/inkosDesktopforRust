@@ -95,14 +95,23 @@ export function reportSignature(message: string): string {
   return message.slice(0, 200);
 }
 
+/**
+ * 时间戳是否仍在窗口内。「未来」时间戳（`sentAt > now`）视为已过期——时钟
+ * 回拨（休眠唤醒 / NTP 校正 / 双系统切换）后裸比较 `now - sentAt < window`
+ * 对全部既有记录恒真，上报会被整体抑制到时钟追平为止（1737 号）。
+ */
+function isWithinWindow(sentAt: number, now: number, windowMs: number): boolean {
+  return sentAt <= now && now - sentAt < windowMs;
+}
+
 export function shouldSendReport(
   state: ReporterRateState,
   signature: string,
   now: number,
 ): boolean {
   const last = state.lastSentAtBySignature.get(signature);
-  if (last !== undefined && now - last < DEDUP_WINDOW_MS) return false;
-  const inWindow = state.sentAt.filter((ts) => now - ts < RATE_WINDOW_MS).length;
+  if (last !== undefined && isWithinWindow(last, now, DEDUP_WINDOW_MS)) return false;
+  const inWindow = state.sentAt.filter((ts) => isWithinWindow(ts, now, RATE_WINDOW_MS)).length;
   return inWindow < RATE_MAX_REPORTS;
 }
 
@@ -113,12 +122,16 @@ export function recordReportSent(
 ): ReporterRateState {
   const nextMap = new Map(state.lastSentAtBySignature);
   nextMap.set(signature, now);
-  // 剪枝：超出两个窗口较大者的签名不再参与判定，防长会话无界增长。
+  // 剪枝：出窗或「未来」（时钟回拨前记下的）的签名不再参与判定，防长会话
+  // 无界增长。
   const keepMs = Math.max(DEDUP_WINDOW_MS, RATE_WINDOW_MS);
   for (const [key, ts] of nextMap) {
-    if (now - ts >= keepMs) nextMap.delete(key);
+    if (!isWithinWindow(ts, now, keepMs)) nextMap.delete(key);
   }
-  const sentAt = [...state.sentAt.filter((ts) => now - ts < RATE_WINDOW_MS), now];
+  const sentAt = [
+    ...state.sentAt.filter((ts) => isWithinWindow(ts, now, RATE_WINDOW_MS)),
+    now,
+  ];
   return { lastSentAtBySignature: nextMap, sentAt };
 }
 

@@ -1105,8 +1105,12 @@ fn cmd_r91_exit_confirm(app: tauri::AppHandle) {
 /// diagnostics/renderer.log JSONL（结构化面，双腿同形态）。信封投影+脱敏
 /// +截断在写入面（observability::renderer_diagnostics）执行；非法信封记
 /// warn 不落盘。失败静默（诊断通道不得产生新错误）。
+///
+/// `async`（1737 号）：Tauri 同步命令跑在主线程——本命令含磁盘 I/O（建目录/
+/// 轮转判定/追加），同步形态等于在 UI 线程上落盘；仓内文件类命令一律 async
+/// （cmd_get_diagnostics 同款），在运行时线程池执行。
 #[tauri::command]
-fn cmd_r94_report_renderer_diagnostic(app: tauri::AppHandle, report: String) {
+async fn cmd_r94_report_renderer_diagnostic(app: tauri::AppHandle, report: String) {
     let dir = app
         .path()
         .app_data_dir()

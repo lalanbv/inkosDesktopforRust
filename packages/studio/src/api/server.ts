@@ -2904,6 +2904,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   //   method/path/status/durationMs——三份日志按关联号归并时间线
   //   （docs/TROUBLESHOOTING「日志合并时间线（lnav）」节）。200 面不记访问
   //   日志：轮询噪声 + SSE 长连接恒 200 会把 duration 误报成天级。
+  // - 失败行是**单行 JSON**（1737 号）：`console.warn(label, object)` 的
+  //   util.inspect 输出每个字段各占一行，按关联号 grep 只能命中
+  //   `requestId: 'x',` 一行、看不到 status/path；单行 JSON 才 grep/lnav 可用。
   const REQUEST_ID_HEADER = "X-Request-Id";
   const isValidRequestId = (value: string): boolean =>
     value.length > 0 && value.length <= 128 && /^[\x21-\x7e]+$/.test(value);
@@ -2923,7 +2926,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         status,
         durationMs: Date.now() - startedAt,
       };
-      console.warn("[studio] request failed", failureLog);
+      console.warn(`[studio] request failed ${JSON.stringify(failureLog)}`);
     }
     const headers = new Headers(res.headers);
     headers.set(REQUEST_ID_HEADER, requestId);

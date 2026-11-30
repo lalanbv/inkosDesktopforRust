@@ -280,8 +280,15 @@ pub fn sidecar_cors_layer_with_extras(extra_origins: Vec<String>) -> tower_http:
         .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
 }
 
-/// 构造路由（供 Tauri 命令 / 独立 bin 复用）。
+/// 构造路由（供 Tauri 命令 / 独立 bin 复用）。已挂请求关联号（最外层）。
 pub fn router(state: AppState) -> Router {
+    with_request_id(base_routes(state))
+}
+
+/// 基础工具路由（**内部件，未挂关联号**）：utility 端点 + no-store。
+/// 关联号层由各公开组合出口在全部路由注册完之后统一收尾——见
+/// [`with_request_id`]。
+fn base_routes(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/debug/tools", get(debug_tools))
@@ -292,16 +299,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/utils/cap-context", post(cap_context))
         .with_state(state)
         .layer(axum::middleware::from_fn(api_no_store))
-        // R94 批二/1732 号：请求关联号挂 base router 单点——runtime_routes/
-        // router_full/router_books 全组合经 router() 组装，一次挂载全覆盖。
-        // layer 后加在外层：404/守卫拒收路径同样回显关联号。备案：books
-        // 组合尾部自加的 segment_guard/api_no_store 在更外层，其拒收面
-        // （路径段穿越 400）不经过本中间件——无关联号可查面积极小（守卫
-        // 自身有日志）。
-        .layer(axum::middleware::from_fn(request_id_middleware))
 }
 
-// ── X-Request-Id 请求关联号（R94 批二/1732 号）───────────────────
+// ── X-Request-Id 请求关联号（R94 批二/1732 号；挂载面勘误 1737 号）──
 //
 // 生成/透传 + 响应头回显 + 异常请求日志行（施工图 R94 §3.3「请求关联号」
 // 面；TS 腿 server.ts 同语义镜像）。
@@ -314,7 +314,29 @@ pub fn router(state: AppState) -> Router {
 //   三份日志（壳 tracing / 引擎 diag / 渲染进程 JSONL）按关联号归并时间线
 //   （docs/TROUBLESHOOTING「日志合并时间线（lnav）」节）。200 面不记访问
 //   日志：轮询噪声 + SSE 长连接恒 200 会把 duration 误报成天级。
+// - **分配面**：透传路径零分配（HeaderValue/Uri/Method 克隆均为引用计数或
+//   标量复制；method/uri 暂存不做 `to_string`，只有失败面才格式化）；生成
+//   路径恰一次分配（响应头值必须自持 36 字节 UUID 文本——栈上编码后一次
+//   构造，不落中间 String）。
 const REQUEST_ID_MAX_CHARS: usize = 128;
+
+/// 关联号头名（编译期解析，免每请求解析字面量）。
+static X_REQUEST_ID: axum::http::header::HeaderName =
+    axum::http::header::HeaderName::from_static("x-request-id");
+
+/// 挂请求关联号层。**必须在全部路由注册完之后调用**：axum `Router::layer`
+/// 只覆盖调用时已存在的路由，之后追加的 `.route`/`.merge` 不带该中间件
+/// （axum 0.7 `Router::layer` 文档原文）。1737 号活体实证：1732 把它挂在
+/// base `router()` 上时，生产组合里 books 域/events/未路由 404/回环守卫 403
+/// 全部无关联号、失败日志行也一条不写（旧测试只打 `/api/v1/health` 故恒绿）。
+/// 现行规则：**每个公开组合出口在自身最外层收尾恰好一次**（`router`/
+/// `router_with_runtime`/`router_full`/`router_books`/生产出口
+/// `static_routes::router_books_with_static`），内部件（`base_routes`/
+/// `runtime_routes`/`books_domain_router`）恒不挂——重复挂载会给同一失败
+/// 请求写两行日志。
+fn with_request_id(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(request_id_middleware))
+}
 
 fn is_valid_request_id(value: &str) -> bool {
     !value.is_empty()
@@ -323,45 +345,49 @@ fn is_valid_request_id(value: &str) -> bool {
 }
 
 async fn request_id_middleware(
-    mut req: axum::extract::Request,
+    req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let passed = req
+    let request_id = req
         .headers()
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| is_valid_request_id(value))
-        .map(str::to_string);
-    let request_id = passed.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        .get(&X_REQUEST_ID)
+        .filter(|value| value.to_str().is_ok_and(is_valid_request_id))
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut buffer = [0u8; 36];
+            let text = uuid::Uuid::new_v4()
+                .as_hyphenated()
+                .encode_lower(&mut buffer);
+            // UUID v4 连字符文本恒为合法头值（hex + '-'）。
+            axum::http::HeaderValue::from_str(text).expect("uuid text is a valid header value")
+        });
+    // method/uri 以克隆暂存（零分配），供失败面日志行使用。
     let method = req.method().clone();
-    let path = req.uri().path().to_string();
-    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
-        req.headers_mut().insert("x-request-id", value);
-    }
+    let uri = req.uri().clone();
     let started = std::time::Instant::now();
-    let response = next.run(req).await;
+    let mut response = next.run(req).await;
     let status = response.status();
     if !(status.is_success() || status.is_redirection()) {
+        // 关联号取文本零分配（to_str 借用）；透传/生成两路恒为可见 ASCII，
+        // Err 分支不可达，仅满足类型。
         tracing::warn!(
             target: "request_log",
-            request_id = %request_id,
+            request_id = %request_id.to_str().unwrap_or("<invalid>"),
             method = %method,
-            path = %path,
+            path = %uri.path(),
             status = status.as_u16(),
             duration_ms = started.elapsed().as_millis() as u64,
             "request failed"
         );
     }
-    let mut response = response;
-    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
-        response.headers_mut().insert("x-request-id", value);
-    }
+    response.headers_mut().insert(&X_REQUEST_ID, request_id);
     response
 }
 
-/// utility + SSE + write-next。`startup_router` = `Some` 时 write-next 挂 LLM
-/// 配置守卫（1669 号）：`WriteNextRuntime` 不持有启动路由器，只有组合到 books
-/// 域时才知道「项目配置不可用时回退的端点」是否也未配置——故守卫在组合层加。
+/// utility + SSE + write-next（**内部件，未挂关联号**——出口收尾）。
+/// `startup_router` = `Some` 时 write-next 挂 LLM 配置守卫（1669 号）：
+/// `WriteNextRuntime` 不持有启动路由器，只有组合到 books 域时才知道「项目
+/// 配置不可用时回退的端点」是否也未配置——故守卫在组合层加。
 fn runtime_routes(
     state: AppState,
     hub: std::sync::Arc<sse::BroadcastHub>,
@@ -376,7 +402,7 @@ fn runtime_routes(
         ),
         None => write_next_handler,
     };
-    router(state)
+    base_routes(state)
         // SSE 快照对账用引擎项目根（前端 EventSource 只传 sessionId；
         // write-next 运行时持有同一根——检查点落盘面与恢复面同源）。
         .route(
@@ -392,13 +418,13 @@ fn runtime_routes(
         )
 }
 
-/// 带运行时句柄的组合路由（utility + SSE + write-next）。
+/// 带运行时句柄的组合路由（utility + SSE + write-next）。已挂请求关联号。
 pub fn router_with_runtime(
     state: AppState,
     hub: std::sync::Arc<sse::BroadcastHub>,
     write_next: write_next_route::WriteNextRuntime,
 ) -> Router {
-    runtime_routes(state, hub, write_next, None)
+    with_request_id(runtime_routes(state, hub, write_next, None))
 }
 
 /// audit 路由（守卫在 `audit_chapter` 处理器内——它持有启动路由器）。
@@ -409,18 +435,31 @@ fn audit_route(audit: audit_route::AuditRuntime) -> Router {
     )
 }
 
-/// 完整组合路由（utility + SSE + write-next + audit）。
+/// 完整组合路由（utility + SSE + write-next + audit）。已挂请求关联号。
 pub fn router_full(
     state: AppState,
     hub: std::sync::Arc<sse::BroadcastHub>,
     write_next: write_next_route::WriteNextRuntime,
     audit: audit_route::AuditRuntime,
 ) -> Router {
-    runtime_routes(state, hub, write_next, None).merge(audit_route(audit))
+    with_request_id(runtime_routes(state, hub, write_next, None).merge(audit_route(audit)))
 }
 
-/// books 域全量组合路由（+ plan/settle/draft/revise）。
+/// books 域全量组合路由（+ plan/settle/draft/revise）。已挂请求关联号
+/// （最外层——segment_guard 的穿越拒收 400 同样回显并留失败日志行）。
 pub fn router_books(
+    state: AppState,
+    hub: std::sync::Arc<sse::BroadcastHub>,
+    write_next: write_next_route::WriteNextRuntime,
+    audit: audit_route::AuditRuntime,
+    books: books_routes::BooksRuntime,
+) -> Router {
+    with_request_id(books_domain_router(state, hub, write_next, audit, books))
+}
+
+/// books 域全量路由（**内部件，未挂关联号**）：`router_books` 与生产出口
+/// `static_routes::router_books_with_static` 各自在最外层收尾一次。
+fn books_domain_router(
     state: AppState,
     hub: std::sync::Arc<sse::BroadcastHub>,
     write_next: write_next_route::WriteNextRuntime,
@@ -1369,6 +1408,167 @@ pub async fn serve(port: u16, state: AppState) -> Result<(), std::io::Error> {
 #[allow(dead_code)]
 fn _ensure_into_response_impl<T: IntoResponse>() {}
 
+/// 单测二进制的分配探针（1737 号；仅 lib 单测构建链接）：**按线程布防**——
+/// 只统计「布防线程」上的分配，并行跑的其他测试线程不计入（bench 的全局
+/// 布防探针要靠多轮取最小值滤别的线程，单测里那样不稳）。布防位是 const
+/// 初始化的 thread_local（无析构，分配器内访问安全）；未布防时每次分配只多
+/// 一次 TLS 读。
+#[cfg(test)]
+mod test_alloc_probe {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub struct Probe;
+
+    fn count() {
+        if ARMED.try_with(Cell::get).unwrap_or(false) {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // SAFETY: 全部原样转发给系统分配器；计数不参与任何分配决策。
+    unsafe impl GlobalAlloc for Probe {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            System.alloc(layout)
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            System.dealloc(ptr, layout)
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count();
+            System.realloc(ptr, layout, new_size)
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            System.alloc_zeroed(layout)
+        }
+    }
+
+    /// 在本线程布防期间运行 `body`，返回其结果与期间**本线程**的分配次数。
+    pub fn measure<R>(body: impl FnOnce() -> R) -> (R, usize) {
+        let before = ALLOCS.load(Ordering::Relaxed);
+        ARMED.with(|armed| armed.set(true));
+        let result = body();
+        ARMED.with(|armed| armed.set(false));
+        let allocations = ALLOCS.load(Ordering::Relaxed) - before;
+        (result, allocations)
+    }
+}
+
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: test_alloc_probe::Probe = test_alloc_probe::Probe;
+
+/// lib 单测二进制的 `request_log` 行捕获面（1737 号）：进程级**最小**订阅器。
+///
+/// 为什么不用线程作用域 `with_default`：tracing 的 callsite interest 是进程级
+/// 缓存——某个 callsite 首次注册时若当前线程无订阅器且无全局默认，interest
+/// 被缓存成 `Never`（全局生效），此后任何线程的作用域订阅器都收不到。并行
+/// 测试里只要别的用例先打到失败请求，捕获就恒为空（实测 0 行）。
+///
+/// 本订阅器只对 `target == "request_log"` 的事件落缓冲（`Interest::always`），
+/// 其余 callsite 一律回 `Interest::sometimes`——继续由各线程当前订阅器裁决，
+/// 仓内既有 `with_default` 测试（log_file / diag_log）零影响、无级别提示。
+/// 进程内全局默认只能装一次：lib 单测二进制内不得再装全局订阅器。
+#[cfg(test)]
+mod test_request_log_capture {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type Lines = Arc<Mutex<Vec<String>>>;
+
+    #[derive(Debug)]
+    struct RequestLogCapture {
+        lines: Lines,
+    }
+
+    impl tracing::Subscriber for RequestLogCapture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "request_log"
+        }
+
+        fn new_span(&self, _attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().target() != "request_log" {
+                return;
+            }
+            struct Fields(Vec<String>);
+            impl tracing::field::Visit for Fields {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "message" {
+                        self.0.push(value.to_string());
+                    } else {
+                        self.0.push(format!("{}={value}", field.name()));
+                    }
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    // 事件消息按原文落（`dyn Debug` 不可 downcast；字面量消息的
+                    // Debug 形态带一对双引号，剥掉后与 tracing fmt 行为一致）。
+                    if field.name() == "message" {
+                        let text = format!("{value:?}");
+                        self.0.push(text.trim_matches('"').to_string());
+                        return;
+                    }
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.lines.lock().unwrap().push(fields.0.join(" "));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+
+        fn register_callsite(
+            &self,
+            metadata: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            if metadata.target() == "request_log" {
+                tracing::subscriber::Interest::always()
+            } else {
+                tracing::subscriber::Interest::sometimes()
+            }
+        }
+    }
+
+    /// 装全局默认（幂等）并返回行缓冲。安装本身会触发全部已注册 callsite 的
+    /// interest 重建——先前被别的线程缓存成 Never 的 `request_log` callsite
+    /// 随之翻回 Always，故调用时机不影响捕获。
+    pub fn install() -> Lines {
+        static LINES: OnceLock<Lines> = OnceLock::new();
+        LINES.get_or_init(|| {
+            let lines: Lines = Arc::new(Mutex::new(Vec::new()));
+            if let Err(error) = tracing::subscriber::set_global_default(RequestLogCapture {
+                lines: lines.clone(),
+            }) {
+                panic!("lib 单测二进制的全局 tracing 订阅器被占用，request_log 捕获不可用: {error}");
+            }
+            lines
+        })
+        .clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1506,6 +1706,345 @@ mod tests {
                 .get("x-request-id")
                 .and_then(|v| v.to_str().ok()),
             Some("lookup-me-404"),
+        );
+    }
+
+    // ── 1737 号：关联号挂载面勘误——覆盖面必须在**组合出口**上钉 ──────────
+    //
+    // 1732 的四个测试只打 `router()`（5 个工具端点），对「books 域 / events /
+    // 未路由 404 / 回环守卫 403 有没有关联号」零覆盖——axum `Router::layer`
+    // 只覆盖调用时已存在的路由：挂在 base `router()` 上的中间件罩不住之后
+    // 追加的路由，生产组合里全部缺失却恒绿。以下用例全部经公开组合出口。
+
+    use crate::llm::agent_router::{AgentRouter, LlmEndpointConfig};
+    use crate::server::audit_route::AuditRuntime;
+    use crate::server::books_routes::BooksRuntime;
+    use crate::server::loopback_guard::LoopbackGuardConfig;
+    use crate::state::manager::StateManager;
+
+    fn request_id_of(response: &axum::response::Response) -> Option<String> {
+        response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    }
+
+    /// books 域全量运行时夹具（与 project_config_routes 测试同构；LLM 端点
+    /// 指向不可达回环口——本组只打读面，零模型调用）。
+    fn books_parts(
+        root: &std::path::Path,
+    ) -> (
+        std::sync::Arc<sse::BroadcastHub>,
+        WriteNextRuntime,
+        AuditRuntime,
+        BooksRuntime,
+    ) {
+        let hub = std::sync::Arc::new(sse::BroadcastHub::new());
+        let state = std::sync::Arc::new(StateManager::new(root.to_path_buf()));
+        let endpoint = LlmEndpointConfig {
+            context_window_tokens: 128_000,
+            base_url: "http://127.0.0.1:9".to_string(),
+            api_key: String::new(),
+            model: "default".to_string(),
+            max_tokens: 8192,
+            extra_headers: Default::default(),
+        };
+        let books = BooksRuntime {
+            hub: hub.clone(),
+            state,
+            router: std::sync::Arc::new(AgentRouter::new(endpoint, Default::default())),
+            builtin_genres_dir: std::path::PathBuf::from("assets/genres"),
+            revision_gate: crate::pipeline::merged_audit::RevisionGate::default(),
+        };
+        let audit = AuditRuntime {
+            hub: hub.clone(),
+            state: books.state.clone(),
+            router: books.router.clone(),
+            builtin_genres_dir: books.builtin_genres_dir.clone(),
+        };
+        let runner: WriteNextRunner =
+            std::sync::Arc::new(|_, _, _, _, _, _| Box::pin(async { Err("unused".to_string()) }));
+        let write_next = WriteNextRuntime {
+            hub: books.hub.clone(),
+            state: books.state.clone(),
+            runner,
+            project_root: root.to_path_buf(),
+        };
+        (hub, write_next, audit, books)
+    }
+
+    fn test_state() -> AppState {
+        AppState {
+            version: "0.0.1-test".into(),
+        }
+    }
+
+    async fn get_with_request_id(
+        app: &Router,
+        uri: &str,
+        request_id: Option<&str>,
+    ) -> axum::response::Response {
+        let mut builder = Request::builder().uri(uri);
+        if let Some(id) = request_id {
+            builder = builder.header("x-request-id", id);
+        }
+        app.clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// 经 `router_books` 出口：books 域 200 / books 域 404 / 未路由 404 全部
+    /// 回显关联号（1732 时全部缺失）。
+    #[tokio::test]
+    async fn request_id_covers_books_domain_via_router_books_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let (hub, write_next, audit, books) = books_parts(root.path());
+        let app = router_books(test_state(), hub, write_next, audit, books);
+
+        let response = get_with_request_id(&app, "/api/v1/books", Some("books-trace-1")).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            request_id_of(&response).as_deref(),
+            Some("books-trace-1"),
+            "books 域路由必须原样透传关联号"
+        );
+        let response = get_with_request_id(&app, "/api/v1/books", None).await;
+        let generated = request_id_of(&response).expect("books 域缺头必须生成并回显");
+        assert!(
+            is_valid_request_id(&generated),
+            "生成值自体合法: {generated}"
+        );
+
+        for uri in [
+            "/api/v1/books/does-not-exist",
+            "/api/v1/definitely-not-a-route",
+        ] {
+            let response = get_with_request_id(&app, uri, Some("books-404")).await;
+            assert_eq!(response.status(), 404, "{uri}");
+            assert_eq!(
+                request_id_of(&response).as_deref(),
+                Some("books-404"),
+                "{uri}：失败面同样回显"
+            );
+        }
+    }
+
+    /// 失败日志行：经生产出口同一失败请求**恰一行**且字段齐全；回环守卫 403
+    /// 同样留行；成功面零行。
+    ///
+    /// 捕获面见 `test_request_log_capture`（进程级最小订阅器——线程作用域
+    /// `with_default` 在并行测试里不可靠：tracing 的 callsite interest 是进程级
+    /// 缓存，别的测试线程先命中同一 callsite 且当时无订阅器 → 缓存成 Never，
+    /// 此后任何线程的作用域订阅器都收不到）。
+    #[tokio::test]
+    async fn request_failure_logs_exactly_one_line_through_production_exit() {
+        let lines = test_request_log_capture::install();
+
+        let root = tempfile::tempdir().unwrap();
+        let (hub, write_next, audit, books) = books_parts(root.path());
+        // 生产出口（与 bin 同一调用；无静态面——静态面另有专测）。
+        let app = static_routes::router_books_with_static(
+            test_state(),
+            hub,
+            write_next,
+            audit,
+            books,
+            None,
+            LoopbackGuardConfig::default(),
+        );
+
+        // books 域 404
+        let response =
+            get_with_request_id(&app, "/api/v1/books/does-not-exist", Some("once-only-42")).await;
+        assert_eq!(response.status(), 404);
+        assert_eq!(request_id_of(&response).as_deref(), Some("once-only-42"));
+        // base 工具端点 400（钉「base 路由在组合出口里不被重复挂载」）
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/utils/count-length")
+                    .header("content-type", "application/json")
+                    .header("x-request-id", "base-once-7")
+                    .body(Body::from("not-json"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(request_id_of(&response).as_deref(), Some("base-once-7"));
+        // 回环守卫 403 拒收面：关联号在守卫之外才罩得住
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/books")
+                    .header("origin", "http://evil.example")
+                    .header("x-request-id", "guard-403")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        assert_eq!(request_id_of(&response).as_deref(), Some("guard-403"));
+        // 成功面：不记访问日志
+        let response = get_with_request_id(&app, "/api/v1/books", Some("quiet-200")).await;
+        assert_eq!(response.status(), 200);
+
+        let lines = lines.lock().unwrap().clone();
+        for (marker, expected_path, expected_status) in [
+            ("once-only-42", "/api/v1/books/does-not-exist", 404u16),
+            ("base-once-7", "/api/v1/utils/count-length", 400),
+            ("guard-403", "/api/v1/books", 403),
+        ] {
+            let mine: Vec<&String> = lines.iter().filter(|l| l.contains(marker)).collect();
+            assert_eq!(
+                mine.len(),
+                1,
+                "{marker}：同一失败请求恰一行（重复挂载=两行）。全部捕获行: {lines:?}"
+            );
+            let line = mine[0];
+            assert!(
+                line.starts_with("request failed "),
+                "{marker}：事件名须为 request failed: {line}"
+            );
+            for field in [
+                &format!("request_id={marker}"),
+                "method=",
+                &format!("path={expected_path}"),
+                &format!("status={expected_status}"),
+                "duration_ms=",
+            ] {
+                assert!(
+                    line.contains(field),
+                    "{marker}：日志行缺字段 {field:?}: {line}"
+                );
+            }
+        }
+        assert!(
+            lines.iter().all(|l| !l.contains("quiet-200")),
+            "成功面零访问日志行: {lines:?}"
+        );
+    }
+
+    /// 经生产出口 + 静态面：静态资源 / SPA 回退接管的未路由 API 404 / 页面
+    /// 路径全部回显（静态面在 `router_books` 之后合并，必须被最外层罩住）。
+    #[tokio::test]
+    async fn request_id_covers_static_face_and_spa_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let static_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            static_dir.path().join("index.html"),
+            "<!doctype html><title>t</title>",
+        )
+        .unwrap();
+        let (hub, write_next, audit, books) = books_parts(root.path());
+        let app = static_routes::router_books_with_static(
+            test_state(),
+            hub,
+            write_next,
+            audit,
+            books,
+            Some(static_dir.path().to_path_buf()),
+            LoopbackGuardConfig::default(),
+        );
+        for (uri, expected_status, marker) in [
+            ("/", 200u16, "index-1"),
+            ("/api/v1/definitely-not-a-route", 404, "spa-404"),
+            ("/some/page", 200, "spa-page"),
+        ] {
+            let response = get_with_request_id(&app, uri, Some(marker)).await;
+            assert_eq!(response.status(), expected_status, "{uri}");
+            assert_eq!(request_id_of(&response).as_deref(), Some(marker), "{uri}");
+        }
+    }
+
+    /// 1737 号：分配面契约——透传路径相对「同结构基线」零新增分配；生成路径
+    /// 恰多一次（响应头值自持 36 字节 UUID 文本）。基线 = 同一中间件去掉
+    /// 「取号」后的全部成本（同结构、同样做一次 x-request-id 头插入），两路都
+    /// 在单线程运行时上按**本线程**分配计数比较，路由/handler 自身噪声抵消。
+    ///
+    /// 请求头值按**网络路径形态**构造（共享缓冲切片 = hyper 解析产物的形态）：
+    /// bytes 1.12 无内联形态，`HeaderValue::from_str` 这类 Vec 来源的首次克隆
+    /// 会做一次共享提升分配——那是 `Request::builder` 夹具的形态，不是线上请求。
+    #[test]
+    fn request_id_middleware_allocation_profile() {
+        use axum::middleware::Next;
+
+        async fn baseline_insert(
+            req: axum::extract::Request,
+            next: Next,
+        ) -> axum::response::Response {
+            let mut response = next.run(req).await;
+            response.headers_mut().insert(
+                &X_REQUEST_ID,
+                axum::http::HeaderValue::from_static("baseline-id"),
+            );
+            response
+        }
+        // 最小服务用 fallback 而非注册根路径：route-parity 守卫按文本扫本文件
+        // 的路由注册（路径字面量，注释里的同形文本同样会被抓），测试专用的
+        // 根路径会被当成 Rust 独有路由。
+        let plain = || Router::new().fallback(|| async { "ok" });
+        let baseline = plain().layer(axum::middleware::from_fn(baseline_insert));
+        let real = with_request_id(plain());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let send = |app: &Router, request_id: Option<&'static str>| {
+            let mut builder = Request::builder().uri("/");
+            if let Some(id) = request_id {
+                builder = builder.header(
+                    "x-request-id",
+                    axum::http::HeaderValue::from_maybe_shared(axum::body::Bytes::from_static(
+                        id.as_bytes(),
+                    ))
+                    .expect("visible ASCII request id"),
+                );
+            }
+            runtime.block_on(async {
+                let response = app
+                    .clone()
+                    .oneshot(builder.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                std::hint::black_box(&response);
+                response.status().as_u16()
+            })
+        };
+        // 预热：首次调用的一次性分配（运行时线程上下文、随机源惰性初始化）
+        // 不计入比较。
+        for _ in 0..16 {
+            send(&baseline, Some("warm"));
+            send(&baseline, None);
+            send(&real, Some("warm"));
+            send(&real, None);
+        }
+        // 透传 vs 基线：两者请求都带 x-request-id 头（请求构造成本对齐）。
+        let (status, baseline_allocs) =
+            test_alloc_probe::measure(|| send(&baseline, Some("compare-id")));
+        assert_eq!(status, 200);
+        let (status, passthrough_allocs) =
+            test_alloc_probe::measure(|| send(&real, Some("compare-id")));
+        assert_eq!(status, 200);
+        assert_eq!(
+            passthrough_allocs, baseline_allocs,
+            "透传路径相对基线不得新增分配（基线 {baseline_allocs} / 透传 {passthrough_allocs}）"
+        );
+        // 生成 vs 基线：两者请求都不带 x-request-id 头（请求构造成本对齐）。
+        let (status, baseline_allocs) = test_alloc_probe::measure(|| send(&baseline, None));
+        assert_eq!(status, 200);
+        let (status, generated_allocs) = test_alloc_probe::measure(|| send(&real, None));
+        assert_eq!(status, 200);
+        assert_eq!(
+            generated_allocs, baseline_allocs + 1,
+            "生成路径恰多一次分配（头值自持 UUID 文本；基线 {baseline_allocs} / 生成 {generated_allocs}）"
         );
     }
 
