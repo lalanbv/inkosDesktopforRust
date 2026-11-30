@@ -40,14 +40,46 @@ pub static EXPORT_DRAFT_TOKENS: std::sync::LazyLock<ExportDraftTokens> =
         orphans: 2,
     });
 
-fn format_css_string_literal(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
+/// 页眉模板 → CSS `content` 值（与 TS `headerContentValue` 逐字节同构；共享
+/// golden `headerContentVectors` 双端同读）。`{chapter}` 占位=命名串取值
+/// `string(chapter-title)`；占位外字面文本转 CSS 字符串；模板为空=`none`。
+///
+/// 1745 号勘误：旧形态把整段包进引号（合法的字符串字面量，页眉原样显示
+/// 这串文字），且取值参数位置写成了 `content(chapter-title)`。
+pub fn header_content_value(template: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (index, literal) in template.split("{chapter}").enumerate() {
+        if index > 0 {
+            parts.push("string(chapter-title)".to_string());
+        }
+        if !literal.is_empty() {
+            parts.push(css_string_literal(literal));
+        }
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// CSS 字符串字面量（转义面=JS `JSON.stringify`：`"` `\` 与控制字符转义、
+/// 控制字符用小写四位十六进制 `\u00xx`，非 ASCII 原样）。
+fn css_string_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
-    for ch in value.chars() {
+    for ch in text.chars() {
         match ch {
-            '\r' | '\n' => {}
-            '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            control if (control as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", control as u32));
+            }
             other => out.push(other),
         }
     }
@@ -55,40 +87,25 @@ fn format_css_string_literal(value: &str) -> String {
     out
 }
 
-/// 将页眉模板编译为 CSS Paged Media `content` 表达式（与 TS `formatHeaderTemplateContent`
-/// 逐字节同构：`{chapter}` → 无引号 `string(chapter-title)`，静态片段转义加引号）。
-fn format_header_template_content(template: &str) -> String {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut parts = template.split("{chapter}").peekable();
-    while let Some(part) = parts.next() {
-        if !part.is_empty() {
-            tokens.push(format_css_string_literal(part));
-        }
-        if parts.peek().is_some() {
-            tokens.push("string(chapter-title)".to_string());
-        }
-    }
-    if tokens.is_empty() {
-        "\"\"".to_string()
-    } else {
-        tokens.join(" ")
-    }
-}
-
-/// 出稿 @page CSS 生成（1744 号修正 Paged Media 语法与命名页绑定；与 TS
-/// `buildPageCss` 逐字节同构——输出字节==共享 pageCssCanonical，漂移即红）。
+/// 出稿 @page CSS 生成（与 TS buildPageCss 同构——输出字节==共享
+/// pageCssCanonical，漂移即红）。
+///
+/// 章首页隐藏页眉=`@page chapter-start:first`：命名页 chapter-start 由章容器
+/// 规则承载（`.outdraft-chapter,.chapter{page:chapter-start}`），`:first` 取每个
+/// 命名页运行段的首页（Paged.js selectorsForPage 生成 `.pagedjs_<name>_first_page`）。
+/// 页名不能落在章题上——Paged.js needsPageBreak 相邻节点页名一变即强制分页，
+/// 章题会独占一页。
 pub fn build_page_css(t: &ExportDraftTokens) -> String {
-    let header_content = format_header_template_content(&t.header_template);
     let header_rule = if t.hide_header_on_chapter_start {
-        ".chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}"
+        "@page chapter-start:first{@top-center{content:none}}"
     } else {
         ""
     };
     format!(
-        "@page{{size:{size};margin:{margin};@top-center{{content:{header}}};@bottom-center{{content:counter(page)}}}}{header_rule}p{{widows:{widows};orphans:{orphans}}}\n",
+        "@page{{size:{size};margin:{margin};@top-center{{content:{header}}}@bottom-center{{content:counter(page)}}}}{header_rule}p{{widows:{widows};orphans:{orphans}}}\n",
         size = t.page_size,
         margin = t.margin,
-        header = header_content,
+        header = header_content_value(&t.header_template),
         header_rule = header_rule,
         widows = t.widows,
         orphans = t.orphans,
@@ -181,15 +198,29 @@ mod tests {
             "pageCss 字节漂移（Rust 生成器 vs 共享 canonical）"
         );
         assert_eq!(build_page_css(&tokens), canonical, "golden 令牌再生成漂移");
+        // 1745 号：页眉 content 值=命名串取值（无引号）——整段带引号的
+        // 字符串字面量形态必须红。
+        let css = build_page_css(&EXPORT_DRAFT_TOKENS);
         assert!(
-            canonical.contains("@top-center{content:string(chapter-title)}"),
-            "页眉必须是无引号 string(chapter-title)"
+            css.contains("@top-center{content:string(chapter-title)}"),
+            "页眉须取命名串：{css}"
         );
         assert!(
-            canonical.contains(".chapter-start{page:chapter-start}@page chapter-start"),
-            "章首页必须绑定命名页"
+            !css.contains("content:\"string(") && !css.contains("content(chapter-title)"),
+            "页眉不得是字符串字面量/非法取值参数：{css}"
         );
-        // 与 TS 自定义模板/转义/空模板逐字节同构
+        // 1745 号（并行会话 F1 断言移植、语义按本侧设计收敛）：章首页隐藏
+        // 只作用于每个命名页运行段的首页（`:first`）——不带 :first 会把整章
+        // 每一页页眉全隐藏；命名页承载在帧面规则（组件），生成器只出 @page。
+        assert!(
+            canonical.contains("@page chapter-start:first{"),
+            "章首页隐藏须为 :first（仅章首）：{canonical}"
+        );
+        assert!(
+            !canonical.contains(".chapter-start{page:"),
+            "生成器不得耦合帧面类名（承载在组件帧面规则）：{canonical}"
+        );
+        // 与 TS headerContentValue 逐字节同构（JSON.stringify 转义面）
         let mut custom = EXPORT_DRAFT_TOKENS.clone();
         custom.header_template = "卷一 \"甲\" \\ {chapter} · 校稿".to_string();
         custom.hide_header_on_chapter_start = false;
@@ -198,7 +229,34 @@ mod tests {
             .contains(r#"@top-center{content:"卷一 \"甲\" \\ " string(chapter-title) " · 校稿"}"#));
         assert!(!custom_css.contains("chapter-start"));
         custom.header_template.clear();
-        assert!(build_page_css(&custom).contains(r#"@top-center{content:""}"#));
+        assert!(build_page_css(&custom).contains("@top-center{content:none}"));
+    }
+
+    /// 1745 号：页眉模板→CSS content 值的双端同构向量（TS
+    /// headerContentValue 同读）——转义面与 JSON.stringify 逐字节一致。
+    #[test]
+    fn golden_locks_header_content_value_vectors() {
+        let golden: Value = serde_json::from_str(GOLDEN).expect("valid golden json");
+        let vectors = golden["headerContentVectors"]
+            .as_array()
+            .expect("headerContentVectors");
+        assert!(vectors.len() >= 8, "向量集被削");
+        for vector in vectors {
+            let template = vector["template"].as_str().expect("template");
+            let expected = vector["expected"].as_str().expect("expected");
+            assert_eq!(
+                header_content_value(template),
+                expected,
+                "模板 {template:?} 的 content 值漂移"
+            );
+        }
+        // 字面文本与取值并列进 @page 规则
+        let mut tokens = EXPORT_DRAFT_TOKENS.clone();
+        tokens.header_template = "Chapter {chapter}".to_string();
+        assert!(build_page_css(&tokens)
+            .contains("@top-center{content:\"Chapter \" string(chapter-title)}"));
+        tokens.hide_header_on_chapter_start = false;
+        assert!(!build_page_css(&tokens).contains("@page chapter-start"));
     }
 
     /// R96 批二/1741 号：出稿清单 golden——夹具输入（ChapterMeta/BookVolume

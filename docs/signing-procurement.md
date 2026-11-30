@@ -103,25 +103,82 @@ INKOS_ENGINE_PUBKEY=d4e5f6... cargo build --release
 
 > 壳通道（`tauri.conf.json` `plugins.updater`）与上文的 engine 通道独立。
 > R97 起配置已开 `bundle.createUpdaterArtifacts: true`——`tauri build` 的
-> bundle 步骤会产出壳更新件（`*.app.tar.gz` / `*.nsis.zip` / `*.msu`）与
-> 对应 `.sig`，并生成可上传的 `latest.json` 清单。
+> bundle 步骤会产出壳更新件与对应 `.sig`。
+>
+> **1742 号勘误**（逐条按源码核实：锁定版 tauri-plugin-updater 2.14.1
+> `src/updater.rs`、minisign-verify 0.3.0 `src/lib.rs`；tauri-cli v2.8.4
+> `crates/tauri-bundler/src/bundle/updater_bundle.rs`——仓内未钉 CLI 版本，
+> 产物命名按该版）：
+>
+> | 平台 | 更新件文件名（构建产物 `bundle/` 下） |
+> |---|---|
+> | macOS | `<产品名>.app.tar.gz`（名不含版本） |
+> | Linux | `<产品名>_<版本>_<arch>.AppImage.tar.gz` |
+> | Windows NSIS | `<产品名>_<版本>_<arch>-setup.exe.nsis.zip` |
+> | Windows MSI | `<产品名>_<版本>_<arch>_<语言>.msi.wix.zip` |
+>
+> - `.msu` 不是 Tauri 产物形态。
+> - **`latest.json` 不是 `tauri build` 生成的**——v2.8.4 CLI 的 `build.rs`/
+>   `bundle.rs` 没有清单写出点，只产出更新件与 `.sig`；清单要自己写或由
+>   CI 侧工具生成。
+> - 清单平台条目的键是 `url` 与 `signature`（**不是 `update_url`**——插件
+>   `ReleaseManifestPlatform` 只认 `url`，键名写错=整份清单反序列化失败、
+>   客户端检查更新报错）；`notes`、`pub_date` 可选（`pub_date` 若给须
+>   RFC 3339）。
+> - `.sig` 文件内容=签名的 base64 文本，原样填进清单的 `signature`（不要
+>   带换行/空格：插件用严格 base64 解码）。
 
 1. **构建（需签名私钥）**：`TAURI_SIGNING_PRIVATE_KEY` 环境变量注入私钥
-   （勿写命令行字面量；`tauri dev` 不走 bundle，开发期无需私钥）。
-2. **上传**：更新件 + `.sig` + `latest.json` 三件同传 release 附件（
-   `endpoints` 指向 `releases/latest/download/latest.json`——路径固定，
-   latest release 替换即生效）。
-3. **核验**：`node scripts/release-check.mjs --tag vX.Y.Z --artifacts-dir
-   <产物目录>`——版本三处一致 / 更新件与签名存在 / 清单必填键（version、
-   notes、pub_date、platforms.*.{signature,update_url}）/ 端点 HTTPS /
-   签名未截断。版本真源=根 `package.json`，壳两处经
-   `node scripts/sync-versions.mjs` 同步（门禁 check-versions 腿常驻）。
+   （勿写命令行字面量；`tauri dev` 不走 bundle，开发期无需私钥）。签名私钥
+   必须与 `tauri.conf.json` `plugins.updater.pubkey` 成对——minisign 校验先比
+   密钥 ID，拿错私钥签的更新件**全体客户端拒装**（第 3 步的核验会拦）。
+2. **上传**：更新件 + `.sig` 上传 release 附件；手写 `latest.json`（每个
+   平台条目的 `url` 指向该平台更新件、`signature` 填对应 `.sig` 内容）一并
+   上传（`endpoints` 指向 `releases/latest/download/latest.json`——路径固定，
+   latest release 替换即生效）。清单骨架：
 
-**WebView2 安装模式**：已设 `embedBootstrapper`（内嵌引导，安装包增大约
-1.8MB）——默认的下载引导程序需联网，国内网络易失败。
+   ```json
+   {
+     "version": "2.0.0",
+     "notes": "本次发布说明",
+     "pub_date": "2026-11-30T00:00:00Z",
+     "platforms": {
+       "darwin-aarch64": {
+         "url": "https://github.com/<owner>/<repo>/releases/download/vX.Y.Z/<产品名>.app.tar.gz",
+         "signature": "<对应 .sig 文件内容>"
+       },
+       "windows-x86_64": {
+         "url": "https://github.com/<owner>/<repo>/releases/download/vX.Y.Z/<产品名>_<版本>_<arch>-setup.exe.nsis.zip",
+         "signature": "<对应 .sig 文件内容>"
+       }
+     }
+   }
+   ```
+
+   `version` 须等于根 `package.json` 版本（真源），平台键=更新器目标串
+   （`darwin-aarch64`/`darwin-x86_64`/`linux-x86_64`/`windows-x86_64` 等），
+   只列实际产出更新件的平台。
+3. **核验**：`node scripts/release-check.mjs --tag vX.Y.Z --artifacts-dir
+   <产物目录> --manifest <latest.json>`——版本三处一致且等于标签 / 端点
+   HTTPS / 内置公钥可解析 / 更新件与 `.sig` 存在且签名四行结构完整 /
+   签名密钥 ID 与内置公钥一致 / 清单键名与版本=真源。只给 `--tag` 不给产物
+   与清单=判红（零产物证据不放行）；参数错误退出 2。版本真源=根
+   `package.json`，壳两处经 `node scripts/sync-versions.mjs` 同步（门禁
+   check-versions 腿常驻；两个脚本自身的必红夹具自检亦在 `gate:ts` 常驻）。
+   本脚本只做结构核验，不替代真机更新一轮（随 R59a 真壳冒烟窗口顺带核）。
+
+**WebView2 安装模式（1742 号勘误）**：已设 `embedBootstrapper`——内嵌的是
+WebView2 **引导程序**（安装包 +约 1.8MB），运行时本体仍需联网下载
+（tauri-utils 2.10.4 `config.rs` 对该模式的注释原文是 “Requires an internet
+connection”）；它的实际收益是 Windows 7 支持更好、少一次引导程序下载。真正
+离线只有 `offlineInstaller`（+约 127MB）。另：更新通道用的安装器固定以
+`downloadBootstrapper` 重新打包（同一注释：“for the updater bundle
+DownloadBootstrapper is used”），本配置只影响独立安装器。已装 WebView2
+运行时的机器不会触发下载。离线安装包是否作为默认=R99 平台策略待定。
 
 **密钥位置口径**：私钥只走环境变量或系统钥匙串；源码、文档、测试零凭据
-字面量（本文件只描述流程不含密钥）。
+字面量（本文件只描述流程不含密钥）。内置公钥在 `tauri.conf.json`
+`plugins.updater.pubkey`（公钥可公开），与签名私钥成对。
 
 ### Windows 直接出 PDF 评估（R96 批三/1743 号，决策单）
 

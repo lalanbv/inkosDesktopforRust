@@ -59,6 +59,20 @@ pub struct LocalSearchIndex {
 /// 默认 0，须显式设置）同值对齐。
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
 
+/// [`LocalSearchIndex::open_derived_with_isolation`] 的结果。
+pub enum DerivedIndexOpen {
+    /// 库健康，直接可用。
+    Healthy(LocalSearchIndex),
+    /// 旧库损坏已隔离、重开的是空库——调用方须做全量 `replace_scope` 重建。
+    Rebuilt {
+        index: LocalSearchIndex,
+        /// 隔离后的旧库路径（隔离动作本身失败时 None）。
+        isolated: Option<String>,
+        /// 触发隔离的损坏类错误原文（诊断用）。
+        error: String,
+    },
+}
+
 impl LocalSearchIndex {
     /// `:memory:` 内存索引或文件索引（父目录自动创建）。
     ///
@@ -80,6 +94,38 @@ impl LocalSearchIndex {
         let index = Self { conn };
         index.migrate()?;
         Ok(index)
+    }
+
+    /// 派生索引「打开即检」（R95/1733 号；1745 号设门）。
+    ///
+    /// 打开失败且错误属**损坏类**（`file is not a database` / `disk image is
+    /// malformed` …）才处置：旧库连同 `-wal`/`-shm` 改名 `<原名>.corrupt-<毫秒>`
+    /// （隔离不删除）后重开一次，重建由调用方的 `replace_scope` 全量写回完成。
+    ///
+    /// 非损坏类失败（`database is locked` / `disk I/O error` / `unable to open
+    /// database file` …）**不隔离、原样返回错误**：库是健康的——`retrieval.db`
+    /// 是多作用域共享索引（素材 + 每本书的章节全文），旧形态「任何打开失败即
+    /// 隔离」会把瞬态故障（锁竞争、句柄耗尽、权限、只读介质）当成损坏，整本
+    /// 索引被丢进永不清理的 `.corrupt-*` 文件，且隔离不删除=反复误判即无限累积。
+    pub fn open_derived_with_isolation(
+        path: &Path,
+        now_ms: u64,
+    ) -> rusqlite::Result<DerivedIndexOpen> {
+        match Self::new(&path.to_string_lossy()) {
+            Ok(index) => Ok(DerivedIndexOpen::Healthy(index)),
+            Err(error) => {
+                if !crate::utils::db_integrity::is_sqlite_corruption_message(&error.to_string()) {
+                    return Err(error);
+                }
+                let isolated = crate::utils::db_integrity::isolate_derived_db(path, now_ms);
+                let index = Self::new(&path.to_string_lossy())?;
+                Ok(DerivedIndexOpen::Rebuilt {
+                    index,
+                    isolated,
+                    error: error.to_string(),
+                })
+            }
+        }
     }
 
     fn migrate(&self) -> rusqlite::Result<()> {
@@ -754,5 +800,105 @@ mod tests {
         blocker.execute_batch("COMMIT").unwrap();
         drop(blocker);
         writer.join().expect("并发写者应在锁释放后完成");
+    }
+
+    // ── 1745 号：派生索引「打开即检」的设门 ──────────────────────────────
+    //
+    // R95 旧形态：任何打开失败都隔离重建。`retrieval.db` 是多作用域共享索引，
+    // 瞬态/环境性失败（本例=文件不可读 → unable to open database file）会把
+    // 一本健康索引丢进 `.corrupt-*`。设门后：损坏类才隔离，其余原样报错。
+
+    /// 健康库 + 非损坏类打开失败：不得隔离，库与内容原样保留。
+    #[cfg(unix)]
+    #[test]
+    fn derived_open_does_not_isolate_on_non_corruption_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retrieval.db");
+        let path_text = path.to_string_lossy().to_string();
+        let index = LocalSearchIndex::new(&path_text).unwrap();
+        index
+            .replace_scope(
+                "chapters:b1",
+                &[doc("chapter:1", "Title", "snowblade body")],
+            )
+            .unwrap();
+        drop(index);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let outcome = LocalSearchIndex::open_derived_with_isolation(&path, 1_000);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(outcome.is_err(), "非损坏类失败须原样返回错误（不隔离）");
+        assert!(path.is_file(), "健康库不得被改名隔离");
+        let corrupt_files: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".corrupt-"))
+            .collect();
+        assert!(
+            corrupt_files.is_empty(),
+            "不得产生隔离文件: {corrupt_files:?}"
+        );
+        // 内容完好——另一作用域的索引数据没有被丢。
+        let index = LocalSearchIndex::new(&path_text).unwrap();
+        let hits = index.search(
+            "snowblade",
+            &SearchOptions {
+                scope: "chapters:b1",
+                kinds: &[],
+                limit: 10,
+            },
+        );
+        assert_eq!(hits.len(), 1);
+    }
+
+    /// 真损坏（非数据库字节）：隔离旧库（含附属文件，隔离不删除）后重开空库。
+    #[test]
+    fn derived_open_isolates_and_rebuilds_on_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retrieval.db");
+        std::fs::write(&path, b"this is definitely not a sqlite database").unwrap();
+        std::fs::write(dir.path().join("retrieval.db-wal"), b"stale-wal").unwrap();
+
+        let outcome = LocalSearchIndex::open_derived_with_isolation(&path, 1_000).unwrap();
+        let DerivedIndexOpen::Rebuilt {
+            index,
+            isolated,
+            error,
+        } = outcome
+        else {
+            panic!("损坏库须走隔离重建");
+        };
+        let isolated = isolated.expect("旧库须被改名隔离");
+        // 1000 的 base36 = "RS"（与 db_integrity 的 isolated_db_path 同形）。
+        assert!(
+            isolated.ends_with("retrieval.db.corrupt-RS"),
+            "隔离名形态: {isolated}"
+        );
+        assert!(std::path::Path::new(&isolated).is_file(), "隔离不删除");
+        // 旧附属文件不得原样留在库位：重开的新库有自己的（合法）-wal/-shm，
+        // 故断言「不是那份陈旧内容」。
+        if let Ok(bytes) = std::fs::read(dir.path().join("retrieval.db-wal")) {
+            assert_ne!(bytes, b"stale-wal", "陈旧 WAL 不得留在库位");
+        }
+        assert!(error.contains("not a database"), "{error}");
+        // 重开的是空库且可写可查（重建由调用方 replace_scope 完成）。
+        index
+            .replace_scope(
+                "chapters:b1",
+                &[doc("chapter:1", "Title", "snowblade body")],
+            )
+            .unwrap();
+        let hits = index.search(
+            "snowblade",
+            &SearchOptions {
+                scope: "chapters:b1",
+                kinds: &[],
+                limit: 10,
+            },
+        );
+        assert_eq!(hits.len(), 1);
     }
 }

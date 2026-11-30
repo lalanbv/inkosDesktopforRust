@@ -235,6 +235,7 @@ import { access, appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, lst
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
 import {
   BACKUP_EXPORT_WARN_BYTES,
+  isExcludedInkosChild,
   listBackupSnapshots,
   runBackupImport,
   runBackupRollback,
@@ -7127,10 +7128,10 @@ function yamlScalar(value: unknown): string {
       const inkosDir = join(staging, ".inkos");
       await mkdir(inkosDir, { recursive: true });
       for (const child of await readdir(source)) {
-        if (child === "secrets.json" && !includeSecrets) continue;
-        // R70：诊断日志不进备份（.inkos/logs/ 滚动文件可再生，产品引擎写、
-        // 本腿备份同一项目形态——与 Rust backup_routes 同一条规则）。
-        if (child === "logs") continue;
+        // 1745 号：`.inkos/backups/`（R95 滚动库快照）不进包——备份不套备份
+        //（第二次导出起每包多带最近两日全部用户库），还原还会用包内旧快照
+        // 覆盖目标位新快照。secrets/logs 规则不变；与 Rust is_excluded_inkos_child 同集。
+        if (isExcludedInkosChild(child, includeSecrets)) continue;
         await cp(join(source, child), join(inkosDir, child), { recursive: true, filter: withoutTrash });
       }
     }

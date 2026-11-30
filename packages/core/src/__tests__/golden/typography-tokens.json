@@ -40,5 +40,16 @@
     "widows": 2,
     "orphans": 2
   },
-  "pageCssCanonical": "@page{size:A5;margin:18mm 15mm;@top-center{content:string(chapter-title)};@bottom-center{content:counter(page)}}.chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}p{widows:2;orphans:2}\n"
+  "pageCssCanonical": "@page{size:A5;margin:18mm 15mm;@top-center{content:string(chapter-title)}@bottom-center{content:counter(page)}}@page chapter-start:first{@top-center{content:none}}p{widows:2;orphans:2}\n",
+  "commentHeaderContent": "1745 号：页眉模板→CSS content 值的双端同构向量（TS headerContentValue / Rust header_content_value）。{chapter}=命名串取值 string(chapter-title)，占位外字面文本转 CSS 字符串；旧形态把整段包进引号=字符串字面量，页眉原样显示 \"string(content(chapter-title))\"。",
+  "headerContentVectors": [
+    { "template": "{chapter}", "expected": "string(chapter-title)" },
+    { "template": "Chapter {chapter}", "expected": "\"Chapter \" string(chapter-title)" },
+    { "template": "{chapter} · 第", "expected": "string(chapter-title) \" · 第\"" },
+    { "template": "", "expected": "none" },
+    { "template": "plain", "expected": "\"plain\"" },
+    { "template": "{chapter}{chapter}", "expected": "string(chapter-title) string(chapter-title)" },
+    { "template": "a\"b\\c\n\t\u0001", "expected": "\"a\\\"b\\\\c\\n\\t\\u0001\"" },
+    { "template": "{chapter}\"", "expected": "string(chapter-title) \"\\\"\"" }
+  ]
 }

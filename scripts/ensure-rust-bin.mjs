@@ -21,7 +21,7 @@
 // import 本模块，独立运行同样受保；本脚本亦可作为 gate:ts 步骤直接运行。
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -79,4 +79,17 @@ function main() {
 }
 
 // 直接运行（gate:ts 步骤）vs 被套件 import——两者共用同一实现。
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+// 两侧 realpath 化（1745 号同族修复，与 web-server.mjs invokedDirectly 同形）：
+// Node 对 import.meta.url 做符号链接解析（/tmp→/private/tmp、/var→/private/var）
+// 而 argv[1] 不做——旧 `pathToFileURL(resolve(argv[1]))` 形态经符号链接路径调用
+// 时守卫恒假、本闸静默跳过且退出 0（实证：经 /tmp 别名调用零输出）。
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) main();

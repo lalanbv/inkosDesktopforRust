@@ -7,6 +7,7 @@ import {
   buildEpubStyleCss,
   buildPageCss,
   EXPORT_DRAFT_TOKENS,
+  headerContentValue,
   PAGE_CSS,
   TYPOGRAPHY_TOKENS,
 } from "../state/typography.js";
@@ -28,6 +29,7 @@ describe("typography tokens 共享 golden freshness（engine-rs 同读）", () =
     epubStyleCssCanonical: string;
     exportDraftTokens: typeof EXPORT_DRAFT_TOKENS;
     pageCssCanonical: string;
+    headerContentVectors: ReadonlyArray<{ template: string; expected: string }>;
   };
 
   it("转输件 tokens==TS 真源（令牌漂移即红）", () => {
@@ -48,34 +50,34 @@ describe("typography tokens 共享 golden freshness（engine-rs 同读）", () =
   it("出稿 pageCss canonical==生成器输出==PAGE_CSS（字节钉定）", () => {
     expect(file.pageCssCanonical).toBe(PAGE_CSS);
     expect(buildPageCss(EXPORT_DRAFT_TOKENS)).toBe(PAGE_CSS);
-    // 字节形态：@page 开本/边距、无引号 string(chapter-title)、命名页绑定、孤寡阈值（1744 修正）。
+    // 字节形态：@page 开本/边距、页边距盒页眉页脚、章首隐藏页眉、孤寡阈值。
     expect(PAGE_CSS.startsWith("@page{size:A5;margin:18mm 15mm;")).toBe(true);
+    // 1745 号：页眉 content 值=命名串取值（无引号）。旧形态
+    // `content:"string(…)"` 是字符串字面量——真 Chromium 页眉原样显示这串
+    // 文字；此处按值钉定，整段带引号的形态必须红。
     expect(PAGE_CSS).toContain("@top-center{content:string(chapter-title)}");
-    expect(PAGE_CSS).not.toContain('"string(');
-    expect(PAGE_CSS).not.toContain("string(content(");
+    expect(PAGE_CSS).not.toContain('content:"string(');
+    expect(PAGE_CSS).not.toContain("content(chapter-title)");
     expect(PAGE_CSS).toContain("@bottom-center{content:counter(page)}");
-    expect(PAGE_CSS).toContain(
-      ".chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}",
-    );
+    expect(PAGE_CSS).toContain("@page chapter-start:first{@top-center{content:none}}");
     expect(PAGE_CSS).toContain("p{widows:2;orphans:2}");
     expect(PAGE_CSS.endsWith("\n")).toBe(true);
   });
 
-  it("buildPageCss 支持静态前后缀模板、特殊字符转义与关停章首隐藏（1744）", () => {
-    const custom = buildPageCss({
-      ...EXPORT_DRAFT_TOKENS,
-      headerTemplate: '卷一 "甲" \\ {chapter} · 校稿',
-      hideHeaderOnChapterStart: false,
-    });
-    expect(custom).toContain(
-      '@top-center{content:"卷一 \\"甲\\" \\\\ " string(chapter-title) " · 校稿"}',
+  // 1745 号：页眉模板→CSS content 值的双端同构向量（Rust
+  // header_content_value 同读）。转义面=JSON.stringify（引号/反斜杠/控制字符）。
+  it("页眉模板→CSS content 值：共享 golden 向量（双端同读）", () => {
+    expect(file.headerContentVectors.length).toBeGreaterThanOrEqual(8);
+    for (const { template, expected } of file.headerContentVectors) {
+      expect(headerContentValue(template), JSON.stringify(template)).toBe(expected);
+    }
+    // 模板进 @page 规则的位置（字面文本与取值并列的形态）
+    const css = buildPageCss({ ...EXPORT_DRAFT_TOKENS, headerTemplate: "Chapter {chapter}" });
+    expect(css).toContain('@top-center{content:"Chapter " string(chapter-title)}');
+    // 不隐藏章首页眉=不带命名页规则
+    expect(buildPageCss({ ...EXPORT_DRAFT_TOKENS, hideHeaderOnChapterStart: false })).not.toContain(
+      "@page chapter-start",
     );
-    expect(custom).not.toContain("chapter-start");
-    const emptyHeader = buildPageCss({
-      ...EXPORT_DRAFT_TOKENS,
-      headerTemplate: "",
-    });
-    expect(emptyHeader).toContain('@top-center{content:""}');
   });
 
   it("EPUB 样式字节形态：尾随换行+CJK 栈/行高/缩进/三级标题在位", () => {

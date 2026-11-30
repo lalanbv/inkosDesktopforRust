@@ -51,6 +51,11 @@ const steps = [
   // 施工图验收「门禁里新增一项版本三处一致」；0.1s 纯读）。--check 只校
   // 验不写盘，不一致 exit 1。
   ["check-versions", ["node", ["scripts/sync-versions.mjs", "--check"]]],
+  // 1745 号：两个发版脚本的必红夹具自检入常驻（发版检查器自身也是检测器——
+  // 1739 的 --self-test 不在任何门禁里，其清单键名/签名判据错了两轮无人见）。
+  // 纯读+临时目录，--fast 亦跑。
+  ["release-check:test", ["node", ["scripts/release-check.mjs", "--self-test"]]],
+  ["sync-versions:test", ["node", ["scripts/sync-versions.test.mjs"]]],
   ...(fast
     ? []
     : [

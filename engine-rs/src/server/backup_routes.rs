@@ -64,6 +64,23 @@ fn is_existing(path: &Path) -> bool {
     std::fs::metadata(path).is_ok()
 }
 
+/// `.inkos/` 下不进备份包的子项（TS 腿 staging 拷贝 filter 同一条规则）：
+/// - `secrets.json`：除非显式 `includeSecrets`；
+/// - `logs/`：R70 诊断日志——可再生的运行期诊断面，带进包只会让包变大、
+///   还原时还可能把旧日志混进新项目；
+/// - `backups/`：1745 号——R95 的滚动库快照（`db-snapshots/`）落在
+///   `.inkos/backups/` 下：它是「导出时另留的派生安全副本」，进包=备份套
+///   备份（第二次导出起每包多带最近两日全部用户库；活体实证），还原时还会
+///   用包内旧快照覆盖目标位更新的快照，且导出的快照化扫描会把这些「备份的
+///   备份」当库重新快照、在快照目录留下附属文件。
+pub fn is_excluded_inkos_child(name: &str, include_secrets: bool) -> bool {
+    match name {
+        "secrets.json" => !include_secrets,
+        "logs" | "backups" => true,
+        _ => false,
+    }
+}
+
 /// 955 号：manifest 条目判定（包根前缀名或裸名；TS `isManifestEntry` 同语义）。
 /// 零分配比较——954 前写回循环逐条目 `format!` 拼前缀名比对。
 fn is_manifest_entry(name: &str) -> bool {
@@ -239,13 +256,7 @@ pub fn run_export(
             for child in std::fs::read_dir(&source)? {
                 let child = child?;
                 let name = child.file_name().to_string_lossy().to_string();
-                if name == "secrets.json" && !include_secrets {
-                    continue;
-                }
-                // R70：诊断日志不进备份（.inkos/logs/ 滚动文件是可再生的
-                // 运行期诊断面；带进包只会让包变大、还原时还可能把旧日志
-                // 混进新项目）。TS 腿 filter 同一条规则。
-                if name == "logs" {
+                if is_excluded_inkos_child(&name, include_secrets) {
                     continue;
                 }
                 copy_recursive(&child.path(), &inkos_dir.join(&name))?;
@@ -744,9 +755,11 @@ fn run_import_with_clock(
         // R95/1733 号：sqlite 主库写回前清目标位置的旧附属文件——包内库是
         // 快照产物（自洽单文件），旧 `-wal`/`-shm` 残留会让下一次连接把
         // 陈旧日志恢复进新库（写回前清：写回后清存在连接窗口）。
+        // 1745 号：主库判定走后缀集（`.db`/`.sqlite`/`.sqlite3`）——此前只认
+        // `.db`，`.inkos/harness.sqlite` 写回后旧附属文件照旧残留。
         let target_name = target.file_name().map(|n| n.to_string_lossy().to_string());
         if let Some(name) = target_name {
-            if name.ends_with(".db") && !name.ends_with(".db-wal") && !name.ends_with(".db-shm") {
+            if crate::utils::db_snapshot::is_sqlite_main_db(&name) {
                 let _ = std::fs::remove_file(target.with_file_name(format!("{name}-wal")));
                 let _ = std::fs::remove_file(target.with_file_name(format!("{name}-shm")));
             }
@@ -1446,6 +1459,132 @@ mod tests {
         let rolled_back = std::fs::read(root.join("books/b1/book.json")).unwrap();
         assert_eq!(rolled_back, original);
         drop(dir);
+    }
+
+    // ── 1745 号：备份域三处补缺（活体实证后的回归钉）────────────────────
+
+    fn seeded_sqlite(dir: &std::path::Path, rows: usize) -> Vec<u8> {
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let conn = rusqlite::Connection::open(dir).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute_batch("CREATE TABLE t (v TEXT NOT NULL);")
+            .unwrap();
+        for i in 0..rows {
+            conn.execute("INSERT INTO t (v) VALUES (?1)", [format!("row-{i}")])
+                .unwrap();
+        }
+        conn.close().unwrap();
+        std::fs::read(dir).unwrap()
+    }
+
+    /// `.inkos/backups/`（R95 滚动库快照）不进包——备份不套备份；导出的快照化
+    /// 扫描也不再把「备份的备份」当库重新快照。
+    #[test]
+    fn export_leaves_rolling_db_snapshots_out() {
+        let (_dir, root) = temp_root();
+        let rolling =
+            root.join(".inkos/backups/db-snapshots/20261130/works__b1__source__story__memory.db");
+        seeded_sqlite(&rolling, 2);
+        std::fs::create_dir_all(root.join(".inkos/asset-library")).unwrap();
+        std::fs::write(root.join(".inkos/asset-library/data.json"), r#"{"a":1}"#).unwrap();
+        let gz = run_export(&root, false, false).unwrap();
+        let names: Vec<String> = parse_archive(&gz)
+            .unwrap()
+            .0
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.contains("/.inkos/backups/")),
+            "滚动库快照目录不得进备份：{names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "inkos-backup/.inkos/asset-library/data.json"),
+            "对照面：.inkos 其余内容照常入包：{names:?}"
+        );
+        // 导出的快照化扫描不得在滚动快照目录留下附属文件（旧形态把它当库重快照）。
+        let leftovers: Vec<String> = std::fs::read_dir(rolling.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with("-wal") || n.ends_with("-shm"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "滚动快照目录不得被导出触碰：{leftovers:?}"
+        );
+    }
+
+    /// `.inkos/harness.sqlite`（WAL 模式用户库）同样走快照化 + 剔除附属文件
+    ///（旧形态只认 `.db`：三件套以字节拷贝进包）。
+    #[test]
+    fn export_snapshots_harness_sqlite_and_drops_sidecars() {
+        let (_dir, root) = temp_root();
+        let harness = root.join(".inkos/harness.sqlite");
+        seeded_sqlite(&harness, 4);
+        std::fs::write(root.join(".inkos/harness.sqlite-wal"), b"stale-wal").unwrap();
+        std::fs::write(root.join(".inkos/harness.sqlite-shm"), b"stale-shm").unwrap();
+        let gz = run_export(&root, false, false).unwrap();
+        let entries = parse_archive(&gz).unwrap().0;
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(
+            names.contains(&"inkos-backup/.inkos/harness.sqlite"),
+            "harness.sqlite 须入包：{names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .all(|n| !n.contains("harness.sqlite-wal") && !n.contains("harness.sqlite-shm")),
+            "harness.sqlite 的附属文件不得进包：{names:?}"
+        );
+        let packaged = entries
+            .iter()
+            .find(|e| e.name == "inkos-backup/.inkos/harness.sqlite")
+            .unwrap();
+        // 快照替换（非原字节拷贝）：自洽且行数一致。
+        let temp = tempfile::tempdir().unwrap();
+        let on_disk = temp.path().join("harness.sqlite");
+        std::fs::write(&on_disk, &packaged.bytes).unwrap();
+        let conn = rusqlite::Connection::open_with_flags(
+            &on_disk,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 4);
+    }
+
+    /// 还原写回 `.sqlite` 主库前清目标位旧附属文件（旧形态只认 `.db`——
+    /// `harness.sqlite` 写回后陈旧 WAL 照旧残留，下一次连接把旧日志恢复进新库）。
+    #[test]
+    fn import_cleans_stale_sidecars_next_to_sqlite_suffix_db() {
+        let (_dir, root) = temp_root();
+        let fresh = seeded_sqlite(&root.join(".inkos/source.sqlite"), 1);
+        std::fs::create_dir_all(root.join(".inkos")).unwrap();
+        std::fs::write(root.join(".inkos/harness.sqlite-wal"), b"stale-wal").unwrap();
+        std::fs::write(root.join(".inkos/harness.sqlite-shm"), b"stale-shm").unwrap();
+        let tar_bytes = simple_tar(&[
+            (
+                format!("{PACKAGE_ROOT_NAME}/{MANIFEST_NAME}").as_str(),
+                &manifest_bytes("inkos-desktop", 1),
+            ),
+            ("inkos-backup/.inkos/harness.sqlite", fresh.as_slice()),
+        ]);
+        let response = run_import(&root, &tar_bytes, true).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["restored"], 1);
+        assert!(
+            !root.join(".inkos/harness.sqlite-wal").exists()
+                && !root.join(".inkos/harness.sqlite-shm").exists(),
+            "写回 .sqlite 主库前须清掉目标位旧附属文件"
+        );
+        assert!(root.join(".inkos/harness.sqlite").is_file());
     }
 
     // ── 954 号：快照回滚用户可执行闭环（列举 + 服务端回滚执行）──

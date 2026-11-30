@@ -16,6 +16,11 @@ import {
   renderFootnotesSection,
 } from "@actalk/inkos-core/state/footnotes";
 
+/** 文本节点转义（& < >）——任何用户数据拼进 HTML 字符串前都必须先过这里。 */
+export function escapeHtmlText(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 /** 单段转 HTML（内部换行用 <br> 保留诗行/歌词形态）。 */
 function paragraphToHtml(paragraph: string): string {
   const lines = paragraph
@@ -23,14 +28,7 @@ function paragraphToHtml(paragraph: string): string {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   if (lines.length === 0) return "";
-  const escaped = lines
-    .map((line) =>
-      line
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;"),
-    )
-    .join("<br>");
+  const escaped = lines.map(escapeHtmlText).join("<br>");
   return `<p>${escaped}</p>`;
 }
 

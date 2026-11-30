@@ -59,7 +59,10 @@ describe("前端 SSE 缺口告知（R93/1734 号）", () => {
     const gapListener = vi.fn();
     subscription.addEventListener("stream:gap", gapListener);
 
-    // 首连：业务帧 id=5 → 本端已见 5
+    // 首连：业务帧 id=5 → 本端已见 5。帧号追踪只对「已注册类型」的帧生效
+    // （连接层按类型挂 lastEventId 追踪器）——不注册 write:start 监听则
+    // lastSeenSeq 恒 0，基线只活在 anchor 自身，缺口可抵扣面未被本测覆盖。
+    subscription.addEventListener("write:start", vi.fn());
     source.emit("write:start", { id: "5", data: "{}" });
     source.open();
     // anchor 公告 5 → 无缺口（isFirstConnect 已由 seen=5 跳过）
@@ -93,5 +96,37 @@ describe("前端 SSE 缺口告知（R93/1734 号）", () => {
     // id 非数字形态（lastEventId 空串）不产生缺口
     source.emit("stream:anchor", { data: '{"seq":3}' });
     expect(gapListener).not.toHaveBeenCalled();
+  });
+
+  // 1742 号：序号是进程内单调——服务端重启后公告号回退。本端已见号属于上一个
+  // 进程的纪元，必须重置基线；旧形态不重置（max(已见, 已公告) 停在旧值），
+  // 此后直到新序号超过旧值之前，真实缺口全部漏判。
+  it("服务端重启（公告号回退）重置基线且不报缺口；之后的真实缺口仍能判出", () => {
+    const subscription = subscribeStudioEvents("/api/v1/events");
+    const source = MockEventSource.last!;
+    const gapListener = vi.fn();
+    subscription.addEventListener("stream:gap", gapListener);
+
+    // 上一进程：已见 5000（帧号追踪器按类型注册——先注册 write:delta 监听，
+    // 不注册则该帧不推高 lastSeenSeq、基线只活在 notifiedSeq 且被下一 anchor
+    // 覆写，重置分支成为死代码，旧形态漏判场景不可复现=变异存活实证）。
+    subscription.addEventListener("write:delta", vi.fn());
+    source.emit("write:delta", { id: "5000", data: "{}" });
+    source.open();
+    source.emit("stream:anchor", { id: "5000", data: '{"seq":5000}' });
+    expect(gapListener).not.toHaveBeenCalled();
+
+    // 服务端重启：重连后 anchor=3（< 5000）——不是缺口，是纪元更换。
+    source.open();
+    source.emit("stream:anchor", { id: "3", data: '{"seq":3}' });
+    expect(gapListener).not.toHaveBeenCalled();
+
+    // 新进程内真实缺口：再次重连 anchor=50（基线 3 → 缺 47）必须判出。
+    // 旧形态：seen=max(5000,3)=5000 > 50 → missed=0 → 漏判。
+    source.open();
+    source.emit("stream:anchor", { id: "50", data: '{"seq":50}' });
+    expect(gapListener).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(gapListener.mock.calls[0][0].data) as { skipped: number };
+    expect(payload.skipped).toBe(47);
   });
 });

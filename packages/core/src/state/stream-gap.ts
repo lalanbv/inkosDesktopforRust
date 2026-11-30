@@ -42,6 +42,16 @@ export function decideStreamGap(localSeen: number, announcedSeq: number): Stream
   return { missed, isFirstConnect: false };
 }
 
+/**
+ * 服务端重启判定（1745 号）：序号是**进程内**单调——公告号小于本端已见号
+ * 只能是计数器归零（引擎重启 / sidecar 重拉）。此时本端已见号是上一个进程
+ * 的纪元，必须重置基线；不重置的话 `max(已见, 已公告)` 一直停在旧值，直到新
+ * 进程的序号超过它之前，真实缺口全部判不出来。
+ */
+export function isServerSeqReset(localSeen: number, announcedSeq: number): boolean {
+  return localSeen > 0 && announcedSeq > 0 && announcedSeq < localSeen;
+}
+
 /** 任务卡日志区一行文案（i18n 守卫台账外豁免面：core 数据文案单源）。 */
 export const STREAM_GAP_MESSAGE = "事件流曾中断，已按快照对齐";
 

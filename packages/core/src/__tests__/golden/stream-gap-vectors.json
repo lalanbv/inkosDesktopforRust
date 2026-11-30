@@ -16,5 +16,12 @@
   "gapLogLines": [
     { "skipped": 3, "expected": "事件流曾中断，已按快照对齐（丢弃 3 条）" },
     { "skipped": 0, "expected": "事件流曾中断，已按快照对齐" }
+  ],
+  "seqResetDecisions": [
+    { "localSeen": 5000, "announcedSeq": 3, "expected": true },
+    { "localSeen": 5000, "announcedSeq": 5000, "expected": false },
+    { "localSeen": 3, "announcedSeq": 50, "expected": false },
+    { "localSeen": 0, "announcedSeq": 3, "expected": false },
+    { "localSeen": 5000, "announcedSeq": 0, "expected": false }
   ]
 }

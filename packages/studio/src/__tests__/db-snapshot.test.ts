@@ -8,6 +8,7 @@ import { untar } from "../lib/tar-read.js";
 import { createStudioServer } from "../api/server.js";
 import {
   collectUserDbPaths,
+  isExcludedInkosChild,
   isSqliteMainDb,
   sizeWarnLine,
   snapshotSqliteDb,
@@ -179,6 +180,129 @@ describe("SQLite 快照化备份（R95/1733 号）", () => {
     expect(integrity.quick_check).toBe("ok");
     check.close();
     expect(entries.some((item) => item.name.endsWith(".db-wal"))).toBe(false);
+    writer.close();
+  });
+
+  // ── 1745 号：备份域五处补缺（真引擎活体实证后的 TS 腿镜像回归钉）──────
+
+  it("后缀集：`.sqlite`/`.sqlite3` 判主库、其 -wal/-shm 判附属（harness.sqlite 不再漏网）", () => {
+    for (const name of ["harness.sqlite", "x.sqlite3", "HARNESS.SQLite"]) {
+      expect(isSqliteMainDb(name)).toBe(true);
+    }
+    expect(isSqliteMainDb("harness.sqlite-wal")).toBe(false);
+    expect(isSqliteMainDb("chapter.md")).toBe(false);
+    expect(isExcludedInkosChild("backups", false)).toBe(true);
+    expect(isExcludedInkosChild("logs", true)).toBe(true);
+    expect(isExcludedInkosChild("secrets.json", false)).toBe(true);
+    expect(isExcludedInkosChild("secrets.json", true)).toBe(false);
+    expect(isExcludedInkosChild("asset-library", false)).toBe(false);
+  });
+
+  it("staging pass：`.sqlite` 主库被快照、其附属文件被剔除（旧形态三件套原样进包）", async () => {
+    const dbRel = join(".inkos", "harness.sqlite");
+    const writer = seedDb(join(root, dbRel), 5);
+    const staging = join(root, "staging-sqlite");
+    const stagingDb = join(staging, dbRel);
+    await mkdir(join(stagingDb, ".."), { recursive: true });
+    writeFileSync(stagingDb, await readFile(join(root, dbRel)));
+    await writeFile(stagingDb + "-wal", "stale-wal");
+    await writeFile(stagingDb + "-shm", "stale-shm");
+    writer.close();
+    const { snapshotted, dropped } = await snapshotStagingDatabases(root, staging);
+    expect(snapshotted).toBe(1);
+    expect(dropped).toBe(2);
+    expect(await stat(stagingDb + "-wal").then(() => true).catch(() => false)).toBe(false);
+    expect(await stat(stagingDb + "-shm").then(() => true).catch(() => false)).toBe(false);
+    const check = new DatabaseSync(stagingDb, { readOnly: true });
+    expect((check.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n).toBe(5);
+    check.close();
+  });
+
+  it("回退拷贝的终态是自洽单文件：热 WAL 行合并进拷贝主库、附属文件不残留（与遍历顺序无关）", async () => {
+    const dbRel = join("works", "b1", "source", "story", "memory.db");
+    const source = join(root, dbRel);
+    mkdirSync(dirname(source), { recursive: true });
+    // 热 WAL：事务只在 WAL 里，写连接保持打开（字节拷贝主库缺行）。
+    const writer = new DatabaseSync(source);
+    writer.exec("PRAGMA journal_mode = WAL");
+    writer.exec("PRAGMA wal_autocheckpoint = 0");
+    writer.exec("CREATE TABLE t (v TEXT NOT NULL);");
+    const insert = writer.prepare("INSERT INTO t (v) VALUES (?)");
+    for (let i = 0; i < 12; i += 1) insert.run(`hot-${i}`);
+    const staging = join(root, "staging-fallback");
+    const stagingDb = join(staging, dbRel);
+    await mkdir(join(stagingDb, ".."), { recursive: true });
+    writeFileSync(stagingDb, await readFile(source));
+    // 让附属文件先于主库出现在 staging（模拟字节拷贝已带三件套）：旧形态的
+    // 终态取决于 readdir 顺序——遍历先删附属再拷、或先拷再删，结果不同。
+    await writeFile(stagingDb + "-wal", "stale-wal");
+    await writeFile(stagingDb + "-shm", "stale-shm");
+
+    const { fallbackCopied } = await snapshotStagingDatabases(root, staging, { backupAvailable: false });
+    expect(fallbackCopied).toBe(1);
+    // 终态：无附属文件 + 单文件即含全部热 WAL 行（还原后不丢事务）。
+    expect(await stat(stagingDb + "-wal").then(() => true).catch(() => false)).toBe(false);
+    expect(await stat(stagingDb + "-shm").then(() => true).catch(() => false)).toBe(false);
+    const check = new DatabaseSync(stagingDb, { readOnly: true });
+    expect((check.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n).toBe(12);
+    expect((check.prepare("PRAGMA quick_check").get() as { quick_check: string }).quick_check).toBe("ok");
+    check.close();
+    writer.close();
+  });
+
+  it("滚动快照：当日首次无用户库不占当日，同日有库后能补上；空日期目录不占保留名额", async () => {
+    const day = 1_795_000_000_000;
+    const first = await writeDailyDbSnapshots(root, day);
+    expect(first).toContain("no user databases");
+    const snapshotDir = join(root, ".inkos", "backups", "db-snapshots");
+    expect(await stat(join(snapshotDir, "20261118")).then(() => true).catch(() => false)).toBe(false);
+    const writer = seedDb(join(root, "works", "b1", "source", "story", "memory.db"), 1);
+    const retry = await writeDailyDbSnapshots(root, day + 3_600_000);
+    expect(retry).toContain("wrote 1");
+    writer.close();
+    const snapshotFile = join(snapshotDir, "20261118", "works__b1__source__story__memory.db");
+    expect(await stat(snapshotFile).then(() => true).catch(() => false)).toBe(true);
+    // 快照目标位不留附属文件。
+    expect(await stat(snapshotFile + "-wal").then(() => true).catch(() => false)).toBe(false);
+    expect(await stat(snapshotFile + "-shm").then(() => true).catch(() => false)).toBe(false);
+    expect(await writeDailyDbSnapshots(root, day + 7_200_000)).toContain("skipped");
+    // 空日期目录：轮转时顺手清掉。
+    await mkdir(join(snapshotDir, "20261117"), { recursive: true });
+    await writeDailyDbSnapshots(root, day + 86_400_000);
+    expect(await stat(join(snapshotDir, "20261117")).then(() => true).catch(() => false)).toBe(false);
+  });
+
+  it("导出集成：滚动快照目录不进包、`.sqlite` 热 WAL 库快照化且附属不进包", async () => {
+    // 包根先有滚动快照目录（旧形态第二次导出起每包多带最近两日全部用户库）。
+    const rolling = join(root, ".inkos", "backups", "db-snapshots", "20261118", "works__b1__source__story__memory.db");
+    const rollingWriter = seedDb(rolling, 2);
+    rollingWriter.close();
+    await mkdir(join(root, ".inkos", "asset-library"), { recursive: true });
+    await writeFile(join(root, ".inkos", "asset-library", "data.json"), '{"a":1}');
+    // 热 WAL 的 harness.sqlite（WAL 模式用户库）。
+    const harness = join(root, ".inkos", "harness.sqlite");
+    const writer = new DatabaseSync(harness);
+    writer.exec("PRAGMA journal_mode = WAL");
+    writer.exec("PRAGMA wal_autocheckpoint = 0");
+    writer.exec("CREATE TABLE t (v TEXT NOT NULL);");
+    const insert = writer.prepare("INSERT INTO t (v) VALUES (?)");
+    for (let i = 0; i < 8; i += 1) insert.run(`h-${i}`);
+
+    const app = createStudioServer({} as never, root);
+    const response = await app.request("/api/v1/backup/export");
+    expect(response.status).toBe(200);
+    const { entries } = untar(Buffer.from(await response.arrayBuffer()));
+    const names = entries.map((item) => item.name);
+    expect(names.some((name) => name.includes("/.inkos/backups/"))).toBe(false);
+    expect(names).toContain("inkos-backup/.inkos/asset-library/data.json");
+    expect(names).toContain("inkos-backup/.inkos/harness.sqlite");
+    expect(names.some((name) => name.includes("harness.sqlite-wal") || name.includes("harness.sqlite-shm"))).toBe(false);
+    const packaged = entries.find((item) => item.name === "inkos-backup/.inkos/harness.sqlite")!;
+    const extracted = join(root, "harness-extracted.sqlite");
+    await writeFile(extracted, packaged.bytes);
+    const check = new DatabaseSync(extracted, { readOnly: true });
+    expect((check.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n).toBe(8);
+    check.close();
     writer.close();
   });
 });

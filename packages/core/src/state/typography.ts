@@ -112,48 +112,48 @@ export function buildEpubStyleCss(t: TypographyTokens): string {
 
 export const EPUB_STYLE_CSS = buildEpubStyleCss(TYPOGRAPHY_TOKENS);
 
-function formatCssStringLiteral(value: string): string {
-  const cleaned = value.replaceAll("\r", "").replaceAll("\n", "");
-  const escaped = cleaned.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  return `"${escaped}"`;
-}
-
 /**
- * 将页眉模板编译为 CSS Paged Media `@top-center { content: ... }` 表达式：
- * `{chapter}` 展开为无引号的 `string(chapter-title)`，静态片段转义为 CSS 字符串
- * 字面量，避免引号包裹导致字面文本输出或注入。
- */
-function formatHeaderTemplateContent(template: string): string {
-  const parts = template.split("{chapter}");
-  const tokens: string[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
-    if (parts[i].length > 0) {
-      tokens.push(formatCssStringLiteral(parts[i]));
-    }
-    if (i < parts.length - 1) {
-      tokens.push("string(chapter-title)");
-    }
-  }
-  return tokens.length === 0 ? '""' : tokens.join(" ");
-}
-
-/**
- * 出稿 @page CSS 生成（R96 批一；1744 号修正 Paged Media 语法与命名页绑定；
- * 双端同构——engine-rs utils/export_draft.rs 持同款生成器，输出字节==共享
- * canonical 字段，漂移即红）。
+ * 页眉模板 → CSS `content` 值（R96 批一；双端同构——engine-rs
+ * utils/export_draft.rs `header_content_value` 同款，共享 golden
+ * headerContentVectors 双端同读钉定）。`{chapter}` 占位=命名串取值
+ * `string(chapter-title)`（章题 `string-set` 源）；占位外的字面文本转 CSS
+ * 字符串（转义面=JSON.stringify，与 Rust 镜像逐字节同构）；模板为空=
+ * `none`。
  *
- * Paged.js 约定：@page 页边距盒计数器（counter(page)）与命名字符串
- * `string(chapter-title)` 由引擎展开；章首页经 `.chapter-start{page:chapter-start}`
- * 绑定至命名页隐藏页眉只留页码。
+ * 1745 号勘误：旧形态把整段包进引号——`content:"string(content(chapter-
+ * title))"` 是合法的字符串字面量，页眉会原样显示这串文字而不是章题；且
+ * 命名串取值的参数位置写成了 `content(chapter-title)`（该参数是标识符）。
+ * 两处错误被 mock previewer 测试（只断言注入面）与双端同构字节钉一起放行。
+ */
+export function headerContentValue(template: string): string {
+  const parts: string[] = [];
+  template.split("{chapter}").forEach((literal, index) => {
+    if (index > 0) parts.push("string(chapter-title)");
+    if (literal.length > 0) parts.push(JSON.stringify(literal));
+  });
+  return parts.length === 0 ? "none" : parts.join(" ");
+}
+
+/**
+ * 出稿 @page CSS 生成（R96 批一；双端同构——engine-rs utils/export_draft.rs
+ * 持同款生成器，输出字节=共享 canonical 字段，漂移即红）。
+ *
+ * Paged.js 约定：@page 页边距盒计数器（counter(page)）由引擎展开；章首
+ * 页隐藏页眉只留页码——命名页 `chapter-start` 由章容器规则
+ * `.outdraft-chapter,.chapter{page:chapter-start}`（OutdraftPreview 帧面规则）
+ * 承载，`:first` 取每个命名页运行段的首页（Paged.js selectorsForPage 对
+ * 「命名页+:first」生成 `.pagedjs_<name>_first_page`，由 addPageAttributes
+ * 加在该运行段的首页上）。页名须落在章容器而不是章题上：Paged.js
+ * needsPageBreak 按命名页语义实现——相邻节点页名一变即强制分页，页名落在
+ * h1 上会让章题独占一页（真 Chromium 实测首页正文段落=0）。
  */
 export function buildPageCss(t: ExportDraftTokens): string {
-  const headerContent = formatHeaderTemplateContent(t.headerTemplate);
   const headerRule = t.hideHeaderOnChapterStart
-    ? ".chapter-start{page:chapter-start}@page chapter-start{@top-center{content:none}}"
+    ? `@page chapter-start:first{@top-center{content:none}}`
     : "";
   return [
     `@page{size:${t.pageSize};margin:${t.margin};`,
-    `@top-center{content:${headerContent}};`,
+    `@top-center{content:${headerContentValue(t.headerTemplate)}}`,
     `@bottom-center{content:counter(page)}}`,
     headerRule,
     `p{widows:${t.widows};orphans:${t.orphans}}`,

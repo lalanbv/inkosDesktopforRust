@@ -204,6 +204,7 @@ export { sanitizeErrorText, REDACTED, DEFAULT_MAX_ERROR_CHARS } from "./utils/sa
 export {
   parseEventSeq,
   decideStreamGap,
+  isServerSeqReset,
   STREAM_GAP_MESSAGE,
   streamGapLogLine,
   type StreamGapDecision,
@@ -268,6 +269,10 @@ export {
   isSqliteCorruptionMessage,
   DB_INTEGRITY_GUIDE_MESSAGE,
   isolatedDbPath,
+  SQLITE_MAIN_DB_EXTENSIONS,
+  isSqliteMainDbName,
+  isSqliteSidecarName,
+  isolateDerivedDb,
   type CorruptionAction,
   type DbKind,
 } from "./state/db-integrity.js";

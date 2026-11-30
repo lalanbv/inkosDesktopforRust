@@ -1,7 +1,7 @@
 import { fetchJson } from "../hooks/use-api";
 // R93/1734 号：SSE 缺口计算纯函数（core 浏览器安全子路径——客户端禁全
 // barrel，服务端导出会把 node:* 拖进打包图；1731 轮教训）。
-import { decideStreamGap, parseEventSeq } from "@actalk/inkos-core/state/stream-gap";
+import { decideStreamGap, isServerSeqReset, parseEventSeq } from "@actalk/inkos-core/state/stream-gap";
 import type { SessionResponse } from "../store/chat/types";
 
 export interface StudioEventStream {
@@ -54,6 +54,16 @@ export function subscribeStudioEvents(url = "/api/v1/events"): Subscription {
         // 只消费重连后首个 anchor（连接建立只发一次；同连接 anchor 不重判）。
         if (!current.reopenPending) return;
         current.reopenPending = false;
+        // 1745 号：公告号回退 = 服务端重启（序号进程内单调）——本端已见号属于
+        // 上一个进程的纪元，重置基线且不报缺口（状态由 onopen 的 replay 对齐）。
+        // 不重置则 max(已见, 已公告) 停在旧值，此后直到新序号超过它之前的真实
+        // 缺口全部漏判。
+        const seenBeforeReset = Math.max(current.lastSeenSeq, current.notifiedSeq);
+        if (isServerSeqReset(seenBeforeReset, announced)) {
+          current.lastSeenSeq = announced;
+          current.notifiedSeq = announced;
+          return;
+        }
         // 缺口差 = announced - max(已见帧号, 已公告基线)：已收帧可抵扣
         //（消费者监听过的类型），首 anchor 即基线（isFirstConnect 不提示）。
         const seen = Math.max(current.lastSeenSeq, current.notifiedSeq);

@@ -31,7 +31,7 @@
 import { copyFile, lstat, mkdir, readFile, readdir, rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
-import { writeTextAtomic } from "@actalk/inkos-core";
+import { writeTextAtomic, isSqliteMainDbName, isSqliteSidecarName } from "@actalk/inkos-core";
 import { appendTarEntry } from "../lib/tar-write.js";
 
 /** import 两段式共享执行体的结果：400 守卫，或 200 线格式（preview / ok+restored+snapshot）。 */
@@ -403,11 +403,9 @@ export async function runBackupImport(
       // 产物（自洽单文件），旧 -wal/-shm 残留会让下一次连接把陈旧日志恢复进
       // 新库（写回前清：写回后清存在连接窗口；与 Rust 写回循环同位同语义）。
       const targetName = target.split(/[\\/]/).pop() ?? "";
-      if (
-        targetName.endsWith(".db") &&
-        !targetName.endsWith(".db-wal") &&
-        !targetName.endsWith(".db-shm")
-      ) {
+      // 1745 号：主库判定走后缀集（`.db`/`.sqlite`/`.sqlite3`）——此前只认
+      // `.db`，`.inkos/harness.sqlite` 写回后旧附属文件照旧残留。
+      if (isSqliteMainDbName(targetName)) {
         await unlink(target + "-wal").catch(() => undefined);
         await unlink(target + "-shm").catch(() => undefined);
       }
@@ -488,12 +486,23 @@ export async function listBackupSnapshots(root: string): Promise<Array<{ name: s
 
 // ── R95/1733 号：SQLite 快照化备份与滚动库快照（Rust utils/db_snapshot.rs 镜像）──
 
-/** 判定文件名是否 sqlite 主库文件（`.db` 结尾且非 `-wal`/`-shm` 附属）。 */
+/** 判定文件名是否 sqlite 主库文件（后缀集 `.db`/`.sqlite`/`.sqlite3`，与 Rust 同集；1745 号）。 */
 export function isSqliteMainDb(fileName: string): boolean {
-  return fileName.endsWith(".db") && !fileName.endsWith(".db-wal") && !fileName.endsWith(".db-shm");
+  return isSqliteMainDbName(fileName);
 }
 
-/** 单库快照：源库在线备份 API → 目标单文件（只读连接；WAL 活跃下字节拷贝是撕裂拷贝）。 */
+/**
+ * `.inkos/` 下不进备份包的子项（与 Rust `is_excluded_inkos_child` 同规则；1745 号）：
+ * `secrets.json`（除非 includeSecrets）、`logs/`（R70 可再生诊断日志）、
+ * `backups/`（R95 滚动库快照——派生安全副本，进包=备份套备份）。
+ */
+export function isExcludedInkosChild(name: string, includeSecrets: boolean): boolean {
+  if (name === "secrets.json") return !includeSecrets;
+  return name === "logs" || name === "backups";
+}
+
+/** 单库快照：源库在线备份 API → 目标单文件（只读连接；WAL 活跃下字节拷贝是撕裂拷贝）。
+ *  快照目标自己不带附属文件（备份目标连接可能在目标位留下 -wal/-shm）。 */
 export async function snapshotSqliteDb(source: string, target: string): Promise<void> {
   const { mkdir } = await import("node:fs/promises");
   const { dirname } = await import("node:path");
@@ -504,6 +513,8 @@ export async function snapshotSqliteDb(source: string, target: string): Promise<
   } finally {
     sourceDb.close();
   }
+  await rm(target + "-wal", { force: true }).catch(() => undefined);
+  await rm(target + "-shm", { force: true }).catch(() => undefined);
 }
 
 async function walkDbFiles(dir: string, out: string[]): Promise<void> {
@@ -512,23 +523,25 @@ async function walkDbFiles(dir: string, out: string[]): Promise<void> {
     const path = join(dir, child.name);
     if (child.isDirectory()) {
       await walkDbFiles(path, out);
-    } else if (
-      child.name.endsWith(".db") ||
-      child.name.endsWith(".db-wal") ||
-      child.name.endsWith(".db-shm")
-    ) {
+    } else if (isSqliteMainDbName(child.name) || isSqliteSidecarName(child.name)) {
       out.push(path);
     }
   }
 }
 
 /**
- * 暂停写入 → 拷贝 → 校验（R95 批二/1735 号：backup() 不可用时的完整回退
- * 语义——v14 §3.4 施工图原文三步）。
+ * 暂停写入 → 拷贝 → **合并** → 校验（R95 批二/1735 号：backup() 不可用时的
+ * 完整回退语义——v14 §3.4 施工图原文三步；1745 号补合并步）。
  *
  * BEGIN IMMEDIATE 持源库写锁（其他写者被 busy_timeout 阻塞=「暂停写入」），
- * 拷贝主文件与附属文件，拷贝产物新连接 `quick_check` 校验；校验失败丢弃
- * 拷贝产物（保留 staging 原字节拷贝形态）并释放锁。返回是否拷贝成功。
+ * 拷贝主文件与附属文件（锁内拷贝=互相一致的一组），随后在**拷贝产物**上
+ * `wal_checkpoint(TRUNCATE)` 把 WAL 内容合并进拷贝主库并删掉拷贝的附属文件，
+ * 再用新连接 `quick_check` 校验；校验失败丢弃拷贝产物（保留 staging 原字节
+ * 拷贝形态）并释放锁。返回是否拷贝成功。
+ *
+ * 不做合并的旧形态：产物 = 主库 + WAL 三件，但 staging 扫描会在之后按遍历
+ * 顺序删掉刚拷的 `-wal`/`-shm`（结果取决于 readdir 顺序），还原写回也按主库
+ * 规则清附属文件——最终落地的主库丢掉最近事务，与校验通过时不是同一状态。
  */
 export async function copyWithPausedWrites(sourceDb: string, stagingDb: string): Promise<boolean> {
   let lockDb: DatabaseSync | null = null;
@@ -544,6 +557,30 @@ export async function copyWithPausedWrites(sourceDb: string, stagingDb: string):
         await copyFile(sidecar, stagingDb + suffix).catch(() => undefined);
       }
     }
+  } catch {
+    try {
+      lockDb?.exec("ROLLBACK");
+    } catch { /* 事务可能未开启 */ }
+    lockDb?.close();
+    lockDb = null;
+    await rm(stagingDb + "-wal", { force: true }).catch(() => undefined);
+    await rm(stagingDb + "-shm", { force: true }).catch(() => undefined);
+    return false;
+  }
+  try {
+    lockDb?.exec("ROLLBACK");
+  } catch { /* 事务可能未开启 */ }
+  lockDb?.close();
+  lockDb = null;
+  // 锁外合并：在拷贝产物上 checkpoint，产物成为自洽单文件。拷来的 -shm 是源库
+  // 进程的共享内存快照，不信任——删掉强制按 WAL 重建 wal-index。
+  try {
+    await rm(stagingDb + "-shm", { force: true });
+    const merged = new DatabaseSync(stagingDb);
+    merged.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    merged.close();
+    await rm(stagingDb + "-wal", { force: true });
+    await rm(stagingDb + "-shm", { force: true });
     const check = new DatabaseSync(stagingDb, { readOnly: true });
     const row = check.prepare("PRAGMA quick_check").get() as { quick_check?: string };
     check.close();
@@ -554,11 +591,6 @@ export async function copyWithPausedWrites(sourceDb: string, stagingDb: string):
     await rm(stagingDb + "-wal", { force: true }).catch(() => undefined);
     await rm(stagingDb + "-shm", { force: true }).catch(() => undefined);
     return false;
-  } finally {
-    try {
-      lockDb?.exec("ROLLBACK");
-    } catch { /* 事务可能未开启 */ }
-    lockDb?.close();
   }
 }
 
@@ -586,16 +618,17 @@ export async function snapshotStagingDatabases(
   const backupAvailable = deps?.backupAvailable ?? typeof sqliteBackup === "function";
   for (const stagingDb of files) {
     const fileName = stagingDb.split(/[\\/]/).pop() ?? "";
-    if (!isSqliteMainDb(fileName)) {
+    if (isSqliteSidecarName(fileName)) {
       await rm(stagingDb, { force: true }).catch(() => undefined);
       dropped += 1;
       continue;
     }
+    if (!isSqliteMainDb(fileName)) continue;
     const relative = stagingDb.slice(staging.length + 1);
     const sourceDb = join(root, relative);
     if (!await stat(sourceDb).then(() => true).catch(() => false)) continue;
     if (!backupAvailable) {
-      // 回退语义：暂停写入→拷贝→校验；失败保留原字节拷贝（不阻断导出）
+      // 回退语义：暂停写入→拷贝→合并→校验；失败保留原字节拷贝（不阻断导出）
       if (await copyWithPausedWrites(sourceDb, stagingDb)) fallbackCopied += 1;
       continue;
     }
@@ -641,13 +674,16 @@ export const DB_SNAPSHOT_KEEP = 2;
 
 /**
  * 每日至多一次的滚动快照：`.inkos/backups/db-snapshots/<YYYYMMDD>/<slug>.db`。
- * 当日目录已存在 → 跳过；写完按目录名保留最近两份。返回诊断描述。
+ * 当日目录**已有快照文件** → 跳过；写完按目录名保留最近两份。返回诊断描述。
+ *
+ * 1745 号（与 Rust 同步）：「当日已完成」的判据是目录里有快照，不是目录存在
+ * ——零写入即撤掉当日目录，同日后续导出可重试。
  */
 export async function writeDailyDbSnapshots(root: string, nowMs: number): Promise<string> {
   const dir = join(root, ".inkos", "backups", "db-snapshots");
   const today = utcDateCompact(nowMs);
   const todayDir = join(dir, today);
-  if (await stat(todayDir).then(() => true).catch(() => false)) {
+  if (await dirHasFiles(todayDir)) {
     return `db-snapshots ${today}: skipped (snapshot for today already exists)`;
   }
   await mkdir(todayDir, { recursive: true });
@@ -664,19 +700,38 @@ export async function writeDailyDbSnapshots(root: string, nowMs: number): Promis
       await rm(target, { force: true }).catch(() => undefined);
     }
   }
-  const dayDirs = (await readdir(dir).catch(() => []))
-    .filter((name) => /^\d{8}$/.test(name))
-    .sort();
-  const keepCount = Math.max(0, dayDirs.length - DB_SNAPSHOT_KEEP);
+  if (written === 0) {
+    // 没有产出快照：撤掉当日目录，同日后续导出可重试。
+    await rm(todayDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+  // 保留最近两份（目录名即日期序；空日期目录=零写入残留，顺手清掉不占名额）
+  const withFiles: string[] = [];
+  for (const name of (await readdir(dir).catch(() => [])).filter((n) => /^\d{8}$/.test(n)).sort()) {
+    if (await dirHasFiles(join(dir, name))) withFiles.push(name);
+    else await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined);
+  }
+  const keepCount = Math.max(0, withFiles.length - DB_SNAPSHOT_KEEP);
   let removed = 0;
-  for (const stale of dayDirs.slice(0, keepCount)) {
+  for (const stale of withFiles.slice(0, keepCount)) {
     if (await rm(join(dir, stale), { recursive: true }).then(() => true).catch(() => false)) removed += 1;
   }
-  const base = `db-snapshots ${today}: wrote ${written} (failed ${failed}), rotated ${removed} old`;
+  const base = written === 0 && failed === 0
+    ? `db-snapshots ${today}: no user databases to snapshot`
+    : `db-snapshots ${today}: wrote ${written} (failed ${failed}), rotated ${removed} old`;
   // R95 批二/1735 号：滚动快照目录体积守卫（告警不阻断）。
   const dirBytes = await dirTotalBytes(dir);
   const warning = sizeWarnLine(dirBytes, DB_SNAPSHOT_WARN_BYTES, "db-snapshots dir");
   return warning ? base + " | " + warning : base;
+}
+
+/** 目录存在且至少含一个常规文件。 */
+async function dirHasFiles(dir: string): Promise<boolean> {
+  const entries = await readdir(dir).catch(() => null);
+  if (!entries) return false;
+  for (const name of entries) {
+    if (await stat(join(dir, name)).then((s) => s.isFile()).catch(() => false)) return true;
+  }
+  return false;
 }
 
 async function dirTotalBytes(dir: string): Promise<number> {

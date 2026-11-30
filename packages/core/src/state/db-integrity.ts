@@ -19,6 +19,8 @@
  * → 引导恢复（不自动修，明确文案指向备份恢复）。
  */
 
+import { renameSync } from "node:fs";
+
 export type DbKind =
   | "user-play"
   | "user-memory"
@@ -85,4 +87,50 @@ export function isSqliteCorruptionMessage(message: string): boolean {
   return ["corrupt", "malformed", "not a database", "encrypted"].some((needle) =>
     lower.includes(needle),
   );
+}
+
+// ── 1745 号：SQLite 主库按后缀集识别（与 Rust db_snapshot 同集）────────────
+//
+// 只认 `.db` 时 `<root>/.inkos/harness.sqlite`（创作片段存储，WAL 模式）在备份
+// 快照化与还原清附属两处都漏网。附属文件形态恒为 `<主库名>-wal`/`<主库名>-shm`。
+
+/** SQLite 主库文件后缀集。 */
+export const SQLITE_MAIN_DB_EXTENSIONS: readonly string[] = [".db", ".sqlite", ".sqlite3"];
+
+/** 文件名是否 sqlite 主库文件（后缀集内，大小写不敏感）。 */
+export function isSqliteMainDbName(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return SQLITE_MAIN_DB_EXTENSIONS.some((suffix) => lower.endsWith(suffix));
+}
+
+/** 文件名是否 sqlite 附属文件（`<主库名>-wal` / `<主库名>-shm`）。 */
+export function isSqliteSidecarName(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  const base = lower.endsWith("-wal")
+    ? lower.slice(0, -4)
+    : lower.endsWith("-shm")
+      ? lower.slice(0, -4)
+      : null;
+  return base !== null && isSqliteMainDbName(base);
+}
+
+/**
+ * 派生库隔离：把库文件与附属（-wal/-shm）改名 `corrupt-<毫秒>`（隔离不删除）。
+ * 返回首个成功隔离的旧名（诊断用）；全部不存在/改名失败返回 null。
+ * 与 Rust isolate_derived_db 同形。
+ */
+export function isolateDerivedDb(dbPath: string, nowMs: number): string | null {
+  const stamp = isolatedDbPath(dbPath, nowMs);
+  let first: string | null = null;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const source = dbPath + suffix;
+    const isolated = stamp + suffix;
+    try {
+      renameSync(source, isolated);
+      if (first === null) first = isolated;
+    } catch {
+      /* 不存在或无法改名 */
+    }
+  }
+  return first;
 }

@@ -3,11 +3,32 @@ import { join } from "node:path";
 import { safeChildPath } from "../utils/path-safety.js";
 import { toPosixPath } from "../utils/posix-path.js";
 import { MaterialAssetSchema, type MaterialAsset, type MaterialPurpose } from "./ingest.js";
+import { isolateDerivedDb, isSqliteCorruptionMessage } from "../state/db-integrity.js";
 import {
   LocalSearchIndex,
   splitMarkdownForSearch,
   type SearchDocument,
 } from "../retrieval/local-search.js";
+
+/**
+ * 派生索引「打开即检」（1745 号；与 Rust `LocalSearchIndex::open_derived_with_isolation`
+ * 同语义）。打开失败且错误属损坏类（file is not a database / disk image is
+ * malformed …）→ 旧库连同附属改名 `<原名>.corrupt-<毫秒>`（隔离不删除）后重开；
+ * 非损坏类失败（锁竞争 / IO / 权限 …）原样抛出——库是健康的。返回实际可用的索引
+ * 与隔离诊断（未隔离时 null）。
+ */
+export function openRetrievalIndexWithIsolation(
+  dbPath: string,
+  nowMs: number = Date.now(),
+): { index: LocalSearchIndex; isolated: string | null; error: string | null } {
+  try {
+    return { index: new LocalSearchIndex(dbPath), isolated: null, error: null };
+  } catch (error) {
+    if (!isSqliteCorruptionMessage(String(error))) throw error;
+    const isolated = isolateDerivedDb(dbPath, nowMs);
+    return { index: new LocalSearchIndex(dbPath), isolated, error: String(error) };
+  }
+}
 
 export interface RetrieveMaterialsInput {
   readonly query: string;
@@ -64,7 +85,18 @@ export async function retrieveMaterials(
     });
   }
 
-  const searchIndex = new LocalSearchIndex(join(projectRoot, ".inkos", "retrieval.db"));
+  // 1745 号（与 Rust LocalSearchIndex::open_derived_with_isolation 同语义）：
+  // `.inkos/retrieval.db` 是派生索引——打开失败且属**损坏类**才隔离重建（旧库
+  // 连同附属改名 corrupt-<毫秒>，隔离不删除；重建由下方 replaceScope 完成）。
+  // 非损坏类失败原样抛出（库是健康的，隔离=丢掉整本多作用域索引）。TS 腿此前
+  // 没有任何处置：真损坏时每次检索都抛，自愈面缺失。
+  const opened = openRetrievalIndexWithIsolation(join(projectRoot, ".inkos", "retrieval.db"));
+  const searchIndex = opened.index;
+  if (opened.isolated !== null || opened.error !== null) {
+    console.warn(
+      `[core] retrieval.db 损坏：旧库已隔离并重建（派生库，重建不丢用户数据）: ${opened.isolated ?? "隔离失败"} (${opened.error ?? ""})`,
+    );
+  }
   try {
     searchIndex.replaceScope(MATERIAL_SCOPE, documents);
     const limit = normalizeLimit(input.limit);

@@ -40,6 +40,16 @@ pub fn size_warn_line(total_bytes: u64, threshold_bytes: u64, subject: &str) -> 
     ))
 }
 
+/// 目录存在且至少含一个常规文件（递归；滚动快照目录只有一层文件）。
+fn dir_has_files(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().is_file())
+}
+
 /// 目录递归字节统计（滚动快照守卫用；IO 失败条目按 0 计）。
 fn dir_total_bytes(dir: &Path) -> u64 {
     let mut total = 0u64;
@@ -57,35 +67,71 @@ fn dir_total_bytes(dir: &Path) -> u64 {
     total
 }
 
+/// SQLite 主库文件后缀集（1745 号）：`.db` / `.sqlite` / `.sqlite3`。
+/// 只认 `.db` 时 `<root>/.inkos/harness.sqlite`（创作片段存储，WAL 模式）漏网——
+/// 导出以字节拷贝三件套（主库 + `-wal` + `-shm`）进包，还原也不清目标位旧附属
+/// 文件（R95 的两项修复对它都不生效）。附属文件形态恒为 `<主库名>-wal` /
+/// `<主库名>-shm`，按主库名后缀判。
+pub const SQLITE_MAIN_DB_EXTENSIONS: [&str; 3] = [".db", ".sqlite", ".sqlite3"];
+
+/// 判定文件名是否 sqlite 主库文件（后缀集内，大小写不敏感）。
+pub fn is_sqlite_main_db(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    SQLITE_MAIN_DB_EXTENSIONS
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
+/// 判定文件名是否 sqlite 附属文件（`<主库名>-wal` / `<主库名>-shm`，主库名在
+/// 后缀集内）。
+pub fn is_sqlite_sidecar(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower
+        .strip_suffix("-wal")
+        .or_else(|| lower.strip_suffix("-shm"))
+        .is_some_and(is_sqlite_main_db)
+}
+
 /// 单库快照：源库在线备份 API → 目标单文件（WAL 内容随备份读出，
 /// 目标自洽——全新连接 quick_check 可过）。
+///
+/// 快照目标自己不带附属文件：源库页 1 带 WAL 标志，备份目标连接可能在目标位
+/// 留下 `-wal`/`-shm`（实测热源库下滚动快照目录残留）——连接全部关闭后清掉，
+/// 保证「快照产物 = 自洽单文件」对调用方成立（1745 号）。
 pub fn snapshot_sqlite_db(source: &Path, target: &Path) -> rusqlite::Result<()> {
     if let Some(parent) = target.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let src = open_readonly(source)?;
-    let mut dst = rusqlite::Connection::open(target)?;
-    let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
-    backup.run_to_completion(64, Duration::from_millis(5), None)?;
-    Ok(())
+    // 显式声明连接关闭顺序：backup → 目标 → 源，返回前全部关闭（后续清附属文件
+    // 时目标位已无连接）。
+    let result = (|| -> rusqlite::Result<()> {
+        let src = open_readonly(source)?;
+        let mut dst = rusqlite::Connection::open(target)?;
+        let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+        backup.run_to_completion(64, Duration::from_millis(5), None)?;
+        drop(backup);
+        drop(dst);
+        drop(src);
+        Ok(())
+    })();
+    if result.is_ok() {
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", target.to_string_lossy()));
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+    result
 }
 
 fn open_readonly(source: &Path) -> rusqlite::Result<rusqlite::Connection> {
     rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
-/// 判定路径是否为 sqlite 主库文件（`.db` 结尾且不是 `-wal`/`-shm` 附属）。
-/// 附属文件名形态是 `<库名>.db-wal`/`<库名>.db-shm`（`.db` 结尾判定会误中
-/// `-wal`/`-shm`——它们的名字以 `-wal`/`-shm` 结尾而非 `.db`，此处用
-/// ends_with(".db") 已可区分；防御性保留双判）。
-pub fn is_sqlite_main_db(file_name: &str) -> bool {
-    file_name.ends_with(".db") && !file_name.ends_with(".db-wal") && !file_name.ends_with(".db-shm")
-}
-
-/// staging 后处理：对 staging 内每个 `.db` 主库文件，用源树对应文件
-/// （staging 结构镜像项目根）走在线备份 API 覆盖字节拷贝产物；同时剔除
-/// staging 内的 `*.db-wal`/`*.db-shm`（快照产物自洽，附属文件带进包只会
-/// 在还原时把旧日志混进新库）。返回（快照成功数, 剔除附属文件数）。
+/// staging 后处理：对 staging 内每个 sqlite 主库文件（后缀集见
+/// [`SQLITE_MAIN_DB_EXTENSIONS`]），用源树对应文件（staging 结构镜像项目根）
+/// 走在线备份 API 覆盖字节拷贝产物；同时剔除附属文件 `*-wal`/`*-shm`（快照
+/// 产物自洽，附属文件带进包只会在还原时把旧日志混进新库）。返回（快照成功数,
+/// 剔除附属文件数）。
 pub fn snapshot_staging_databases(root: &Path, staging: &Path) -> std::io::Result<(usize, usize)> {
     let mut snapshotted = 0usize;
     let mut dropped = 0usize;
@@ -96,10 +142,13 @@ pub fn snapshot_staging_databases(root: &Path, staging: &Path) -> std::io::Resul
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if !is_sqlite_main_db(&file_name) {
+        if is_sqlite_sidecar(&file_name) {
             // 附属文件（-wal/-shm）：从包里剔除
             let _ = std::fs::remove_file(&staging_db);
             dropped += 1;
+            continue;
+        }
+        if !is_sqlite_main_db(&file_name) {
             continue;
         }
         let relative = staging_db
@@ -126,7 +175,7 @@ fn collect_main_db_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<
             collect_main_db_files(&path, out)?;
         } else {
             let name = child.file_name().to_string_lossy().to_string();
-            if name.ends_with(".db") || name.ends_with(".db-wal") || name.ends_with(".db-shm") {
+            if is_sqlite_main_db(&name) || is_sqlite_sidecar(&name) {
                 out.push(path);
             }
         }
@@ -183,13 +232,18 @@ pub fn utc_date_compact(now_ms: u64) -> String {
 }
 
 /// 每日至多一次的滚动快照：`.inkos/backups/db-snapshots/<YYYYMMDD>/<slug>.db`。
-/// 当日目录已存在（已有快照）→ 跳过；写完按目录名（日期序）保留最近
+/// 当日目录**已有快照文件** → 跳过；写完按目录名（日期序）保留最近
 /// [`DB_SNAPSHOT_KEEP`] 份。返回诊断描述（写了几份/跳过/删除几份旧档）。
+///
+/// 1745 号：「当日已完成」的判据是目录里有快照，而不是目录存在——此前目录
+/// 一建出来就算完成：当日首次导出时还没有用户库（或全部快照失败）会留下
+/// 空目录，之后同日再导出恒「skipped」，当天新建的库永远拿不到快照。现
+/// 零写入即撤掉当日目录，后续导出可重试。
 pub fn write_daily_db_snapshots(root: &Path, now_ms: u64) -> std::io::Result<String> {
     let dir = root.join(".inkos").join("backups").join("db-snapshots");
     let today = utc_date_compact(now_ms);
     let today_dir = dir.join(&today);
-    if today_dir.is_dir() {
+    if dir_has_files(&today_dir) {
         return Ok(format!(
             "db-snapshots {today}: skipped (snapshot for today already exists)"
         ));
@@ -212,13 +266,26 @@ pub fn write_daily_db_snapshots(root: &Path, now_ms: u64) -> std::io::Result<Str
             let _ = std::fs::remove_file(&target);
         }
     }
-    // 保留最近 DB_SNAPSHOT_KEEP 份（目录名即日期序）
+    if written == 0 {
+        // 没有产出快照：撤掉当日目录，同日后续导出可重试（空目录不占「当日已完成」）。
+        let _ = std::fs::remove_dir(&today_dir);
+    }
+    // 保留最近 DB_SNAPSHOT_KEEP 份（目录名即日期序；只计有快照的日期——空日期
+    // 目录是零写入残留，顺手清掉，不占保留名额）
     let mut day_dirs: Vec<String> = std::fs::read_dir(&dir)?
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().to_str().map(String::from))
         .filter(|name| name.len() == 8 && name.chars().all(|c| c.is_ascii_digit()))
         .collect();
     day_dirs.sort();
+    day_dirs.retain(|name| {
+        if dir_has_files(&dir.join(name)) {
+            true
+        } else {
+            let _ = std::fs::remove_dir(dir.join(name));
+            false
+        }
+    });
     let keep = day_dirs.len().saturating_sub(DB_SNAPSHOT_KEEP);
     let mut removed = 0usize;
     for stale in day_dirs.iter().take(keep) {
@@ -226,8 +293,11 @@ pub fn write_daily_db_snapshots(root: &Path, now_ms: u64) -> std::io::Result<Str
             removed += 1;
         }
     }
-    let mut base =
-        format!("db-snapshots {today}: wrote {written} (failed {failed}), rotated {removed} old");
+    let mut base = if written == 0 && failed == 0 {
+        format!("db-snapshots {today}: no user databases to snapshot")
+    } else {
+        format!("db-snapshots {today}: wrote {written} (failed {failed}), rotated {removed} old")
+    };
     // R95 批二/1735 号：滚动快照目录体积守卫（告警不阻断）。
     if let Some(warning) = size_warn_line(
         dir_total_bytes(&dir),
@@ -244,17 +314,13 @@ pub fn write_daily_db_snapshots(root: &Path, now_ms: u64) -> std::io::Result<Str
 mod tests {
     use super::*;
 
-    fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "r95-snap-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp");
-        dir
+    /// 临时根（RAII）。1745 号：旧夹具以「pid + 纳秒时间戳」命名——macOS 墙钟
+    /// 只到微秒级，并行用例同瞬间启动拿到同一个根互相干扰（轮转测试间歇报
+    /// 「skipped」即此因）；`tempdir` 由系统保证唯一，离开作用域自动清理。
+    fn temp_dir() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().to_path_buf();
+        (dir, path)
     }
 
     fn seed_db(path: &Path, rows: usize) {
@@ -278,7 +344,7 @@ mod tests {
 
     #[test]
     fn snapshot_produces_single_selfcontained_file() {
-        let dir = temp_dir();
+        let (_guard, dir) = temp_dir();
         let source = dir.join("src").join("x.db");
         seed_db(&source, 7);
         let target = dir.join("dst").join("x.db");
@@ -307,11 +373,12 @@ mod tests {
             .expect("quick_check");
         assert_eq!(check, "ok");
         std::fs::remove_dir_all(&dir).ok();
+        drop(_guard);
     }
 
     #[test]
     fn staging_pass_snapshots_dbs_and_drops_sidecars() {
-        let dir = temp_dir();
+        let (_guard, dir) = temp_dir();
         let root = dir.join("root");
         let staging = dir.join("staging");
         seed_db(
@@ -360,11 +427,12 @@ mod tests {
             .expect("count");
         assert_eq!(count, 3, "快照替换后行数与源一致");
         std::fs::remove_dir_all(&dir).ok();
+        drop(_guard);
     }
 
     #[test]
     fn daily_snapshots_write_rotate_and_skip_same_day() {
-        let dir = temp_dir();
+        let (_guard, dir) = temp_dir();
         let root = dir.join("root");
         seed_db(
             &root
@@ -412,6 +480,7 @@ mod tests {
         assert!(snapshot_dir.join("20261119").is_dir());
         assert!(snapshot_dir.join("20261120").is_dir());
         std::fs::remove_dir_all(&dir).ok();
+        drop(_guard);
     }
 
     #[test]
@@ -433,5 +502,139 @@ mod tests {
         assert!(is_sqlite_main_db("memory.db"));
         assert!(!is_sqlite_main_db("play.db-wal"));
         assert!(!is_sqlite_main_db("memory.db-shm"));
+    }
+
+    /// 1745 号：后缀集覆盖 `.inkos/harness.sqlite`（WAL 模式用户库）及其附属文件
+    /// ——只认 `.db` 时它连同 `-wal`/`-shm` 以字节拷贝三件套进包。
+    #[test]
+    fn sqlite_suffix_set_covers_harness_sqlite_and_sidecars() {
+        for main in ["harness.sqlite", "x.sqlite3", "HARNESS.SQLite"] {
+            assert!(is_sqlite_main_db(main), "{main} 须判为主库");
+        }
+        assert!(is_sqlite_sidecar("harness.sqlite-wal"));
+        assert!(is_sqlite_sidecar("harness.sqlite-shm"));
+        assert!(is_sqlite_sidecar("memory.db-wal"));
+        assert!(!is_sqlite_sidecar("harness.sqlite"), "主库不是附属文件");
+        assert!(
+            !is_sqlite_sidecar("notes-wal") && !is_sqlite_main_db("chapter.md"),
+            "非 sqlite 文件不参与"
+        );
+    }
+
+    /// 1745 号：staging 后处理对 `.sqlite` 主库做在线快照、剔除其附属文件
+    ///（旧形态只认 `.db`——harness.sqlite 三件套原样进包）。
+    #[test]
+    fn staging_pass_snapshots_sqlite_suffix_db_and_drops_its_sidecars() {
+        let (_guard, dir) = temp_dir();
+        let root = dir.join("root");
+        let staging = dir.join("staging");
+        let source = root.join(".inkos").join("harness.sqlite");
+        seed_db(&source, 5);
+        let staging_db = staging.join(".inkos").join("harness.sqlite");
+        std::fs::create_dir_all(staging_db.parent().expect("parent")).expect("mkdir");
+        std::fs::copy(&source, &staging_db).expect("copy");
+        std::fs::write(staging_db.with_file_name("harness.sqlite-wal"), b"stale").expect("wal");
+        std::fs::write(staging_db.with_file_name("harness.sqlite-shm"), b"stale").expect("shm");
+
+        let (snapshotted, dropped) = snapshot_staging_databases(&root, &staging).expect("pass");
+        assert_eq!(snapshotted, 1, ".sqlite 主库须被快照替换");
+        assert_eq!(dropped, 2, ".sqlite 的 wal/shm 须被剔除");
+        assert!(!staging_db.with_file_name("harness.sqlite-wal").exists());
+        assert!(!staging_db.with_file_name("harness.sqlite-shm").exists());
+        let conn = rusqlite::Connection::open_with_flags(
+            &staging_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("reopen");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(count, 5);
+        std::fs::remove_dir_all(&dir).ok();
+        drop(_guard);
+    }
+
+    /// 1745 号：「当日已完成」的判据是目录里有快照，不是目录存在——首次导出
+    /// 时还没有用户库 / 全部快照失败，同日后续导出必须能补上（旧形态恒 skipped）。
+    #[test]
+    fn daily_snapshots_retry_when_first_run_wrote_nothing() {
+        let (_guard, dir) = temp_dir();
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        let day_ms = 1_795_000_000_000u64;
+
+        // ① 当时没有用户库：不占当日
+        let message = write_daily_db_snapshots(&root, day_ms).expect("no dbs");
+        assert!(message.contains("no user databases"), "{message}");
+        assert!(
+            !root.join(".inkos/backups/db-snapshots/20261118").exists(),
+            "零写入不得留下当日目录"
+        );
+
+        // ② 同日稍后有了库：照常写入
+        seed_db(
+            &root
+                .join("works")
+                .join("b1")
+                .join("source")
+                .join("story")
+                .join("memory.db"),
+            1,
+        );
+        let message = write_daily_db_snapshots(&root, day_ms + 3_600_000).expect("retry");
+        assert!(message.contains("wrote 1"), "同日须能补上快照: {message}");
+        assert!(root
+            .join(".inkos/backups/db-snapshots/20261118/works__b1__source__story__memory.db")
+            .is_file());
+
+        // ③ 已有快照 → 同日跳过
+        let message = write_daily_db_snapshots(&root, day_ms + 7_200_000).expect("skip");
+        assert!(message.contains("skipped"), "{message}");
+
+        // ④ 空的日期目录不占保留名额（轮转只计有快照的日期）
+        std::fs::create_dir_all(root.join(".inkos/backups/db-snapshots/20261117")).expect("empty");
+        write_daily_db_snapshots(&root, day_ms + 86_400_000).expect("day2");
+        assert!(
+            !root.join(".inkos/backups/db-snapshots/20261117").exists(),
+            "空目录不计入保留"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        drop(_guard);
+    }
+
+    /// 1745 号：快照目标位不留附属文件（快照产物 = 自洽单文件，对调用方成立）。
+    #[test]
+    fn snapshot_target_leaves_no_sidecars_next_to_product() {
+        let (_guard, dir) = temp_dir();
+        let source = dir.join("src").join("hot.db");
+        seed_db(&source, 2);
+        // 持有写连接让源库 WAL 活跃（事务只在 WAL 里）——热源库形态。
+        let holder = rusqlite::Connection::open(&source).expect("holder");
+        holder
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .expect("no autocheckpoint");
+        holder
+            .execute_batch("INSERT INTO t (v) VALUES ('hot-1');")
+            .expect("insert");
+        let target = dir.join("snap").join("hot.db");
+        snapshot_sqlite_db(&source, &target).expect("snapshot");
+        drop(holder);
+        assert!(target.is_file());
+        assert!(
+            !target.with_file_name("hot.db-wal").exists()
+                && !target.with_file_name("hot.db-shm").exists(),
+            "快照目标位不得残留附属文件"
+        );
+        let conn = rusqlite::Connection::open_with_flags(
+            &target,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("reopen");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(count, 3, "快照含 WAL 内未 checkpoint 的事务");
+        std::fs::remove_dir_all(&dir).ok();
+        drop(_guard);
     }
 }
