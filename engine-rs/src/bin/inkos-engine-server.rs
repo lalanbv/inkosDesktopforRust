@@ -298,6 +298,12 @@ async fn main() -> Result<(), std::io::Error> {
     let project_root = std::path::PathBuf::from(root_env.clone().unwrap_or_else(|| ".".into()));
     let _diag_log_guard =
         inkos_engine::utils::diag_log::init_from_env(root_env.as_deref().map(std::path::Path::new));
+    // R94 批一/1731 号：bin 入口崩溃钩子（674 号：只在 bin 装配，lib/bench
+    // 永不 set_hook）——可读 crash dump 落 <root>/.inkos/diagnostics/。
+    // 显式根缺失（duel/冒烟/开发直跑）不装配，不往 CWD 乱写。
+    if root_env.is_some() {
+        inkos_engine::utils::crash_hook::install(&project_root);
+    }
     tracing::info!(
         project_root = %project_root.display(),
         "inkos-engine-server 启动"

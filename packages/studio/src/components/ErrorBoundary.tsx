@@ -1,5 +1,6 @@
 import { Component } from "react";
 import type { ErrorInfo, ReactNode } from "react";
+import { reportRendererDiagnostic } from "../lib/renderer-diagnostics";
 
 interface ErrorBoundaryProps {
   readonly children: ReactNode;
@@ -25,6 +26,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   componentDidCatch(error: Error, info: ErrorInfo) {
     // 保留控制台现场供排障；通知中心等后续面可经 props 注入回调扩展。
     console.error("[InkOS] unhandled render error:", error, info.componentStack);
+    // R94 批一（1731 号）：渲染错误统一上报（壳内经自有命令 cmd_r94 转发/
+    // 回退腿 POST /api/v1/diagnostics/renderer；与根回调同签名去重收敛）。
+    reportRendererDiagnostic({
+      kind: "react-boundary",
+      message: error.message,
+      stack: error.stack,
+      componentStack: info.componentStack ?? undefined,
+    });
     // 705 验收临时诊断：组件栈直出错误卡（定位 Rust 引擎书详情崩溃源后移除）。
     this.setState({ componentStack: info.componentStack ?? undefined });
   }

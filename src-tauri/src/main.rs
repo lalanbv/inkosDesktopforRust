@@ -371,6 +371,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             cmd_get_launch_state,
             cmd_r91_exit_confirm,
+            cmd_r94_report_renderer_diagnostic,
             cmd_pick_project_dialog,
             cmd_open_plugin_manager,
             cmd_choose_project,
@@ -1097,6 +1098,32 @@ fn cmd_r91_exit_confirm(app: tauri::AppHandle) {
         flag.set();
     }
     app.exit(0);
+}
+
+/// R94 批一（1731 号）：渲染进程诊断上报——前端 reportRendererDiagnostic
+/// 经本命令转发。双落点：壳日志（tracing 一行，时间线面）+ app_data/
+/// diagnostics/renderer.log JSONL（结构化面，双腿同形态）。信封投影+脱敏
+/// +截断在写入面（observability::renderer_diagnostics）执行；非法信封记
+/// warn 不落盘。失败静默（诊断通道不得产生新错误）。
+#[tauri::command]
+fn cmd_r94_report_renderer_diagnostic(app: tauri::AppHandle, report: String) {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map(|p| p.join("diagnostics"))
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join(config::APP_DATA_DIR_NAME)
+                .join("diagnostics")
+        });
+    match inkos_desktop::observability::renderer_diagnostics::append_renderer_diagnostic(
+        &dir, &report,
+    ) {
+        Ok(line) => tracing::warn!(target: "renderer_diagnostic", "{line}"),
+        Err(error) => {
+            tracing::warn!("渲染进程诊断落盘失败: {error}");
+        }
+    }
 }
 
 #[tauri::command]

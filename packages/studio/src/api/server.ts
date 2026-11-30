@@ -217,6 +217,7 @@ import {
   TimelineSchema,
   isValidSeriesId,
   parseSeriesCanonFile,
+  sanitizeErrorText,
   writeTextAtomic,
 } from "@actalk/inkos-core";
 import { parsePendingHooks } from "../lib/truth-display.js";
@@ -228,7 +229,7 @@ import { BranchTargetNotFoundError, branchBookSession, deriveSessionBranchPoints
 import { normalizeTrashRetentionDays } from "@actalk/inkos-core";
 import { analyzeSensitiveWords } from "@actalk/inkos-core";
 import { BUILTIN_PROMPT_PACKS, BUILTIN_PROMPTS } from "@actalk/inkos-core/prompts/builtin-prompts-data";
-import { access, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
+import { access, appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
 import { listBackupSnapshots, runBackupImport, runBackupRollback } from "./backup-snapshot.js";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -10475,7 +10476,110 @@ function yamlScalar(value: unknown): string {
     return c.json({ assetRef, rev });
   });
 
+  // R94 批一（1731 号）：渲染进程诊断端点（双腿同路径）。回退腿（浏览器）与
+  // 壳 cmd_r94_report_renderer_diagnostic 的上游落点：<root>/.inkos/diagnostics/
+  // renderer.log JSONL。信封投影 + 逐字段截断 + R92 脱敏在写盘前执行（不信任
+  // 传输层，哨兵测试钉住写盘行不含密钥）。
+  app.post("/api/v1/diagnostics/renderer", async (c) => {
+    const raw: unknown = await c.req.json().catch(() => undefined);
+    const projected = projectRendererDiagnosticReport(raw);
+    if (!projected) {
+      return c.json(
+        { error: { code: "INVALID_REPORT", message: "invalid renderer diagnostic report" } },
+        400,
+      );
+    }
+    try {
+      const logPath = join(root, ".inkos", "diagnostics", "renderer.log");
+      await appendRendererDiagnosticLine(logPath, projected);
+    } catch (error) {
+      const reason = "[studio] renderer diagnostic write failed: " + String(error);
+      console.warn(reason);
+      return c.json({ ok: false }, 500);
+    }
+    return c.json({ ok: true });
+  });
+
   return app;
+}
+
+// --- R94 渲染进程诊断（1731 号）---
+
+const RENDERER_DIAGNOSTIC_KINDS_SERVER: readonly string[] = [
+  "window-error",
+  "unhandled-rejection",
+  "react-uncaught",
+  "react-caught",
+  "react-recoverable",
+  "react-boundary",
+];
+
+/** 单字段截断上限（与前端 RENDERER_FIELD_MAX_CHARS、Rust 腿、壳命令同值）。 */
+export const RENDERER_DIAG_FIELD_MAX_CHARS = 8000;
+/** renderer.log 单文件上限；超过轮转为 renderer.log.1（单代保留，磁盘 ~2 MiB 有界）。 */
+export const RENDERER_DIAG_LOG_MAX_BYTES = 1024 * 1024;
+
+export interface ProjectedRendererDiagnostic {
+  readonly ts: number;
+  readonly kind: string;
+  readonly message: string;
+  readonly route: string;
+  readonly sessionId: string;
+  readonly appVersion: string;
+  readonly userAgent: string;
+  readonly stack?: string;
+  readonly componentStack?: string;
+}
+
+/**
+ * 信封投影：kind 白名单 + message 必填非空字符串，未知键一律丢弃（日志行是
+ * 结构化面，不收垃圾）；逐字段 sanitizeErrorText + 截断在投影时执行。
+ */
+export function projectRendererDiagnosticReport(raw: unknown): ProjectedRendererDiagnostic | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const body = raw as Record<string, unknown>;
+  const kind = body.kind;
+  if (typeof kind !== "string" || !RENDERER_DIAGNOSTIC_KINDS_SERVER.includes(kind)) return null;
+  if (typeof body.message !== "string" || body.message.length === 0) return null;
+  const ts =
+    typeof body.ts === "number" && Number.isFinite(body.ts) && body.ts > 0
+      ? Math.floor(body.ts)
+      : Date.now();
+  const asText = (value: unknown): string | null =>
+    typeof value === "string" && value.length > 0 ? value : null;
+  const stack = asText(body.stack);
+  const componentStack = asText(body.componentStack);
+  const projected: ProjectedRendererDiagnostic = {
+    ts,
+    kind,
+    message: sanitizeErrorText(body.message, [], RENDERER_DIAG_FIELD_MAX_CHARS),
+    route: sanitizeErrorText(asText(body.route) ?? "", [], 500),
+    sessionId: sanitizeErrorText(asText(body.sessionId) ?? "", [], 200),
+    appVersion: sanitizeErrorText(asText(body.appVersion) ?? "", [], 100),
+    userAgent: sanitizeErrorText(asText(body.userAgent) ?? "", [], 300),
+    ...(stack ? { stack: sanitizeErrorText(stack, [], RENDERER_DIAG_FIELD_MAX_CHARS) } : {}),
+    ...(componentStack
+      ? { componentStack: sanitizeErrorText(componentStack, [], RENDERER_DIAG_FIELD_MAX_CHARS) }
+      : {}),
+  };
+  return projected;
+}
+
+/** JSONL 追加（1 MiB 轮转 .1 单代——双腿/壳三方同一形态）。 */
+export async function appendRendererDiagnosticLine(
+  logPath: string,
+  report: ProjectedRendererDiagnostic,
+): Promise<void> {
+  await mkdir(dirname(logPath), { recursive: true });
+  try {
+    const info = await stat(logPath);
+    if (info.isFile() && info.size >= RENDERER_DIAG_LOG_MAX_BYTES) {
+      await rename(logPath, logPath + ".1");
+    }
+  } catch {
+    // 文件不存在（首次写）——直接追加
+  }
+  await appendFile(logPath, JSON.stringify(report) + "\n", "utf-8");
 }
 
 // --- Standalone runner ---

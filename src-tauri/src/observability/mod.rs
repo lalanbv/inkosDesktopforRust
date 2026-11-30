@@ -3,6 +3,7 @@
 pub mod crash;
 pub mod diagnostics;
 pub mod logging;
+pub mod renderer_diagnostics;
 
 pub use crash::init_panic_hook;
 pub use diagnostics::{cmd_get_diagnostics, DiagnosticInfo};

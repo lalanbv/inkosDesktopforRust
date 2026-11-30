@@ -16,6 +16,7 @@ pub mod backup_routes;
 pub mod book_create_routes;
 pub mod books_routes;
 pub mod books_state_routes;
+pub mod diagnostics_routes;
 pub mod fanfic_routes;
 pub mod genre_routes;
 pub mod interactive_film_routes;
@@ -1262,6 +1263,12 @@ pub fn router_books(
         .route(
             "/api/v1/books/:id/trash/purge",
             post(trash_routes::purge_trashed_chapter).with_state(books.clone()),
+        )
+        // R94 批一/1731 号：渲染进程诊断端点（双腿同路径；壳 cmd_r94 与浏览器
+        // 回退腿共同上游——信封投影+脱敏+1MiB 轮转见 diagnostics_routes）。
+        .route(
+            "/api/v1/diagnostics/renderer",
+            post(diagnostics_routes::post_renderer_diagnostic).with_state(books.clone()),
         )
         // 路径段守卫（201 号）：books/projects 的 id 段 percent-decode 后统一过
         // is_safe_book_id，拦 `..%2F` 注入穿越——对齐 Node 侧

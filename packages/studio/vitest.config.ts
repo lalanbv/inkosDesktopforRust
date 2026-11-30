@@ -27,6 +27,9 @@ export default defineConfig({
       "@actalk/inkos-core/utils/trash-countdown": resolve(__dirname, "../core/src/utils/trash-countdown.ts"),
       // R91/1729 号：state/editor-draft subpath（草稿恢复判定纯函数+FNV 基线指纹，浏览器安全）
       "@actalk/inkos-core/state/editor-draft": resolve(__dirname, "../core/src/state/editor-draft.ts"),
+      // R94 批一/1731 号：utils/sanitize-error subpath（R92 脱敏纯函数；渲染进程
+      // 诊断上报消费——不走全 barrel，服务端导出会把 node:* 拖进 client 打包图）
+      "@actalk/inkos-core/utils/sanitize-error": resolve(__dirname, "../core/src/utils/sanitize-error.ts"),
       // R72 批二/1718 号：state/typography subpath（排版令牌单源，浏览器安全纯常量，阅读设置消费）
       "@actalk/inkos-core/state/typography": resolve(__dirname, "../core/src/state/typography.ts"),
       // R49/1644 号：state/volumes subpath（卷分组投影纯函数，卷管理卡消费）

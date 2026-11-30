@@ -89,6 +89,10 @@
       "types": "./dist/utils/promise-ledger.d.ts",
       "import": "./dist/utils/promise-ledger.js"
     },
+    "./utils/sanitize-error": {
+      "types": "./dist/utils/sanitize-error.d.ts",
+      "import": "./dist/utils/sanitize-error.js"
+    },
     "./retrieval/global-search": {
       "types": "./dist/retrieval/global-search.d.ts",
       "import": "./dist/retrieval/global-search.js"
