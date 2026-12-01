@@ -311,7 +311,9 @@ fn extract_buffer_material(
             total_pages,
         });
     }
-    let Ok(raw) = String::from_utf8(buffer.to_vec()) else {
+    // R82/1750 号：支持 GB18030 / Big5 / UTF-16 BOM 外部文本母本与材料自动探测，二进制仍拒收。
+    let detected = crate::utils::text_encoding::detect_and_decode_text(buffer);
+    let Some(raw) = detected.text.filter(|_| !detected.is_binary) else {
         return Err(format!("Unsupported material type: {mime_type}"));
     };
     if is_html(filename, &mime_type) {
@@ -1056,6 +1058,54 @@ mod tests {
         .await
         .unwrap_err();
         assert!(pdf.starts_with("PDF text extraction failed:"), "{pdf}");
+    }
+
+    /// R82（1750 号）：Rust 腿外部文本母本/参考材料导入支持 GBK/GB18030 自动探测，二进制仍拒收。
+    #[tokio::test]
+    async fn ingest_gbk_text_material_without_mojibake() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let gbk_bytes = base64::engine::general_purpose::STANDARD
+            .decode("tdrSu9XCILfnxvDH4Ma8CgrB1rav1fa/qsur0dujrLSwzeLS0crHxLrJq7PBs8GjrLXGu/DOtMP3oaPL+9W+xvDJ7cC0o6zX37W9w8XHsKOsv7TXxdS2tKa1xMm907CjrNDE1tC69si7w/ew18HL0O224MrCx+mhow==")
+            .unwrap();
+        std::fs::write(root.join("legacy_gbk.txt"), gbk_bytes).unwrap();
+        let asset = ingest_material(
+            root,
+            &IngestMaterialInput {
+                source_kind: "file",
+                allow_private_egress: false,
+                url: None,
+                file_path: Some("legacy_gbk.txt"),
+                filename: Some("legacy_gbk.txt"),
+                mime_type: None,
+                title: None,
+                purpose: Some("reference"),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(asset.kind, "text");
+        assert!(asset.excerpt.contains("第一章 风起青萍"));
+        assert!(asset.excerpt.contains("林动睁开双眼"));
+
+        std::fs::write(root.join("raw.txt"), [0x00u8, 0xff, 0x01, 0x02]).unwrap();
+        let err = ingest_material(
+            root,
+            &IngestMaterialInput {
+                source_kind: "file",
+                allow_private_egress: false,
+                url: None,
+                file_path: Some("raw.txt"),
+                filename: Some("raw.txt"),
+                mime_type: None,
+                title: None,
+                purpose: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.starts_with("Unsupported material type:"), "{err}");
     }
 
     #[tokio::test]

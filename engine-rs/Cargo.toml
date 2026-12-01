@@ -92,6 +92,9 @@ percent-encoding = "2"
 async-stream = "0.3.6"
 # SHA-256：forecast 上下文指纹（TS node:crypto createHash 对应物）。
 sha2 = "0.10"
+# R82/1750 号：WHATWG 编码标准解码器（已在锁中作为传递依赖存在，显式声明零新增包；
+# 与浏览器/Node TextDecoder 严格模式逐字节同源）。
+encoding_rs = "0.8"
 pdf-extract = "0.12.0"
 lopdf = "0.44.0"
 hmac = "0.12"

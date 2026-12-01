@@ -1,0 +1,104 @@
+{
+  "comment": "R82（1750 号）：文本编码自动探测与解码——共享 golden 双端同读（TS TextDecoder / Rust encoding_rs 逐字节同构）。覆盖空字节、UTF-8、UTF-8 BOM、UTF-16LE BOM、UTF-16BE BOM、GB18030 章稿、Big5 繁体章稿、短文本互判低置信度与二进制拒收。",
+  "vectors": [
+    {
+      "name": "empty-bytes",
+      "bytesBase64": "",
+      "expected": {
+        "encoding": "utf-8",
+        "confidence": "high",
+        "fromBom": false,
+        "isBinary": false,
+        "text": ""
+      }
+    },
+    {
+      "name": "utf8-plain-chapter",
+      "bytesBase64": "56ys5LiA56ugIOWxsemXqOWIneW8gAoK5pqu6Imy5Zub5ZCI77yM5bGx6aOO5b6u5YeJ44CC",
+      "expected": {
+        "encoding": "utf-8",
+        "confidence": "high",
+        "fromBom": false,
+        "isBinary": false,
+        "text": "第一章 山门初开\n\n暮色四合，山风微凉。"
+      }
+    },
+    {
+      "name": "utf8-with-bom",
+      "bytesBase64": "77u/56ys5LiA56ugIOWQq+etvuWQjeahowoK5q2j5paH44CC",
+      "expected": {
+        "encoding": "utf-8",
+        "confidence": "high",
+        "fromBom": true,
+        "isBinary": false,
+        "text": "第一章 含签名档\n\n正文。"
+      }
+    },
+    {
+      "name": "utf16le-with-bom",
+      "bytesBase64": "//4sewBO4HogAJd641Owi4tOLGcKAAoAY2uHZQIw",
+      "expected": {
+        "encoding": "utf-16le",
+        "confidence": "high",
+        "fromBom": true,
+        "isBinary": false,
+        "text": "第一章 窗口记事本\n\n正文。"
+      }
+    },
+    {
+      "name": "utf16be-with-bom",
+      "bytesBase64": "/v97LE4AeuAAIFkneu9lh2csAAoACmtjZYcwAg==",
+      "expected": {
+        "encoding": "utf-16be",
+        "confidence": "high",
+        "fromBom": true,
+        "isBinary": false,
+        "text": "第一章 大端文本\n\n正文。"
+      }
+    },
+    {
+      "name": "gb18030-chapter",
+      "bytesBase64": "tdrSu9XCILfnxvDH4Ma8CgrB1rav1fa/qsur0dujrLSwzeLS0crHxLrJq7PBs8GjrLXGu/DOtMP3oaPL+9W+xvDJ7cC0o6zX37W9w8XHsKOsv7TXxdS2tKa1xMm907CjrNDE1tC69si7w/ew18HL0O224MrCx+mhow==",
+      "expected": {
+        "encoding": "gb18030",
+        "confidence": "high",
+        "fromBom": false,
+        "isBinary": false,
+        "text": "第一章 风起青萍\n\n林动睁开双眼，窗外已是暮色沉沉，灯火未明。他站起身来，走到门前，看着远处的山影，心中忽然明白了许多事情。"
+      }
+    },
+    {
+      "name": "big5-traditional-chapter",
+      "bytesBase64": "ssSkQLO5IK23sF+rQ7XTCgqqTLDKuEO2fcL5srShQbWhpX6kd6xPvMem4qhJqEmhQb9PpPWlvKn6oUOlTK+4sF+orajToUGoq6jsqvmrZaFBrN2127u3s0KquqRzvHahQaTfpKSpv7VNqfql1aRGs1ymaKjGsaGhQw==",
+      "expected": {
+        "encoding": "big5",
+        "confidence": "high",
+        "fromBom": false,
+        "isBinary": false,
+        "text": "第一章 風起青萍\n\n林動睜開雙眼，窗外已是暮色沉沉，燈火未明。他站起身來，走到門前，看著遠處的山影，心中忽然明白了許多事情。"
+      }
+    },
+    {
+      "name": "short-cjk-ambiguous-low-confidence",
+      "bytesBase64": "tdrSu9XC",
+      "expected": {
+        "encoding": "gb18030",
+        "confidence": "low",
+        "fromBom": false,
+        "isBinary": false,
+        "text": "第一章"
+      }
+    },
+    {
+      "name": "binary-nul-rejected",
+      "bytesBase64": "AP8BiVBORw==",
+      "expected": {
+        "encoding": "binary",
+        "confidence": "high",
+        "fromBom": false,
+        "isBinary": true,
+        "text": null
+      }
+    }
+  ]
+}

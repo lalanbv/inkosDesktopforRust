@@ -88,6 +88,7 @@ pub mod stream_gap;
 pub mod style_feature_engine;
 pub mod tension_curve;
 pub mod text_diff;
+pub mod text_encoding;
 pub mod token_meter;
 pub mod truth_dialect;
 pub mod usage_ledger;

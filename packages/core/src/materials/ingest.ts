@@ -6,6 +6,7 @@ import { z } from "zod";
 import { safeChildPath } from "../utils/path-safety.js";
 import { toPosixPath } from "../utils/posix-path.js";
 import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
+import { detectAndDecodeText } from "../utils/text-encoding.js";
 
 export type MaterialPurpose = string;
 export type MaterialSourceKind = "url" | "file";
@@ -183,7 +184,12 @@ async function extractBufferMaterial(
       totalPages: extracted.totalPages,
     };
   }
-  const raw = buffer.toString("utf-8");
+  // R82/1750 号：支持 GB18030 / Big5 / UTF-16 BOM 外部母本与参考材料自动探测，二进制拒收。
+  const detected = detectAndDecodeText(buffer);
+  if (detected.isBinary || detected.text === null) {
+    throw new Error(`Unsupported material type: ${mimeType}`);
+  }
+  const raw = detected.text;
   if (isHtml(meta.filename, mimeType)) {
     return {
       kind: "webpage",

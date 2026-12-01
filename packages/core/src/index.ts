@@ -216,6 +216,16 @@ export {
   type ManifestChapter,
   type ManifestVolume,
 } from "./state/export-draft-manifest.js";
+// R82/1750 号：文本编码自动探测与解码（WHATWG 标准，浏览器安全纯函数双端单源）。
+export {
+  decodeTextWithEncoding,
+  detectAndDecodeText,
+  SUPPORTED_TEXT_ENCODINGS,
+  type DecodableTextEncoding,
+  type EncodingConfidence,
+  type TextEncodingDetection,
+  type TextEncodingName,
+} from "./utils/text-encoding.js";
 // R84 批一/1745 + 批二/1749 号：AI 参与度报告估算与合规元数据序列化/读回（双端单源）。
 export {
   AI_PROVENANCE_DISCLAIMER,

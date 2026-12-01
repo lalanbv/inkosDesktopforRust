@@ -8,6 +8,25 @@ import { tr } from "../lib/app-language";
 import { FileInput, BookCopy, Feather, BookMarked, Upload, Wand2 } from "lucide-react";
 import { SeriesBackfillPanel } from "./SeriesBackfillPanel";
 import { waitForStudioBookReady } from "../lib/book-ready";
+import {
+  decodeTextWithEncoding,
+  detectAndDecodeText,
+  SUPPORTED_TEXT_ENCODINGS,
+  type DecodableTextEncoding,
+  type TextEncodingDetection,
+} from "@actalk/inkos-core/utils/text-encoding";
+
+async function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsArrayBuffer(file);
+  });
+}
 
 interface BookSummary {
   readonly id: string;
@@ -39,6 +58,11 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
   const [chText, setChText] = useState("");
   const [chBookId, setChBookId] = useState("");
   const [chSplitRegex, setChSplitRegex] = useState("");
+  // R82/1750 号：章节文件导入与编码探测态（保留原始字节支持手动切换编码实时重解码）。
+  const [chFileName, setChFileName] = useState<string | null>(null);
+  const [chFileBytes, setChFileBytes] = useState<Uint8Array | null>(null);
+  const [chDetection, setChDetection] = useState<TextEncodingDetection | null>(null);
+  const [chManualEncoding, setChManualEncoding] = useState<DecodableTextEncoding>("utf-8");
 
   // Canon state
   const [canonTarget, setCanonTarget] = useState("");
@@ -71,6 +95,42 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
       setStatus(null);
     }
   }, [initialTab]);
+
+  const handleChapterFileSelected = async (file: File | null) => {
+    if (!file) return;
+    setStatus(null);
+    try {
+      const bytes = await readFileBytes(file);
+      const detected = detectAndDecodeText(bytes);
+      if (detected.isBinary || detected.text === null || detected.encoding === "binary") {
+        setChFileName(file.name);
+        setChFileBytes(null);
+        setChDetection(detected);
+        setStatus({
+          tone: "error",
+          message: tr(
+            `文件「${file.name}」检测到二进制字节，暂不支持作为纯文本导入。`,
+            `File "${file.name}" appears to be binary and cannot be imported as plain text.`,
+          ),
+        });
+        return;
+      }
+      setChFileName(file.name);
+      setChFileBytes(bytes);
+      setChDetection(detected);
+      setChManualEncoding(detected.encoding);
+      setChText(detected.text);
+    } catch (e) {
+      setStatus({ tone: "error", message: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const handleManualEncodingChange = (nextEncoding: DecodableTextEncoding) => {
+    setChManualEncoding(nextEncoding);
+    if (chFileBytes) {
+      setChText(decodeTextWithEncoding(chFileBytes, nextEncoding));
+    }
+  };
 
   const handleImportChapters = async () => {
     if (!chText.trim() || !chBookId) return;
@@ -230,6 +290,64 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
               placeholder={t("import.splitRegex")}
               className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm font-mono"
             />
+            <div className="rounded-lg border border-border/60 bg-secondary/20 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                  <Upload size={14} className="text-primary" />
+                  <span>{tr("选择本地文件（.txt / .md，自动探测编码）", "Choose local file (.txt / .md, auto-detect encoding)")}</span>
+                  <input
+                    type="file"
+                    accept=".txt,.md,text/plain,text/markdown"
+                    data-testid="import-chapters-file"
+                    onChange={(e) => void handleChapterFileSelected(e.target.files?.[0] ?? null)}
+                    className="sr-only"
+                  />
+                </label>
+                {chFileBytes && chDetection && !chDetection.isBinary && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-muted-foreground" data-testid="import-encoding-summary">
+                      {chFileName} · {chDetection.encoding.toUpperCase()}
+                      {chDetection.fromBom ? " (BOM)" : ""} ·{" "}
+                      {chDetection.confidence === "high"
+                        ? tr("高置信", "High confidence")
+                        : chDetection.confidence === "medium"
+                          ? tr("中置信", "Medium confidence")
+                          : tr("低置信", "Low confidence")}
+                    </span>
+                    <select
+                      aria-label={tr("手动切换编码", "Override encoding")}
+                      data-testid="import-encoding-select"
+                      value={chManualEncoding}
+                      onChange={(e) => handleManualEncodingChange(e.target.value as DecodableTextEncoding)}
+                      className="rounded border border-border bg-background px-2 py-0.5 text-xs font-mono"
+                    >
+                      {SUPPORTED_TEXT_ENCODINGS.map((enc) => (
+                        <option key={enc} value={enc}>{enc.toUpperCase()}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+              {chDetection && !chDetection.isBinary && chDetection.confidence === "low" && (
+                <p
+                  className="text-xs text-amber-600 dark:text-amber-400"
+                  data-testid="import-encoding-low-warning"
+                >
+                  {tr(
+                    "短文本或编码置信度偏低，请核对下方开头预览，如有乱码请手动切换编码后再导入。",
+                    "Short sample or low confidence — check the preview below and override encoding if garbled.",
+                  )}
+                </p>
+              )}
+              {chFileBytes && chDetection && !chDetection.isBinary && (
+                <pre
+                  className="max-h-28 overflow-y-auto whitespace-pre-wrap rounded bg-background/80 p-2 text-xs font-mono text-muted-foreground border border-border/40"
+                  data-testid="import-encoding-preview"
+                >
+                  {chText.slice(0, 240)}
+                </pre>
+              )}
+            </div>
             <textarea value={chText} onChange={(e) => setChText(e.target.value)} rows={10}
               placeholder={t("import.pasteChapters")}
               className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm resize-none font-mono"

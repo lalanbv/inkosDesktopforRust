@@ -147,4 +147,58 @@ describe("ImportManager 写面交互（911 号）", () => {
     // tr 真双语：zh 环境回执为中文文案。
     expect(screen.getByText(/母本导入成功|Canon imported successfully/)).toBeTruthy();
   });
+
+  it("R82 活体：选择 GBK 老稿 .txt 自动探测 GB18030 无乱码预览并提交导入", async () => {
+    fetchJsonMock.mockResolvedValue({ importedCount: 1 });
+    render(<ImportManager nav={{ toDashboard: () => {}, toBook: toBookMock }} theme="dark" t={t} />);
+    fireEvent.change(screen.getByLabelText(/import\.selectTarget/), { target: { value: "b1" } });
+
+    const gbkBytes = new Uint8Array(
+      Buffer.from(
+        "tdrSu9XCILfnxvDH4Ma8CgrB1rav1fa/qsur0dujrLSwzeLS0crHxLrJq7PBs8GjrLXGu/DOtMP3oaPL+9W+xvDJ7cC0o6zX37W9w8XHsKOsv7TXxdS2tKa1xMm907CjrNDE1tC69si7w/ew18HL0O224MrCx+mhow==",
+        "base64",
+      ),
+    );
+    const file = new File([gbkBytes], "legacy_gbk.txt", { type: "text/plain" });
+    fireEvent.change(screen.getByTestId("import-chapters-file"), { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("import-encoding-summary").textContent).toContain("GB18030");
+    });
+    expect(screen.getByTestId("import-encoding-preview").textContent).toContain("第一章 风起青萍");
+    expect(screen.getByTestId("import-encoding-preview").textContent).toContain("林动睁开双眼");
+    expect(screen.queryByTestId("import-encoding-low-warning")).toBeNull();
+
+    // 手动切换到 Big5 再切回 GB18030：预览即时重解码更新
+    fireEvent.change(screen.getByTestId("import-encoding-select"), { target: { value: "big5" } });
+    expect(screen.getByTestId("import-encoding-preview").textContent).not.toContain("林动睁开双眼");
+    fireEvent.change(screen.getByTestId("import-encoding-select"), { target: { value: "gb18030" } });
+    expect(screen.getByTestId("import-encoding-preview").textContent).toContain("林动睁开双眼");
+
+    // 确认导入：走既有 POST /books/b1/import/chapters，标题与正文无乱码
+    fireEvent.click(screen.getAllByRole("button", { name: /import\.chapters/ }).at(-1)!);
+    await waitFor(() => expect(screen.getByText(/Imported 1 chapters/)).toBeTruthy());
+    const post = fetchJsonMock.mock.calls.find(([path]) => String(path).includes("/import/chapters"));
+    const submitted = JSON.parse(String((post![1] as RequestInit).body)) as { text: string };
+    expect(submitted.text).toContain("第一章 风起青萍");
+    expect(submitted.text).toContain("林动睁开双眼");
+  });
+
+  it("R82：短样本低置信度警告提示 + 二进制文件拒收报错", async () => {
+    render(<ImportManager nav={{ toDashboard: () => {}, toBook: toBookMock }} theme="dark" t={t} />);
+    const shortGbk = new Uint8Array(Buffer.from("tdrSu9XC", "base64"));
+    const shortFile = new File([shortGbk], "short.txt", { type: "text/plain" });
+    fireEvent.change(screen.getByTestId("import-chapters-file"), { target: { files: [shortFile] } });
+    await waitFor(() => {
+      expect(screen.getByTestId("import-encoding-low-warning")).toBeTruthy();
+    });
+
+    const binFile = new File([new Uint8Array([0x00, 0xff, 0x01, 0x02])], "evil.txt", {
+      type: "text/plain",
+    });
+    fireEvent.change(screen.getByTestId("import-chapters-file"), { target: { files: [binFile] } });
+    await waitFor(() => {
+      expect(screen.getByText(/二进制字节|appears to be binary/)).toBeTruthy();
+    });
+  });
 });

@@ -85,6 +85,10 @@
       "types": "./dist/utils/text-diff.d.ts",
       "import": "./dist/utils/text-diff.js"
     },
+    "./utils/text-encoding": {
+      "types": "./dist/utils/text-encoding.d.ts",
+      "import": "./dist/utils/text-encoding.js"
+    },
     "./prompts/builtin-prompts-data": {
       "types": "./dist/prompts/builtin-prompts-data.d.ts",
       "import": "./dist/prompts/builtin-prompts-data.js"

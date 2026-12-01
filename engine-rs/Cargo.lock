@@ -1195,6 +1195,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "criterion",
+ "encoding_rs",
  "flate2",
  "futures-util",
  "hmac",

@@ -15,6 +15,7 @@ import {currentWorkSourceSets} from '../harness/source-sets.js';
 import { currentExecutionAuthorRequest } from "../harness/execution-evidence.js";
 import { createPlayPresentation } from "../play/play-presentation.js";
 import { toPosixPath } from "../utils/posix-path.js";
+import { detectAndDecodeText } from "../utils/text-encoding.js";
 import {
   type Platform,
   type BookConfig,
@@ -3152,14 +3153,15 @@ export function createReadTool(
         const imageDetails={...details,mimeType};
         return{content:[{type:'text',text:JSON.stringify(imageDetails)},{type:'image',mimeType,data:bytes.toString('base64')}],details:imageDetails};
       }
-      let content:string;
-      try{
-        if(bytes.includes(0))throw new Error('Binary zero byte');
-        content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-      }catch{
-        throw Object.assign(new Error('This file is not UTF-8 text or a supported image. Use its import or artifact viewer instead of reading binary bytes as prose.'),{code:'WORK_FILE_NOT_TEXT',path:params.path,byteLength:bytes.length});
+      // R82/1750 号：支持 UTF-8 / BOM UTF-16 / GB18030 / Big5 自动探测，二进制仍以 WORK_FILE_NOT_TEXT 拒收。
+      const detected = detectAndDecodeText(bytes);
+      if (detected.isBinary || detected.text === null) {
+        throw Object.assign(
+          new Error('This file is not UTF-8 text or a supported image. Use its import or artifact viewer instead of reading binary bytes as prose.'),
+          { code: 'WORK_FILE_NOT_TEXT', path: params.path, byteLength: bytes.length },
+        );
       }
-      return textResult(content,details);
+      return textResult(detected.text, { ...details, encoding: detected.encoding });
     },
   };
 }
