@@ -34,6 +34,8 @@ export function ExportPreviewCard({
   // 此前 selected 惰性初始化只取 mount 时 chapters（异步到时为空）→ 数据到达
   // 后新章全部不选，「缺省全选」破坏。反转后新章默认入选、用户取消态保留。
   const [deselected, setDeselected] = useState<ReadonlySet<number>>(new Set());
+  // R84 批二/1749 号：可选写入生成合成内容元数据（缺省关闭，导出字节零变化）。
+  const [includeAiDisclosure, setIncludeAiDisclosure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -66,6 +68,9 @@ export function ExportPreviewCard({
     try {
       const query = new URLSearchParams({ format });
       query.set("chapters", [...selected].sort((a, b) => a - b).join(","));
+      if (includeAiDisclosure) {
+        query.set("includeAiDisclosure", "true");
+      }
       const response = await fetch(`/api/v1/books/${encodeURIComponent(bookId)}/export?${query.toString()}`);
       if (!response.ok) {
         // 409（index 与源文件不一致）错误体含 details——透传而非笼统失败。
@@ -86,6 +91,23 @@ export function ExportPreviewCard({
       anchor.download = fileName;
       anchor.click();
       URL.revokeObjectURL(url);
+      // R84 批二/1749 号：txt 模式开启合规开关时伴随下载 `.ai-disclosure.json` 清单。
+      const companionHeader = response.headers.get("X-Inkos-Ai-Disclosure");
+      if (companionHeader) {
+        try {
+          const binary = atob(companionHeader);
+          const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+          const companionBlob = new Blob([bytes], { type: "application/json; charset=utf-8" });
+          const companionUrl = URL.createObjectURL(companionBlob);
+          const companionAnchor = document.createElement("a");
+          companionAnchor.href = companionUrl;
+          companionAnchor.download = `${fileName}.ai-disclosure.json`;
+          companionAnchor.click();
+          URL.revokeObjectURL(companionUrl);
+        } catch {
+          // 伴随清单解码失败不影响主文件下载
+        }
+      }
       setNotice(tr("已下载", "Downloaded"));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error));
@@ -134,6 +156,28 @@ export function ExportPreviewCard({
             </span>
           </label>
         ))}
+      </div>
+      <div className="rounded-lg border border-border/40 bg-muted/30 px-2.5 py-2 space-y-1">
+        <label className="flex items-center gap-2 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeAiDisclosure}
+            onChange={(event) => setIncludeAiDisclosure(event.target.checked)}
+            data-testid="export-include-ai-disclosure"
+          />
+          <span className="font-medium text-foreground">
+            {tr("写入生成合成内容元数据", "Embed AI-generated content disclosure metadata")}
+          </span>
+        </label>
+        <p
+          className="text-[11px] text-muted-foreground leading-relaxed"
+          data-testid="export-ai-disclosure-hint"
+        >
+          {tr(
+            "发布平台可能要求主动声明生成合成内容；勾选后将在 Markdown/EPUB/DOCX/ZIP 内写入估算元数据，纯文本格式附带 .ai-disclosure.json 伴随清单（仅供参考，不构成法律意见）。",
+            "Publishing platforms may require proactive disclosure of AI-generated content; when enabled, estimated metadata is embedded in Markdown/EPUB/DOCX/ZIP or provided as a companion .ai-disclosure.json for plain text (informational only, not legal advice).",
+          )}
+        </p>
       </div>
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">

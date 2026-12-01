@@ -216,13 +216,18 @@ export {
   type ManifestChapter,
   type ManifestVolume,
 } from "./state/export-draft-manifest.js";
-// R84 批一/1745 号：AI 参与度报告估算与合规元数据构造（双端单源）。
+// R84 批一/1745 + 批二/1749 号：AI 参与度报告估算与合规元数据序列化/读回（双端单源）。
 export {
   AI_PROVENANCE_DISCLAIMER,
   AI_PROVENANCE_METHODOLOGY,
   buildAiDisclosureMetadata,
   buildAiProvenanceReport,
   classifyVersionSource,
+  formatAiDisclosureCompanionJson,
+  formatAiDisclosureDocxCustomXml,
+  formatAiDisclosureEpubMetaXml,
+  formatAiDisclosureMarkdownFrontmatter,
+  parseAiDisclosureMarkdownFrontmatter,
   type AiDisclosureLabel,
   type AiDisclosureMetadata,
   type AiProvenanceReport,

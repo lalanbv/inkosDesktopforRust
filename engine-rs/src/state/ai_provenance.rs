@@ -301,6 +301,196 @@ pub fn build_ai_disclosure_metadata(
     }
 }
 
+impl AiDisclosureLabel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiDisclosureLabel::HumanOnly => "human_only",
+            AiDisclosureLabel::AiAssisted => "ai_assisted",
+            AiDisclosureLabel::AiGenerated => "ai_generated",
+            AiDisclosureLabel::Unattributed => "unattributed",
+        }
+    }
+
+    fn from_str(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "human_only" => AiDisclosureLabel::HumanOnly,
+            "ai_assisted" => AiDisclosureLabel::AiAssisted,
+            "ai_generated" => AiDisclosureLabel::AiGenerated,
+            "unattributed" => AiDisclosureLabel::Unattributed,
+            _ => return None,
+        })
+    }
+}
+
+fn escape_xml_five(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn format_ratio_scalar(value: Option<f64>) -> String {
+    match value {
+        None => "null".to_string(),
+        Some(0.0) => "0".to_string(),
+        Some(1.0) => "1".to_string(),
+        Some(v) => format!("{v}"),
+    }
+}
+
+fn format_json_string_scalar(value: &str) -> String {
+    let cleaned = value.replace('\r', "").replace('\n', " ");
+    serde_json::to_string(&cleaned).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// R84 批二（1749 号）：Markdown 头部 YAML frontmatter（与 TS 逐字节同构）。
+pub fn format_ai_disclosure_markdown_frontmatter(meta: &AiDisclosureMetadata) -> String {
+    format!(
+        "---\nai_disclosure_label: {}\nai_content_producer: {}\nai_produce_id: {}\nai_estimated_ratio: {}\nai_estimated_word_ratio: {}\nai_chapter_count: {}\nai_methodology: {}\n---\n\n",
+        meta.label.as_str(),
+        format_json_string_scalar(&meta.content_producer),
+        format_json_string_scalar(&meta.produce_id),
+        format_ratio_scalar(meta.estimated_ai_ratio),
+        format_ratio_scalar(meta.estimated_ai_word_ratio),
+        meta.chapter_count,
+        meta.methodology,
+    )
+}
+
+fn parse_optional_ratio_scalar(raw: &str) -> Option<Option<f64>> {
+    let trimmed = raw.trim();
+    if trimmed == "null" {
+        return Some(None);
+    }
+    let value: f64 = trimmed.parse().ok()?;
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return None;
+    }
+    Some(Some(value))
+}
+
+fn parse_yaml_string_scalar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') {
+        if let Ok(parsed) = serde_json::from_str::<String>(trimmed) {
+            return parsed;
+        }
+    }
+    trimmed.to_string()
+}
+
+/// 读回 Markdown 头部 AI 合规 frontmatter；缺失或不完整返回 None（与 TS 同构）。
+pub fn parse_ai_disclosure_markdown_frontmatter(markdown: &str) -> Option<AiDisclosureMetadata> {
+    let normalized = markdown.replace("\r\n", "\n");
+    let rest = normalized.strip_prefix("---\n")?;
+    let close_idx = rest.find("\n---\n")?;
+    let block = &rest[..close_idx];
+    let mut fields = std::collections::HashMap::new();
+    for line in block.split('\n') {
+        if let Some((k, v)) = line.split_once(':') {
+            fields.insert(k.trim(), v.trim());
+        }
+    }
+    let label = AiDisclosureLabel::from_str(fields.get("ai_disclosure_label").copied()?)?;
+    let producer = fields.get("ai_content_producer").copied()?;
+    let produce_id = fields.get("ai_produce_id").copied()?;
+    let ratio_raw = fields.get("ai_estimated_ratio").copied()?;
+    let word_ratio_raw = fields.get("ai_estimated_word_ratio").copied()?;
+    let count_raw = fields.get("ai_chapter_count").copied()?;
+    let methodology = fields.get("ai_methodology").copied()?;
+    if methodology != AI_PROVENANCE_METHODOLOGY {
+        return None;
+    }
+    let estimated_ai_ratio = parse_optional_ratio_scalar(ratio_raw)?;
+    let estimated_ai_word_ratio = parse_optional_ratio_scalar(word_ratio_raw)?;
+    let chapter_count: usize = count_raw.parse().ok()?;
+    Some(AiDisclosureMetadata {
+        label,
+        content_producer: parse_yaml_string_scalar(producer),
+        produce_id: parse_yaml_string_scalar(produce_id),
+        estimated_ai_ratio,
+        estimated_ai_word_ratio,
+        chapter_count,
+        methodology: methodology.to_string(),
+    })
+}
+
+/// R84 批二（1749 号）：EPUB 3 OPF `<metadata>` 隐式标识片段（与 TS 逐字节同文）。
+pub fn format_ai_disclosure_epub_meta_xml(meta: &AiDisclosureMetadata) -> String {
+    let ratio = format_ratio_scalar(meta.estimated_ai_ratio);
+    let word_ratio = format_ratio_scalar(meta.estimated_ai_word_ratio);
+    let count = meta.chapter_count.to_string();
+    let entries = [
+        ("inkos:ai-disclosure-label", meta.label.as_str()),
+        ("inkos:ai-content-producer", meta.content_producer.as_str()),
+        ("inkos:ai-produce-id", meta.produce_id.as_str()),
+        ("inkos:ai-estimated-ratio", ratio.as_str()),
+        ("inkos:ai-estimated-word-ratio", word_ratio.as_str()),
+        ("inkos:ai-chapter-count", count.as_str()),
+        ("inkos:ai-methodology", meta.methodology.as_str()),
+    ];
+    let mut out = String::new();
+    for (prop, value) in entries {
+        out.push_str(&format!(
+            "    <meta property=\"{prop}\">{}</meta>\n",
+            escape_xml_five(value)
+        ));
+    }
+    out
+}
+
+const OOXML_CUSTOM_PROPS_FMTID: &str = "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}";
+
+/// R84 批二（1749 号）：DOCX OOXML 自定义属性部件 `docProps/custom.xml`（与 TS 逐字节同文）。
+pub fn format_ai_disclosure_docx_custom_xml(meta: &AiDisclosureMetadata) -> String {
+    let ratio = format_ratio_scalar(meta.estimated_ai_ratio);
+    let word_ratio = format_ratio_scalar(meta.estimated_ai_word_ratio);
+    let count = meta.chapter_count.to_string();
+    let entries = [
+        ("inkos:aiDisclosureLabel", meta.label.as_str()),
+        ("inkos:aiContentProducer", meta.content_producer.as_str()),
+        ("inkos:aiProduceId", meta.produce_id.as_str()),
+        ("inkos:aiEstimatedRatio", ratio.as_str()),
+        ("inkos:aiEstimatedWordRatio", word_ratio.as_str()),
+        ("inkos:aiChapterCount", count.as_str()),
+        ("inkos:aiMethodology", meta.methodology.as_str()),
+    ];
+    let mut body = String::new();
+    for (idx, (name, value)) in entries.iter().enumerate() {
+        body.push_str(&format!(
+            "<property fmtid=\"{OOXML_CUSTOM_PROPS_FMTID}\" pid=\"{}\" name=\"{name}\"><vt:lpwstr>{}</vt:lpwstr></property>",
+            idx + 2,
+            escape_xml_five(value)
+        ));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">{body}</Properties>"
+    )
+}
+
+/// R84 批二（1749 号）：TXT 伴随清单 & md-zip 独立清单 JSON（固定键序 + 2 空格缩进 + 尾换行，
+/// 与 TS `JSON.stringify(meta, null, 2) + "\n"` 逐字节同文）。
+pub fn format_ai_disclosure_companion_json(meta: &AiDisclosureMetadata) -> String {
+    format!(
+        "{{\n  \"label\": {},\n  \"contentProducer\": {},\n  \"produceId\": {},\n  \"estimatedAiRatio\": {},\n  \"estimatedAiWordRatio\": {},\n  \"chapterCount\": {},\n  \"methodology\": {}\n}}\n",
+        serde_json::to_string(meta.label.as_str()).unwrap_or_else(|_| "\"\"".to_string()),
+        serde_json::to_string(&meta.content_producer).unwrap_or_else(|_| "\"\"".to_string()),
+        serde_json::to_string(&meta.produce_id).unwrap_or_else(|_| "\"\"".to_string()),
+        format_ratio_scalar(meta.estimated_ai_ratio),
+        format_ratio_scalar(meta.estimated_ai_word_ratio),
+        meta.chapter_count,
+        serde_json::to_string(&meta.methodology).unwrap_or_else(|_| "\"\"".to_string()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +573,42 @@ mod tests {
                 "metadata 漂移: {name}"
             );
         }
+
+        let export_vectors = golden["exportSerializationVectors"]
+            .as_array()
+            .expect("exportSerializationVectors");
+        assert!(export_vectors.len() >= 2, "导出序列化向量地板不得缩水");
+        for vector in export_vectors {
+            let name = vector["name"].as_str().expect("name");
+            let meta: AiDisclosureMetadata =
+                serde_json::from_value(vector["metadata"].clone()).expect("metadata");
+            let md = format_ai_disclosure_markdown_frontmatter(&meta);
+            assert_eq!(
+                md,
+                vector["markdownFrontmatter"].as_str().unwrap(),
+                "md frontmatter 漂移: {name}"
+            );
+            assert_eq!(
+                parse_ai_disclosure_markdown_frontmatter(&format!("{md}# 标题\n\n正文")),
+                Some(meta.clone()),
+                "md roundtrip 漂移: {name}"
+            );
+            assert_eq!(
+                format_ai_disclosure_epub_meta_xml(&meta),
+                vector["epubMetaXml"].as_str().unwrap(),
+                "epub meta 漂移: {name}"
+            );
+            assert_eq!(
+                format_ai_disclosure_docx_custom_xml(&meta),
+                vector["docxCustomXml"].as_str().unwrap(),
+                "docx custom xml 漂移: {name}"
+            );
+            assert_eq!(
+                format_ai_disclosure_companion_json(&meta),
+                vector["companionJson"].as_str().unwrap(),
+                "companion json 漂移: {name}"
+            );
+        }
+        assert!(parse_ai_disclosure_markdown_frontmatter("# 无头部正文").is_none());
     }
 }

@@ -18,6 +18,8 @@ const ExportBookParameters = Type.Object({
   // R50/1647 号：仅导出 approved 章（fb8c8e3e 遗失回填；置位时 chapters
   // 被忽略——与 Rust build_export_artifact 互斥优先级一致）。
   approvedOnly: Type.Optional(Type.Boolean()),
+  // R84 批二/1749 号：可选写入生成合成内容元数据（缺省关闭零变化）。
+  includeAiDisclosure: Type.Optional(Type.Boolean()),
 });
 
 type ExportBookInput = Static<typeof ExportBookParameters>;
@@ -37,6 +39,7 @@ export function createExportBookTool(
         format: input.format ?? "txt",
         ...(input.chapters ? { chapterFilter: input.chapters } : {}),
         ...(input.approvedOnly ? { approvedOnly: true } : {}),
+        ...(input.includeAiDisclosure ? { includeAiDisclosure: true } : {}),
         ...(options.outputPath ? { outputPath: options.outputPath } : {}),
       });
       return {

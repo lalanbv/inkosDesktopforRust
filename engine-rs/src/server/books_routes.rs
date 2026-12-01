@@ -2475,6 +2475,9 @@ pub struct ExportQuery {
     /// R50/1645 号：章节勾选子集 CSV（Scrivener Compile 语义；缺省=全部）。
     #[serde(default)]
     pub chapters: Option<String>,
+    /// R84 批二/1749 号：可选写入生成合成内容元数据（仅严格 `"true"` 时开启）。
+    #[serde(rename = "includeAiDisclosure", default)]
+    pub include_ai_disclosure: Option<String>,
 }
 
 pub async fn export(
@@ -2487,6 +2490,7 @@ pub async fn export(
     }
     let format = crate::interaction::export_artifact::ExportFormat::parse(query.format.as_deref());
     let approved_only = query.approved_only.as_deref() == Some("true");
+    let include_ai_disclosure = query.include_ai_disclosure.as_deref() == Some("true");
     // R50/1645 号：chapters CSV → 勾选子集（非法段忽略；缺省=全部）。
     let chapter_filter: Option<Vec<u32>> = query.chapters.as_deref().map(|raw| {
         raw.split(',')
@@ -2494,13 +2498,14 @@ pub async fn export(
             .filter(|&n| n > 0)
             .collect::<Vec<u32>>()
     });
-    match crate::interaction::export_artifact::build_export_artifact(
+    match crate::interaction::export_artifact::build_export_artifact_with_disclosure(
         &runtime.state,
         &book_id,
         format,
         approved_only,
         None,
         chapter_filter.as_deref(),
+        include_ai_disclosure,
     )
     .await
     {
@@ -2516,6 +2521,23 @@ pub async fn export(
             let disposition = attachment_disposition(&artifact.file_name);
             if let Ok(value) = axum::http::HeaderValue::from_str(&disposition) {
                 headers.insert(axum::http::header::CONTENT_DISPOSITION, value);
+            }
+            if let Some(ref companion_json) = artifact.companion_disclosure_json {
+                use base64::Engine as _;
+                let encoded =
+                    base64::engine::general_purpose::STANDARD.encode(companion_json.as_bytes());
+                if let Ok(value) = axum::http::HeaderValue::from_str(&encoded) {
+                    headers.insert(
+                        axum::http::header::HeaderName::from_static("x-inkos-ai-disclosure"),
+                        value,
+                    );
+                }
+                headers.insert(
+                    axum::http::header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    axum::http::HeaderValue::from_static(
+                        "Content-Disposition, X-Inkos-Ai-Disclosure",
+                    ),
+                );
             }
             response
         }

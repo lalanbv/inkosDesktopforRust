@@ -349,5 +349,39 @@
         "methodology": "version-source-attribution-v1"
       }
     }
+  ],
+  "exportSerializationVectors": [
+    {
+      "name": "ai-assisted-standard",
+      "metadata": {
+        "label": "ai_assisted",
+        "contentProducer": "InkOS Desktop",
+        "produceId": "book-mixed-004",
+        "estimatedAiRatio": 0.5,
+        "estimatedAiWordRatio": 0.1667,
+        "chapterCount": 2,
+        "methodology": "version-source-attribution-v1"
+      },
+      "markdownFrontmatter": "---\nai_disclosure_label: ai_assisted\nai_content_producer: \"InkOS Desktop\"\nai_produce_id: \"book-mixed-004\"\nai_estimated_ratio: 0.5\nai_estimated_word_ratio: 0.1667\nai_chapter_count: 2\nai_methodology: version-source-attribution-v1\n---\n\n",
+      "epubMetaXml": "    <meta property=\"inkos:ai-disclosure-label\">ai_assisted</meta>\n    <meta property=\"inkos:ai-content-producer\">InkOS Desktop</meta>\n    <meta property=\"inkos:ai-produce-id\">book-mixed-004</meta>\n    <meta property=\"inkos:ai-estimated-ratio\">0.5</meta>\n    <meta property=\"inkos:ai-estimated-word-ratio\">0.1667</meta>\n    <meta property=\"inkos:ai-chapter-count\">2</meta>\n    <meta property=\"inkos:ai-methodology\">version-source-attribution-v1</meta>\n",
+      "docxCustomXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"2\" name=\"inkos:aiDisclosureLabel\"><vt:lpwstr>ai_assisted</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"3\" name=\"inkos:aiContentProducer\"><vt:lpwstr>InkOS Desktop</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"4\" name=\"inkos:aiProduceId\"><vt:lpwstr>book-mixed-004</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"5\" name=\"inkos:aiEstimatedRatio\"><vt:lpwstr>0.5</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"6\" name=\"inkos:aiEstimatedWordRatio\"><vt:lpwstr>0.1667</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"7\" name=\"inkos:aiChapterCount\"><vt:lpwstr>2</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"8\" name=\"inkos:aiMethodology\"><vt:lpwstr>version-source-attribution-v1</vt:lpwstr></property></Properties>",
+      "companionJson": "{\n  \"label\": \"ai_assisted\",\n  \"contentProducer\": \"InkOS Desktop\",\n  \"produceId\": \"book-mixed-004\",\n  \"estimatedAiRatio\": 0.5,\n  \"estimatedAiWordRatio\": 0.1667,\n  \"chapterCount\": 2,\n  \"methodology\": \"version-source-attribution-v1\"\n}\n"
+    },
+    {
+      "name": "unattributed-xml-and-yaml-escaping",
+      "metadata": {
+        "label": "unattributed",
+        "contentProducer": "InkOS <Studio> & \"Desktop\"",
+        "produceId": "id:001'x'",
+        "estimatedAiRatio": null,
+        "estimatedAiWordRatio": null,
+        "chapterCount": 0,
+        "methodology": "version-source-attribution-v1"
+      },
+      "markdownFrontmatter": "---\nai_disclosure_label: unattributed\nai_content_producer: \"InkOS <Studio> & \\\"Desktop\\\"\"\nai_produce_id: \"id:001'x'\"\nai_estimated_ratio: null\nai_estimated_word_ratio: null\nai_chapter_count: 0\nai_methodology: version-source-attribution-v1\n---\n\n",
+      "epubMetaXml": "    <meta property=\"inkos:ai-disclosure-label\">unattributed</meta>\n    <meta property=\"inkos:ai-content-producer\">InkOS &lt;Studio&gt; &amp; &quot;Desktop&quot;</meta>\n    <meta property=\"inkos:ai-produce-id\">id:001&apos;x&apos;</meta>\n    <meta property=\"inkos:ai-estimated-ratio\">null</meta>\n    <meta property=\"inkos:ai-estimated-word-ratio\">null</meta>\n    <meta property=\"inkos:ai-chapter-count\">0</meta>\n    <meta property=\"inkos:ai-methodology\">version-source-attribution-v1</meta>\n",
+      "docxCustomXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"2\" name=\"inkos:aiDisclosureLabel\"><vt:lpwstr>unattributed</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"3\" name=\"inkos:aiContentProducer\"><vt:lpwstr>InkOS &lt;Studio&gt; &amp; &quot;Desktop&quot;</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"4\" name=\"inkos:aiProduceId\"><vt:lpwstr>id:001&apos;x&apos;</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"5\" name=\"inkos:aiEstimatedRatio\"><vt:lpwstr>null</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"6\" name=\"inkos:aiEstimatedWordRatio\"><vt:lpwstr>null</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"7\" name=\"inkos:aiChapterCount\"><vt:lpwstr>0</vt:lpwstr></property><property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"8\" name=\"inkos:aiMethodology\"><vt:lpwstr>version-source-attribution-v1</vt:lpwstr></property></Properties>",
+      "companionJson": "{\n  \"label\": \"unattributed\",\n  \"contentProducer\": \"InkOS <Studio> & \\\"Desktop\\\"\",\n  \"produceId\": \"id:001'x'\",\n  \"estimatedAiRatio\": null,\n  \"estimatedAiWordRatio\": null,\n  \"chapterCount\": 0,\n  \"methodology\": \"version-source-attribution-v1\"\n}\n"
+    }
   ]
 }

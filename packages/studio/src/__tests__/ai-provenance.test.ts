@@ -1,7 +1,9 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { syncWorkSourceArtifacts } from "@actalk/inkos-core";
+import { parseAiDisclosureMarkdownFrontmatter } from "@actalk/inkos-core/state/ai-provenance";
 import { createStudioServer } from "../api/server.js";
 
 /**
@@ -19,6 +21,11 @@ describe("GET /api/v1/books/:id/ai-provenance（R84 批一/1745 号）", () => {
     await mkdir(join(bookDir, "chapters", ".versions", "0002"), { recursive: true });
     await mkdir(join(bookDir, "chapters", ".versions", "0003"), { recursive: true });
     await mkdir(join(root, ".inkos"), { recursive: true });
+    await writeFile(
+      join(root, "inkos.json"),
+      JSON.stringify({ name: "r84-test", version: "0.1.0", language: "zh" }),
+      "utf-8",
+    );
     await writeFile(
       join(root, "works", "b1", "work.json"),
       JSON.stringify({
@@ -116,6 +123,10 @@ describe("GET /api/v1/books/:id/ai-provenance（R84 批一/1745 号）", () => {
       "结构留档",
       "utf-8",
     );
+    // 同步写齐章正文供 R84 批二导出五格式测试使用
+    await writeFile(join(bookDir, "chapters", "0001_山门.md"), "# 山门\n\n山门初开。", "utf-8");
+    await writeFile(join(bookDir, "chapters", "0002_渡口.md"), "# 渡口\n\n江风微凉。", "utf-8");
+    await writeFile(join(bookDir, "chapters", "0003_拆章.md"), "# 拆章\n\n结构留档。", "utf-8");
   });
 
   afterEach(async () => {
@@ -175,5 +186,84 @@ describe("GET /api/v1/books/:id/ai-provenance（R84 批一/1745 号）", () => {
     expect(await bad.json()).toEqual({
       error: { code: "INVALID_BOOK_ID", message: 'Invalid book ID: "bad..id"' },
     });
+  });
+
+  it("R84 批二：GET /export?includeAiDisclosure=true 覆盖 md/docx/epub/md-zip/txt 五格式且关开关零变化", async () => {
+    const app = createStudioServer({} as never, root);
+
+    // 1) md：关闭无 frontmatter；开启写入且可无损读回
+    const mdOff = await app.request("/api/v1/books/b1/export?format=md");
+    expect(mdOff.status).toBe(200);
+    expect((await mdOff.text()).startsWith("---\n")).toBe(false);
+
+    const mdOn = await app.request("/api/v1/books/b1/export?format=md&includeAiDisclosure=true");
+    expect(mdOn.status).toBe(200);
+    const mdOnText = await mdOn.text();
+    const parsedMd = parseAiDisclosureMarkdownFrontmatter(mdOnText);
+    expect(parsedMd).toEqual({
+      label: "ai_assisted",
+      contentProducer: "InkOS Desktop",
+      produceId: "b1",
+      estimatedAiRatio: 0.5,
+      estimatedAiWordRatio: expect.any(Number),
+      chapterCount: 3,
+      methodology: "version-source-attribution-v1",
+    });
+
+    // 2) docx（STORE 零压缩）：关闭不含 docProps/custom.xml；开启写入 5-part 自定义属性
+    const docxOff = await app.request("/api/v1/books/b1/export?format=docx");
+    const docxOffRaw = Buffer.from(await docxOff.arrayBuffer()).toString("utf-8");
+    expect(docxOffRaw).not.toContain("docProps/custom.xml");
+
+    const docxOn = await app.request("/api/v1/books/b1/export?format=docx&includeAiDisclosure=true");
+    expect(docxOn.status).toBe(200);
+    const docxOnRaw = Buffer.from(await docxOn.arrayBuffer()).toString("utf-8");
+    expect(docxOnRaw).toContain("docProps/custom.xml");
+    expect(docxOnRaw).toContain("inkos:aiDisclosureLabel");
+    expect(docxOnRaw).toContain(">ai_assisted</vt:lpwstr>");
+
+    // 3) epub：200 且返回有效 zip（OPF 元数据逐条解析见 core 测试）
+    const epubOn = await app.request("/api/v1/books/b1/export?format=epub&includeAiDisclosure=true");
+    expect(epubOn.status).toBe(200);
+    const epubBytes = new Uint8Array(await epubOn.arrayBuffer());
+    expect(epubBytes[0]).toBe(0x50);
+    expect(epubBytes[1]).toBe(0x4b);
+
+    // 4) md-zip：200 且含 ai-disclosure.json 条目名
+    const zipOn = await app.request("/api/v1/books/b1/export?format=md-zip&includeAiDisclosure=true");
+    expect(zipOn.status).toBe(200);
+    const zipRaw = Buffer.from(await zipOn.arrayBuffer()).toString("latin1");
+    expect(zipRaw).toContain("ai-disclosure.json");
+
+    // 5) txt：正文零污染，响应头 X-Inkos-Ai-Disclosure 携带伴随清单 Base64 JSON
+    const txtOn = await app.request("/api/v1/books/b1/export?format=txt&includeAiDisclosure=true");
+    expect(txtOn.status).toBe(200);
+    const txtBody = await txtOn.text();
+    expect(txtBody).not.toContain("ai_disclosure_label");
+    const headerB64 = txtOn.headers.get("X-Inkos-Ai-Disclosure");
+    expect(headerB64).toBeTruthy();
+    const decoded = JSON.parse(Buffer.from(headerB64!, "base64").toString("utf-8")) as {
+      label: string;
+      produceId: string;
+    };
+    expect(decoded.label).toBe("ai_assisted");
+    expect(decoded.produceId).toBe("b1");
+
+    // 6) POST /export-save (txt + includeAiDisclosure=true) 落盘伴随文件（先注册 work artifacts）
+    await syncWorkSourceArtifacts({ projectRoot: root, workId: "b1", accept: true });
+    const saved = await app.request("/api/v1/books/b1/export-save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ format: "txt", includeAiDisclosure: true }),
+    });
+    expect(saved.status).toBe(200);
+    const savedBody = (await saved.json()) as {
+      ok: boolean;
+      path: string;
+      companionDisclosurePath?: string;
+    };
+    expect(savedBody.companionDisclosurePath).toBe(`${savedBody.path}.ai-disclosure.json`);
+    const diskCompanion = await readFile(savedBody.companionDisclosurePath!, "utf-8");
+    expect(diskCompanion).toContain('"label": "ai_assisted"');
   });
 });

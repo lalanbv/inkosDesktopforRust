@@ -83,6 +83,10 @@ pub struct ExportArtifact {
     /// base64 之外的原始负载（serde 侧仅测试用）。
     #[serde(skip)]
     pub payload: Vec<u8>,
+    /// R84 批二/1749 号：txt 格式开启 AI 合规元数据开关时的伴随清单 JSON
+    /// （落盘模式写 `{output_path}.ai-disclosure.json`，HTTP 模式经响应头暴露）。
+    #[serde(skip)]
+    pub companion_disclosure_json: Option<String>,
 }
 
 /// 章节文件查找表：章号 → 该章的章文件。认的章文件与索引重建同一集合（三种命名形态）；
@@ -305,7 +309,7 @@ pub fn markdown_to_simple_html_for_test(markdown: &str) -> (String, String) {
     markdown_to_simple_html(markdown)
 }
 
-/// 构建导出工件。state 注入 StateManager；output_path 缺省 root/{bookId}_export.{format}。
+/// 构建导出工件（默认不写入 AI 合规元数据，既有调用方零行为变化）。
 ///
 /// 1681 号起错误结构化（[`ExportError`]）：源一致性校验拒绝 → 409（HTTP 层映射），
 /// 无可导出章 → TS 同文案 500，其余 → 裸串 500。
@@ -317,6 +321,29 @@ pub async fn build_export_artifact(
     output_path: Option<&Path>,
     // R50/1645 号：章节勾选子集（Scrivener Compile 语义；None=全部）。
     chapter_filter: Option<&[u32]>,
+) -> Result<ExportArtifact, ExportError> {
+    build_export_artifact_with_disclosure(
+        state,
+        book_id,
+        format,
+        approved_only,
+        output_path,
+        chapter_filter,
+        false,
+    )
+    .await
+}
+
+/// R84 批二（1749 号）：可选写入生成合成内容元数据的导出工件构建出口
+/// （`include_ai_disclosure=false` 时与既有导出逐字节恒等）。
+pub async fn build_export_artifact_with_disclosure(
+    state: &StateManager,
+    book_id: &str,
+    format: ExportFormat,
+    approved_only: bool,
+    output_path: Option<&Path>,
+    chapter_filter: Option<&[u32]>,
+    include_ai_disclosure: bool,
 ) -> Result<ExportArtifact, ExportError> {
     let index = state
         .load_chapter_index(book_id)
@@ -357,7 +384,49 @@ pub async fn build_export_artifact(
     let chapter_files = export_chapter_file_lookup(dir_names);
     let total_words: u64 = chapters.iter().map(|ch| ch.word_count as u64).sum();
 
-    let (file_name, payload) = match format {
+    // R84 批二：仅当显式开启开关时读取已选章版本来源并构造国标要素元数据（缺省零额外 IO）。
+    let disclosure: Option<crate::state::ai_provenance::AiDisclosureMetadata> =
+        if include_ai_disclosure {
+            let store = crate::state::store::FsStateStore;
+            let book_dir_str = book_dir.to_string_lossy().into_owned();
+            let mut chapter_sources: Vec<
+                Vec<crate::state::chapter_workspace::ChapterVersionSource>,
+            > = Vec::with_capacity(chapters.len());
+            for chapter in &chapters {
+                let sources = crate::state::chapter_workspace::list_chapter_versions(
+                    &store,
+                    &book_dir_str,
+                    chapter.number,
+                )
+                .await
+                .map(|versions| versions.into_iter().map(|v| v.source).collect())
+                .unwrap_or_default();
+                chapter_sources.push(sources);
+            }
+            let inputs: Vec<crate::state::ai_provenance::ChapterProvenanceInput<'_>> = chapters
+                .iter()
+                .zip(chapter_sources.iter())
+                .map(
+                    |(chapter, sources)| crate::state::ai_provenance::ChapterProvenanceInput {
+                        number: chapter.number,
+                        title: chapter.title.as_str(),
+                        word_count: chapter.word_count as usize,
+                        sources: sources.as_slice(),
+                    },
+                )
+                .collect();
+            let report =
+                crate::state::ai_provenance::build_ai_provenance_report(&book.title, &inputs);
+            Some(crate::state::ai_provenance::build_ai_disclosure_metadata(
+                &report,
+                "InkOS Desktop",
+                book_id,
+            ))
+        } else {
+            None
+        };
+
+    let (file_name, payload, companion_disclosure_json) = match format {
         ExportFormat::Epub => {
             let mut epub_chapters: Vec<(String, String)> = Vec::new();
             for chapter in &chapters {
@@ -375,9 +444,19 @@ pub async fn build_export_artifact(
             } else {
                 "zh-CN"
             };
+            let meta_xml = disclosure
+                .as_ref()
+                .map(crate::state::ai_provenance::format_ai_disclosure_epub_meta_xml);
             (
                 format!("{book_id}.epub"),
-                build_epub(&book.title, lang, book_id, &epub_chapters),
+                build_epub(
+                    &book.title,
+                    lang,
+                    book_id,
+                    &epub_chapters,
+                    meta_xml.as_deref(),
+                ),
+                None,
             )
         }
         ExportFormat::Txt | ExportFormat::Md => {
@@ -402,9 +481,25 @@ pub async fn build_export_artifact(
             } else {
                 "\n"
             };
+            let mut text = parts.join(joiner);
+            let companion = if format == ExportFormat::Md {
+                if let Some(ref meta) = disclosure {
+                    let frontmatter =
+                        crate::state::ai_provenance::format_ai_disclosure_markdown_frontmatter(
+                            meta,
+                        );
+                    text = format!("{frontmatter}{text}");
+                }
+                None
+            } else {
+                disclosure
+                    .as_ref()
+                    .map(crate::state::ai_provenance::format_ai_disclosure_companion_json)
+            };
             (
                 format!("{book_id}.{}", format.extension()),
-                parts.join(joiner).into_bytes(),
+                text.into_bytes(),
+                companion,
             )
         }
         ExportFormat::MdZip => {
@@ -456,23 +551,30 @@ pub async fn build_export_artifact(
                     "wordCount": chapter.word_count,
                 }));
             }
-            let manifest = serde_json::json!({
+            let mut manifest = serde_json::json!({
                 "book": { "id": book_id, "title": book.title, "language": book.language },
                 "volumes": volumes,
                 "chapters": manifest_chapters,
             });
+            if let Some(ref meta) = disclosure {
+                manifest["aiDisclosure"] = serde_json::to_value(meta).unwrap_or_default();
+            }
             writer.add(
                 "manifest.json",
                 serde_json::to_string_pretty(&manifest)
                     .unwrap_or_else(|_| "{}".to_string())
                     .as_bytes(),
             );
-            (format!("{book_id}.zip"), writer.finish())
+            if let Some(ref meta) = disclosure {
+                let companion_json =
+                    crate::state::ai_provenance::format_ai_disclosure_companion_json(meta);
+                writer.add("ai-disclosure.json", companion_json.as_bytes());
+            }
+            (format!("{book_id}.zip"), writer.finish(), None)
         }
         ExportFormat::Docx => {
             // R50/1652 号：最小 4-part OOXML（条目序固定，stored 零压缩=
-            // method-0）。TS 镜像 = export-artifact.ts docx 分支（jszip
-            // STORE）。
+            // method-0）；R84 批二：开启开关时升 5-part（新增 docProps/custom.xml）。
             let volumes = book
                 .writing
                 .as_ref()
@@ -496,11 +598,24 @@ pub async fn build_export_artifact(
             }
             let document = docx_document_xml(&book.title, &volumes, &docx_chapters);
             let mut writer = StoredZipWriter::new();
-            writer.add("[Content_Types].xml", DOCX_CONTENT_TYPES_XML.as_bytes());
-            writer.add("_rels/.rels", DOCX_RELS_XML.as_bytes());
-            writer.add("word/document.xml", document.as_bytes());
-            writer.add("word/styles.xml", DOCX_STYLES_XML.as_bytes());
-            (format!("{book_id}.docx"), writer.finish())
+            if let Some(ref meta) = disclosure {
+                writer.add(
+                    "[Content_Types].xml",
+                    DOCX_CONTENT_TYPES_WITH_DISCLOSURE_XML.as_bytes(),
+                );
+                writer.add("_rels/.rels", DOCX_RELS_WITH_DISCLOSURE_XML.as_bytes());
+                writer.add("word/document.xml", document.as_bytes());
+                writer.add("word/styles.xml", DOCX_STYLES_XML.as_bytes());
+                let custom_xml =
+                    crate::state::ai_provenance::format_ai_disclosure_docx_custom_xml(meta);
+                writer.add("docProps/custom.xml", custom_xml.as_bytes());
+            } else {
+                writer.add("[Content_Types].xml", DOCX_CONTENT_TYPES_XML.as_bytes());
+                writer.add("_rels/.rels", DOCX_RELS_XML.as_bytes());
+                writer.add("word/document.xml", document.as_bytes());
+                writer.add("word/styles.xml", DOCX_STYLES_XML.as_bytes());
+            }
+            (format!("{book_id}.docx"), writer.finish(), None)
         }
     };
 
@@ -512,6 +627,7 @@ pub async fn build_export_artifact(
         format: format.extension().to_string(),
         content_type: format.content_type().to_string(),
         payload,
+        companion_disclosure_json,
     })
 }
 
@@ -668,7 +784,13 @@ pub fn docx_document_xml(
 /// word/document.xml → word/styles.xml。
 pub const DOCX_CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
 
+/// R84 批二（1749 号）：启用 AI 合规自定义属性部件 `docProps/custom.xml` 时的 Content_Types（TS 字面同文）。
+pub const DOCX_CONTENT_TYPES_WITH_DISCLOSURE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/></Types>"#;
+
 pub const DOCX_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+
+/// R84 批二（1749 号）：启用 AI 合规自定义属性部件 `docProps/custom.xml` 时的包关系（TS 字面同文）。
+pub const DOCX_RELS_WITH_DISCLOSURE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/></Relationships>"#;
 
 pub const DOCX_STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style></w:styles>"#;
 
@@ -800,7 +922,13 @@ pub const EPUB_STYLE_CSS: &str = "body{font-family:\"Songti SC\",\"Noto Serif CJ
 /// EPUB 3 最小结构：mimetype（首位 stored）→ container.xml → OEBPS/content.opf
 /// → OEBPS/nav.xhtml → 章节 xhtml + style.css（R66：样式 part，OPF manifest
 /// 引用 + 章节头 link）。
-fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, String)]) -> Vec<u8> {
+fn build_epub(
+    title: &str,
+    lang: &str,
+    book_id: &str,
+    chapters: &[(String, String)],
+    ai_disclosure_meta_xml: Option<&str>,
+) -> Vec<u8> {
     let mut zip = StoredZipWriter::new();
     zip.add("mimetype", b"application/epub+zip");
 
@@ -844,7 +972,7 @@ fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, Strin
             "    <dc:title>{title}</dc:title>\n",
             "    <dc:language>{lang}</dc:language>\n",
             "    <meta property=\"dcterms:modified\">{modified}</meta>\n",
-            "  </metadata>\n",
+            "{ai_meta}  </metadata>\n",
             "  <manifest>\n",
             "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n",
             "    <item id=\"style\" href=\"style.css\" media-type=\"text/css\"/>\n",
@@ -856,6 +984,7 @@ fn build_epub(title: &str, lang: &str, book_id: &str, chapters: &[(String, Strin
         title = escape_html(title),
         lang = lang,
         modified = modified,
+        ai_meta = ai_disclosure_meta_xml.unwrap_or(""),
         chapter_items = chapter_items,
         spine_items = spine_items,
     );
@@ -1082,6 +1211,7 @@ mod tests {
             "zh-CN",
             "b1",
             &[("第一章".to_string(), "<p>正文段落。</p>".to_string())],
+            None,
         );
         let entries = stored_zip_entry_names(&bytes);
         assert_eq!(
@@ -1469,5 +1599,168 @@ mod tests {
         assert!(text.contains("风起云涌"));
         assert!(text.contains("风起青萍。"));
         assert!(text.contains("第一卷 风起"));
+    }
+
+    /// R84 批二（1749 号）：五种格式开启 AI 合规元数据写入与读回验证，且关闭开关时零变化。
+    #[tokio::test]
+    async fn export_ai_disclosure_all_five_formats_and_off_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = docx_fixture(dir.path()).await;
+        let versions = dir
+            .path()
+            .join("books")
+            .join("b1")
+            .join("chapters")
+            .join(".versions");
+        std::fs::create_dir_all(versions.join("0001")).unwrap();
+        std::fs::create_dir_all(versions.join("0002")).unwrap();
+        std::fs::write(
+            versions
+                .join("0001")
+                .join("1767225601000_manual_00000000-0000-4000-8000-000000000001.md"),
+            "人工",
+        )
+        .unwrap();
+        std::fs::write(
+            versions
+                .join("0002")
+                .join("1767225602000_agent_00000000-0000-4000-8000-000000000002.md"),
+            "AI",
+        )
+        .unwrap();
+
+        // 1) Markdown：开启→头部写入并可无损读回；关闭→无 frontmatter。
+        let md_off = build_export_artifact(&state, "b1", ExportFormat::Md, false, None, None)
+            .await
+            .unwrap();
+        let md_off_text = String::from_utf8(md_off.payload).unwrap();
+        assert!(!md_off_text.starts_with("---\n"));
+        assert!(md_off.companion_disclosure_json.is_none());
+
+        let md_on = build_export_artifact_with_disclosure(
+            &state,
+            "b1",
+            ExportFormat::Md,
+            false,
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let md_on_text = String::from_utf8(md_on.payload).unwrap();
+        let parsed_md =
+            crate::state::ai_provenance::parse_ai_disclosure_markdown_frontmatter(&md_on_text)
+                .expect("Markdown frontmatter 须可读回");
+        assert_eq!(
+            parsed_md.label,
+            crate::state::ai_provenance::AiDisclosureLabel::AiAssisted
+        );
+        assert_eq!(parsed_md.content_producer, "InkOS Desktop");
+        assert_eq!(parsed_md.produce_id, "b1");
+        assert_eq!(parsed_md.chapter_count, 4);
+
+        // 2) DOCX：开启→5-part 含 docProps/custom.xml 与 Content_Types/rels 声明；关闭→4-part。
+        let docx_off = build_export_artifact(&state, "b1", ExportFormat::Docx, false, None, None)
+            .await
+            .unwrap();
+        assert_eq!(unzip_stored(&docx_off.payload).len(), 4);
+        let docx_on = build_export_artifact_with_disclosure(
+            &state,
+            "b1",
+            ExportFormat::Docx,
+            false,
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let docx_entries = unzip_stored(&docx_on.payload);
+        assert_eq!(docx_entries.len(), 5);
+        assert_eq!(
+            docx_entries[0].1,
+            DOCX_CONTENT_TYPES_WITH_DISCLOSURE_XML.as_bytes()
+        );
+        assert_eq!(docx_entries[1].1, DOCX_RELS_WITH_DISCLOSURE_XML.as_bytes());
+        assert_eq!(docx_entries[4].0, "docProps/custom.xml");
+        let custom_xml = String::from_utf8(docx_entries[4].1.clone()).unwrap();
+        assert!(custom_xml.contains("inkos:aiDisclosureLabel"));
+        assert!(custom_xml.contains(">ai_assisted</vt:lpwstr>"));
+
+        // 3) EPUB：开启→OEBPS/content.opf 含 <meta property="inkos:ai-*">；关闭→不含。
+        let epub_off = build_export_artifact(&state, "b1", ExportFormat::Epub, false, None, None)
+            .await
+            .unwrap();
+        let opf_off = unzip_stored(&epub_off.payload)
+            .into_iter()
+            .find(|(name, _)| name == "OEBPS/content.opf")
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .unwrap();
+        assert!(!opf_off.contains("inkos:ai-disclosure-label"));
+
+        let epub_on = build_export_artifact_with_disclosure(
+            &state,
+            "b1",
+            ExportFormat::Epub,
+            false,
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let opf_on = unzip_stored(&epub_on.payload)
+            .into_iter()
+            .find(|(name, _)| name == "OEBPS/content.opf")
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .unwrap();
+        assert!(opf_on.contains(r#"<meta property="inkos:ai-disclosure-label">ai_assisted</meta>"#));
+
+        // 4) md-zip：开启→manifest.json.aiDisclosure + 独立 ai-disclosure.json。
+        let zip_on = build_export_artifact_with_disclosure(
+            &state,
+            "b1",
+            ExportFormat::MdZip,
+            false,
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let zip_entries = unzip_stored(&zip_on.payload);
+        let manifest_bytes = zip_entries
+            .iter()
+            .find(|(name, _)| name == "manifest.json")
+            .map(|(_, b)| b.as_slice())
+            .unwrap();
+        let manifest_val: serde_json::Value = serde_json::from_slice(manifest_bytes).unwrap();
+        assert_eq!(manifest_val["aiDisclosure"]["label"], "ai_assisted");
+        let companion_entry = zip_entries
+            .iter()
+            .find(|(name, _)| name == "ai-disclosure.json")
+            .map(|(_, b)| String::from_utf8(b.clone()).unwrap())
+            .expect("md-zip 须含 ai-disclosure.json");
+        assert!(companion_entry.contains(r#""label": "ai_assisted""#));
+
+        // 5) txt：正文零污染，伴随清单 JSON 单独挂在 companion_disclosure_json。
+        let txt_on = build_export_artifact_with_disclosure(
+            &state,
+            "b1",
+            ExportFormat::Txt,
+            false,
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let txt_text = String::from_utf8(txt_on.payload).unwrap();
+        assert!(!txt_text.contains("ai_disclosure_label"));
+        let companion = txt_on
+            .companion_disclosure_json
+            .expect("txt 开启开关须产出伴随清单 JSON");
+        assert!(companion.contains(r#""label": "ai_assisted""#));
     }
 }

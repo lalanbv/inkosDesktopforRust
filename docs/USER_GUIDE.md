@@ -292,6 +292,31 @@ RUST_LOG=debug /Applications/InkOS\ Desktop.app/Contents/MacOS/inkos-desktop   #
 
 ---
 
+## AI 参与度报告与导出合规标识（R84）
+
+书籍详情页提供「AI 参与度报告（估算）」只读折叠面板，并在导出卡片提供可选开关「写入生成合成内容元数据」（默认关闭，不影响既有导出格式）。
+
+### 估算口径（`version-source-attribution-v1`）
+
+- **AI 创作来源**：章节历史版本中来源为 `agent`（AI 起草）、`revision`（AI 修订）、`regeneration`（AI 重写）的存档事件；
+- **人工来源**：来源为 `manual`（人工编辑保存）的存档事件；
+- **中性来源**：来源为 `restore`（版本恢复）、`structure`（拆分/合并/重排存档）的事件不计入人机分子分母，避免结构调整污染估算；
+- **两项书级比率**：事件占比（全书 AI 事件 / 可归因事件）与字数加权占比（按已归因章节字数加权）；所有比率以整数半向上舍入至万分位（4 位小数）。
+
+### 五种导出格式的元数据落点（开启开关时）
+
+| 格式 | 元数据位置 |
+| --- | --- |
+| Markdown（`.md`） | 文件头部 YAML frontmatter（`ai_disclosure_label` / `ai_content_producer` / `ai_produce_id` 等 7 键） |
+| EPUB（`.epub`） | `OEBPS/content.opf` `<metadata>` 内 `<meta property="inkos:ai-*">` |
+| Word（`.docx`） | OOXML 自定义属性部件 `docProps/custom.xml`（同步声明于 `[Content_Types].xml` 与 `_rels/.rels`） |
+| Markdown 打包（`.zip`） | `manifest.json` 的 `aiDisclosure` 字段 + 独立 `ai-disclosure.json` |
+| 纯文本（`.txt`） | 正文零污染；落盘导出同步写出 `{文件}.ai-disclosure.json`，网页下载经响应头 `X-Inkos-Ai-Disclosure` 自动伴随下载 `.ai-disclosure.json` |
+
+> **合规边界声明**：上述报告与元数据仅依据本机章节版本来源标签估算，供作者自查与主动声明参考，**不构成法律意见**。依据《人工智能生成合成内容标识办法》（2025-09-01 施行），具体标识义务以发布平台与服务提供方规则为准，向外部平台交稿时请按平台要求主动声明。
+
+---
+
 ## 获取帮助
 
 - **文档**：本 `docs/` 目录与根 README（叙事基准）

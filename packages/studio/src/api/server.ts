@@ -9355,22 +9355,32 @@ function yamlScalar(value: unknown): string {
     // R50/1647 号：approvedOnly 回填（fb8c8e3e 状态机替换时 TS 侧遗失，
     // Rust 47 号移植体一直保留=同端点行为漂移；`=== "true"` 同 Rust 语义）。
     const approvedOnly = c.req.query("approvedOnly") === "true";
+    // R84 批二/1749 号：可选写入生成合成内容元数据（缺省关闭，输出字节零变化）。
+    const includeAiDisclosure = c.req.query("includeAiDisclosure") === "true";
 
     try {
       const artifact = await buildExportArtifact(state, id, {
         format: format as "txt" | "md" | "epub" | "md-zip" | "docx",
         chapterFilter,
         approvedOnly,
+        includeAiDisclosure,
       });
       const responseBody = typeof artifact.payload === "string"
         ? artifact.payload
         : new Uint8Array(artifact.payload);
-      return new Response(responseBody, {
-        headers: {
-          "Content-Type": artifact.contentType,
-          "Content-Disposition": `attachment; filename="${artifact.fileName}"`,
-        },
-      });
+      const headers: Record<string, string> = {
+        "Content-Type": artifact.contentType,
+        "Content-Disposition": `attachment; filename="${artifact.fileName}"`,
+      };
+      if (artifact.companionDisclosureJson) {
+        headers["X-Inkos-Ai-Disclosure"] = Buffer.from(
+          artifact.companionDisclosureJson,
+          "utf-8",
+        ).toString("base64");
+        headers["Access-Control-Expose-Headers"] =
+          "Content-Disposition, X-Inkos-Ai-Disclosure";
+      }
+      return new Response(responseBody, { headers });
     } catch (error) {
       if (error instanceof ChapterExportSourceError) return c.json({error:error.message,code:error.code,details:error.details},409);
       return c.json({ error: "Export failed" }, 500);
@@ -9381,10 +9391,23 @@ function yamlScalar(value: unknown): string {
 
   app.post("/api/v1/books/:id/export-save", async (c) => {
     const id = c.req.param("id");
-    // R50/1647 号：approvedOnly 一并回填（Rust export_save 同款 body 面）。
-    const { format, chapters, approvedOnly } = await c.req
-      .json<{ format?: string; chapters?: ReadonlyArray<number>; approvedOnly?: boolean }>()
-      .catch(() => ({ format: "txt" }) as { format?: string; chapters?: ReadonlyArray<number>; approvedOnly?: boolean });
+    // R50/1647 号：approvedOnly 一并回填；R84 批二/1749 号：includeAiDisclosure 透传。
+    const { format, chapters, approvedOnly, includeAiDisclosure } = await c.req
+      .json<{
+        format?: string;
+        chapters?: ReadonlyArray<number>;
+        approvedOnly?: boolean;
+        includeAiDisclosure?: boolean;
+      }>()
+      .catch(
+        () =>
+          ({ format: "txt" }) as {
+            format?: string;
+            chapters?: ReadonlyArray<number>;
+            approvedOnly?: boolean;
+            includeAiDisclosure?: boolean;
+          },
+      );
     const fmt = format ?? "txt";
     // R50/1647 号：正整数过滤（GET /export `chapters` CSV 同语义；空数组=
     // 空子集——与 GET 垃圾段过滤后为空集同语义，双端对齐）。
@@ -9413,14 +9436,17 @@ function yamlScalar(value: unknown): string {
           format: fmt,
           ...(chapterFilter ? { chapters: chapterFilter } : {}),
           ...(approvedOnly ? { approvedOnly: true } : {}),
+          ...(includeAiDisclosure === true ? { includeAiDisclosure: true } : {}),
         },
       });
       const details = result.data as Readonly<Record<string, unknown>> | undefined;
+      const companionDisclosurePath = details?.companionDisclosurePath as string | undefined;
       return c.json({
         ok: true,
         path: (details?.outputPath as string | undefined) ?? outputPath,
         format: fmt,
         chapters: (details?.chaptersExported as number | undefined) ?? 0,
+        ...(companionDisclosurePath ? { companionDisclosurePath } : {}),
       });
     } catch (e) {
       if (e instanceof ChapterExportSourceError) return c.json({error:e.message,code:e.code,details:e.details},409);

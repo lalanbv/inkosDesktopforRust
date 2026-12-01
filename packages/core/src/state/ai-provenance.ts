@@ -267,3 +267,185 @@ export function buildAiDisclosureMetadata(
     methodology: report.methodology,
   };
 }
+
+function escapeXmlFive(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function formatRatioScalar(value: number | null): string {
+  if (value === null) return "null";
+  if (value === 0) return "0";
+  if (value === 1) return "1";
+  return String(value);
+}
+
+function formatJsonStringScalar(value: string): string {
+  return JSON.stringify(value.replaceAll("\r", "").replaceAll("\n", " "));
+}
+
+/**
+ * R84 批二（1749 号）：Markdown 头部 YAML frontmatter（写入与读回双端同构）。
+ * 字符串值用 JSON 双引号安全转义（YAML 1.2 为 JSON 超集），防冒号/换行注入。
+ */
+export function formatAiDisclosureMarkdownFrontmatter(
+  meta: AiDisclosureMetadata,
+): string {
+  return [
+    "---",
+    `ai_disclosure_label: ${meta.label}`,
+    `ai_content_producer: ${formatJsonStringScalar(meta.contentProducer)}`,
+    `ai_produce_id: ${formatJsonStringScalar(meta.produceId)}`,
+    `ai_estimated_ratio: ${formatRatioScalar(meta.estimatedAiRatio)}`,
+    `ai_estimated_word_ratio: ${formatRatioScalar(meta.estimatedAiWordRatio)}`,
+    `ai_chapter_count: ${meta.chapterCount}`,
+    `ai_methodology: ${meta.methodology}`,
+    "---",
+    "",
+    "",
+  ].join("\n");
+}
+
+function parseOptionalRatioScalar(raw: string): number | null | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "null") return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0 || num > 1) return undefined;
+  return num;
+}
+
+function parseYamlStringScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      // fall through
+    }
+  }
+  return trimmed;
+}
+
+/** 读回 Markdown 头部 AI 合规 frontmatter；缺失或不完整返回 null。 */
+export function parseAiDisclosureMarkdownFrontmatter(
+  markdown: string,
+): AiDisclosureMetadata | null {
+  const normalized = markdown.replaceAll("\r\n", "\n");
+  if (!normalized.startsWith("---\n")) return null;
+  const closeIdx = normalized.indexOf("\n---\n", 4);
+  if (closeIdx === -1) return null;
+  const block = normalized.slice(4, closeIdx);
+  const fields = new Map<string, string>();
+  for (const line of block.split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon === -1) continue;
+    fields.set(line.slice(0, colon).trim(), line.slice(colon + 1).trim());
+  }
+  const label = fields.get("ai_disclosure_label");
+  if (
+    label !== "human_only" &&
+    label !== "ai_assisted" &&
+    label !== "ai_generated" &&
+    label !== "unattributed"
+  ) {
+    return null;
+  }
+  const producer = fields.get("ai_content_producer");
+  const produceId = fields.get("ai_produce_id");
+  const ratioRaw = fields.get("ai_estimated_ratio");
+  const wordRatioRaw = fields.get("ai_estimated_word_ratio");
+  const countRaw = fields.get("ai_chapter_count");
+  const methodology = fields.get("ai_methodology");
+  if (
+    producer === undefined ||
+    produceId === undefined ||
+    ratioRaw === undefined ||
+    wordRatioRaw === undefined ||
+    countRaw === undefined ||
+    methodology !== AI_PROVENANCE_METHODOLOGY
+  ) {
+    return null;
+  }
+  const estimatedAiRatio = parseOptionalRatioScalar(ratioRaw);
+  const estimatedAiWordRatio = parseOptionalRatioScalar(wordRatioRaw);
+  const chapterCount = Number(countRaw);
+  if (
+    estimatedAiRatio === undefined ||
+    estimatedAiWordRatio === undefined ||
+    !Number.isInteger(chapterCount) ||
+    chapterCount < 0
+  ) {
+    return null;
+  }
+  return {
+    label,
+    contentProducer: parseYamlStringScalar(producer),
+    produceId: parseYamlStringScalar(produceId),
+    estimatedAiRatio,
+    estimatedAiWordRatio,
+    chapterCount,
+    methodology,
+  };
+}
+
+/**
+ * R84 批二（1749 号）：EPUB 3 OPF `<metadata>` 内嵌隐式标识片段
+ * （`property="inkos:ai-*"` 命名空间，与 Rust `format_ai_disclosure_epub_meta_xml` 逐字节同文）。
+ */
+export function formatAiDisclosureEpubMetaXml(meta: AiDisclosureMetadata): string {
+  const entries: ReadonlyArray<readonly [string, string]> = [
+    ["inkos:ai-disclosure-label", meta.label],
+    ["inkos:ai-content-producer", meta.contentProducer],
+    ["inkos:ai-produce-id", meta.produceId],
+    ["inkos:ai-estimated-ratio", formatRatioScalar(meta.estimatedAiRatio)],
+    ["inkos:ai-estimated-word-ratio", formatRatioScalar(meta.estimatedAiWordRatio)],
+    ["inkos:ai-chapter-count", String(meta.chapterCount)],
+    ["inkos:ai-methodology", meta.methodology],
+  ];
+  return (
+    entries
+      .map(
+        ([prop, value]) =>
+          `    <meta property="${prop}">${escapeXmlFive(value)}</meta>`,
+      )
+      .join("\n") + "\n"
+  );
+}
+
+const OOXML_CUSTOM_PROPS_FMTID = "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}";
+
+/**
+ * R84 批二（1749 号）：DOCX OOXML 自定义属性部件 `docProps/custom.xml`
+ * （ECMA-376 Part 2，与 Rust `format_ai_disclosure_docx_custom_xml` 逐字节同文）。
+ */
+export function formatAiDisclosureDocxCustomXml(meta: AiDisclosureMetadata): string {
+  const entries: ReadonlyArray<readonly [string, string]> = [
+    ["inkos:aiDisclosureLabel", meta.label],
+    ["inkos:aiContentProducer", meta.contentProducer],
+    ["inkos:aiProduceId", meta.produceId],
+    ["inkos:aiEstimatedRatio", formatRatioScalar(meta.estimatedAiRatio)],
+    ["inkos:aiEstimatedWordRatio", formatRatioScalar(meta.estimatedAiWordRatio)],
+    ["inkos:aiChapterCount", String(meta.chapterCount)],
+    ["inkos:aiMethodology", meta.methodology],
+  ];
+  const body = entries
+    .map(
+      ([name, value], index) =>
+        `<property fmtid="${OOXML_CUSTOM_PROPS_FMTID}" pid="${index + 2}" name="${name}"><vt:lpwstr>${escapeXmlFive(value)}</vt:lpwstr></property>`,
+    )
+    .join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">${body}</Properties>`;
+}
+
+/**
+ * R84 批二（1749 号）：TXT 伴随清单 & md-zip 独立清单 JSON（固定键序 + 2 空格缩进 + 尾换行，
+ * 与 Rust `format_ai_disclosure_companion_json` 逐字节同文）。
+ */
+export function formatAiDisclosureCompanionJson(meta: AiDisclosureMetadata): string {
+  return `${JSON.stringify(meta, null, 2)}\n`;
+}

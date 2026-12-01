@@ -57,7 +57,7 @@ use serde_json::{json, Value};
 
 use crate::agents::ai_tells::{analyze_ai_tells, AITellIssue, AITellSeverity};
 use crate::interaction::edit_controller::execute_chapter_replace;
-use crate::interaction::export_artifact::{build_export_artifact, ExportFormat};
+use crate::interaction::export_artifact::{build_export_artifact_with_disclosure, ExportFormat};
 use crate::llm::provider::{LLMMessage, LLMRole};
 use crate::models::book::{BookStatus, ChapterReviewModeVal};
 use crate::server::books_routes::BooksRuntime;
@@ -1868,6 +1868,10 @@ pub async fn export_save(
         .get("approvedOnly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let include_ai_disclosure = parsed
+        .get("includeAiDisclosure")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // R50/1647 号：chapters 勾选子集（TS body `chapters` 数组镜像——正整数
     // 过滤；空数组=空子集，与 GET `chapters=垃圾段` 过滤后空集同语义）。
     // 此前 body 收了 chapters 却静默全量导出（契约谎言，双端同款）。
@@ -1888,13 +1892,14 @@ pub async fn export_save(
         .state
         .book_dir(&book_id)
         .join(format!("{book_id}.{}", export_format.extension()));
-    match build_export_artifact(
+    match build_export_artifact_with_disclosure(
         &runtime.state,
         &book_id,
         export_format,
         approved_only,
         Some(&output_path),
         chapter_filter.as_deref(),
+        include_ai_disclosure,
     )
     .await
     {
@@ -1909,15 +1914,25 @@ pub async fn export_save(
             {
                 return internal_error(error);
             }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "ok": true,
-                    "path": artifact.output_path,
-                    "format": fmt,
-                    "chapters": artifact.chapters_exported,
-                })),
-            )
+            let mut body_json = json!({
+                "ok": true,
+                "path": artifact.output_path,
+                "format": fmt,
+                "chapters": artifact.chapters_exported,
+            });
+            if let Some(ref companion_json) = artifact.companion_disclosure_json {
+                let companion_path = format!("{}.ai-disclosure.json", artifact.output_path);
+                if let Err(error) = crate::utils::atomic_file_set::write_file_atomic_bytes(
+                    std::path::Path::new(&companion_path),
+                    companion_json.as_bytes(),
+                )
+                .await
+                {
+                    return internal_error(error);
+                }
+                body_json["companionDisclosurePath"] = json!(companion_path);
+            }
+            (StatusCode::OK, Json(body_json))
         }
         // 1681 号：源一致性校验拒绝 → 409（响应体三键与 TS 8907 行同形）。
         Err(crate::interaction::export_artifact::ExportError::SourceMismatch(m)) => (

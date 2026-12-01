@@ -9,6 +9,16 @@ import {readChapterHeading} from '../utils/chapter-splitter.js';
 import {buildLengthSpec, chapterLengthDelivery, countChapterLength, defaultChapterLength} from '../utils/length-metrics.js';
 import { chapterFileNumber, compareByCodePoint } from "../utils/chapter-files.js";
 import { writeTextAtomic } from "../utils/atomic-write.js";
+import { listChapterVersions } from "../state/chapter-workspace.js";
+import {
+  buildAiDisclosureMetadata,
+  buildAiProvenanceReport,
+  formatAiDisclosureCompanionJson,
+  formatAiDisclosureDocxCustomXml,
+  formatAiDisclosureEpubMetaXml,
+  formatAiDisclosureMarkdownFrontmatter,
+  type AiDisclosureMetadata,
+} from "../state/ai-provenance.js";
 
 export interface ExportStateLike {
   readonly bookDir: (bookId: string) => string;
@@ -44,6 +54,8 @@ export interface ExportArtifact {
   readonly format: "txt" | "md" | "epub" | "md-zip" | "docx";
   readonly contentType: string;
   readonly payload: string | Uint8Array;
+  /** R84 批二/1749 号：txt 格式开启 AI 合规元数据开关时的伴随清单 JSON。 */
+  readonly companionDisclosureJson?: string;
 }
 
 /** Read once: measurements, exported text and the receipt describe the same source. */
@@ -305,6 +317,9 @@ export function docxDocumentXml(
  * word/document.xml → word/styles.xml）。 */
 export const DOCX_CONTENT_TYPES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>';
 
+/** R84 批二（1749 号）：启用 AI 合规自定义属性部件 `docProps/custom.xml` 时的 Content_Types（Rust 字面同文）。 */
+export const DOCX_CONTENT_TYPES_WITH_DISCLOSURE_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/></Types>';
+
 /**
  * R66/1711：EPUB 最小样式（正文字族 CJK 回退栈/行高/段首缩进/标题层级）——
  * 与 engine-rs build_epub 的 OEBPS/style.css **同值常量**（Rust 侧
@@ -320,7 +335,40 @@ export { EPUB_STYLE_CSS };
 
 export const DOCX_RELS_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
 
+/** R84 批二（1749 号）：启用 AI 合规自定义属性部件 `docProps/custom.xml` 时的包关系（Rust 字面同文）。 */
+export const DOCX_RELS_WITH_DISCLOSURE_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/></Relationships>';
+
 export const DOCX_STYLES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style></w:styles>';
+
+async function injectEpubAiDisclosureMeta(
+  epubBytes: Uint8Array,
+  meta: AiDisclosureMetadata,
+): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(epubBytes);
+  const opfName = Object.keys(zip.files).find((name) => name.endsWith(".opf"));
+  if (!opfName) return epubBytes;
+  const opfFile = zip.file(opfName);
+  if (!opfFile) return epubBytes;
+  const opfText = await opfFile.async("string");
+  const metaFragment = formatAiDisclosureEpubMetaXml(meta);
+  const updatedOpf = opfText.includes("</metadata>")
+    ? opfText.replace("</metadata>", `${metaFragment}  </metadata>`)
+    : opfText;
+  zip.file(opfName, updatedOpf);
+  // 重构新 zip 确保 mimetype 仍在首位且 STORE 不压缩（EPUB 3 规范硬要求）。
+  const rebuilt = new JSZip();
+  const mimetypeFile = zip.file("mimetype");
+  if (mimetypeFile) {
+    rebuilt.file("mimetype", await mimetypeFile.async("uint8array"), { compression: "STORE" });
+  }
+  for (const name of Object.keys(zip.files)) {
+    if (name === "mimetype") continue;
+    const entry = zip.files[name];
+    if (!entry || entry.dir) continue;
+    rebuilt.file(name, await entry.async("uint8array"));
+  }
+  return rebuilt.generateAsync({ type: "uint8array" });
+}
 
 export async function buildExportArtifact(
   state: ExportStateLike,
@@ -333,6 +381,8 @@ export async function buildExportArtifact(
     /** R50/1647 号：仅导出 approved 章（fb8c8e3e 遗失回填）。与 Rust 同
      * 优先级：approvedOnly 置位时 chapterFilter 被忽略（互斥非交集）。 */
     readonly approvedOnly?: boolean;
+    /** R84 批二/1749 号：可选写入生成合成内容元数据（缺省关闭，输出字节零变化）。 */
+    readonly includeAiDisclosure?: boolean;
   },
 ): Promise<ExportArtifact> {
   const format = options.format ?? "txt";
@@ -354,6 +404,24 @@ export async function buildExportArtifact(
   const receipt = {kind: "book_exported" as const, workId: bookId, sourceDigest, delivery,
     exportSourcePaths: chapters.map(chapter=>`source/chapters/${chapter.file}`)};
 
+  // R84 批二：仅显式开启开关时读取已选章版本来源构造国标要素元数据（缺省零额外 IO）。
+  let disclosure: AiDisclosureMetadata | undefined;
+  if (options.includeAiDisclosure === true) {
+    const inputs = await Promise.all(
+      chapters.map(async (chapter) => {
+        const versions = await listChapterVersions(bookDir, chapter.number).catch(() => []);
+        return {
+          number: chapter.number,
+          title: chapter.title ?? "",
+          wordCount: chapter.count,
+          sources: versions.map((v) => v.source),
+        };
+      }),
+    );
+    const report = buildAiProvenanceReport(book.title, inputs);
+    disclosure = buildAiDisclosureMetadata(report, "InkOS Desktop", bookId);
+  }
+
   if (format === "epub") {
     const epubChapters: Array<{ title: string; content: string }> = [];
     for (const chapter of chapters) {
@@ -364,15 +432,14 @@ export async function buildExportArtifact(
       {
         title: book.title,
         lang: book.language === "en" ? "en" : "zh-CN",
-        // R66/1711：EPUB 最小样式（正文字族 CJK 回退/行高/段首缩进/标题层级）
-        // ——与 engine-rs build_epub 的 OEBPS/style.css 同值常量（两腿产物
-        // 结构不同形〔epub-gen-memory vs 手写 stored-zip〕，条目集 duel 不可比
-        // ——腿内结构断言覆盖，见变更记录）。⚠ R72 边界：排版令牌单源未建，
-        // 此处硬编码，令牌落地时收敛。
         css: EPUB_STYLE_CSS,
       },
       epubChapters,
     );
+    const rawEpub = await epubInstance.genEpub();
+    const epubPayload = disclosure
+      ? await injectEpubAiDisclosureMeta(rawEpub, disclosure)
+      : rawEpub;
     return {
       ...receipt,
       outputPath,
@@ -381,17 +448,19 @@ export async function buildExportArtifact(
       totalWords,
       format,
       contentType: "application/epub+zip",
-      payload: await epubInstance.genEpub(),
+      payload: epubPayload,
     };
   }
 
   if (format === "docx") {
     // R50/1652 号：最小 4-part OOXML（条目序固定，STORE 零压缩=双端同为
-    // method-0，duel 解包逐条目可比）。Rust 镜像 = export_artifact.rs
-    // ExportFormat::Docx 分支（StoredZipWriter）。
+    // method-0，duel 解包逐条目可比）；R84 批二开启开关时升 5-part（含 docProps/custom.xml）。
     const zip = new JSZip();
-    zip.file("[Content_Types].xml", DOCX_CONTENT_TYPES_XML);
-    zip.file("_rels/.rels", DOCX_RELS_XML);
+    zip.file(
+      "[Content_Types].xml",
+      disclosure ? DOCX_CONTENT_TYPES_WITH_DISCLOSURE_XML : DOCX_CONTENT_TYPES_XML,
+    );
+    zip.file("_rels/.rels", disclosure ? DOCX_RELS_WITH_DISCLOSURE_XML : DOCX_RELS_XML);
     const documentXml = docxDocumentXml(
       book.title,
       book.writing?.volumes ?? [],
@@ -404,6 +473,9 @@ export async function buildExportArtifact(
     );
     zip.file("word/document.xml", documentXml);
     zip.file("word/styles.xml", DOCX_STYLES_XML);
+    if (disclosure) {
+      zip.file("docProps/custom.xml", formatAiDisclosureDocxCustomXml(disclosure));
+    }
     return {
       ...receipt,
       outputPath,
@@ -433,12 +505,18 @@ export async function buildExportArtifact(
         wordCount: chapter.count,
       });
     }
-    const manifest = {
+    const manifest: Record<string, unknown> = {
       book: { id: bookId, title: book.title, language: book.language ?? null },
       volumes,
       chapters: manifestChapters,
     };
+    if (disclosure) {
+      manifest.aiDisclosure = disclosure;
+    }
     zip.file("manifest.json", JSON.stringify(manifest, null, 2));
+    if (disclosure) {
+      zip.file("ai-disclosure.json", formatAiDisclosureCompanionJson(disclosure));
+    }
     return {
       ...receipt,
       outputPath,
@@ -456,6 +534,15 @@ export async function buildExportArtifact(
   for (const chapter of chapters) {
     parts.push(chapter.markdown);
   }
+  const joined = parts.join("\n\n");
+  const payload =
+    format === "md" && disclosure
+      ? `${formatAiDisclosureMarkdownFrontmatter(disclosure)}${joined}`
+      : joined;
+  const companionDisclosureJson =
+    format === "txt" && disclosure
+      ? formatAiDisclosureCompanionJson(disclosure)
+      : undefined;
 
   return {
     ...receipt,
@@ -465,7 +552,8 @@ export async function buildExportArtifact(
     totalWords,
     format,
     contentType: format === "md" ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
-    payload: parts.join("\n\n"),
+    payload,
+    ...(companionDisclosureJson ? { companionDisclosureJson } : {}),
   };
 }
 
@@ -478,11 +566,22 @@ export async function writeExportArtifact(
     readonly chapterFilter?: ReadonlyArray<number>;
     /** R50/1647 号：approvedOnly 透传（互斥优先级同 buildExportArtifact）。 */
     readonly approvedOnly?: boolean;
+    /** R84 批二/1749 号：可选写入生成合成内容元数据（txt 额外写出伴随清单文件）。 */
+    readonly includeAiDisclosure?: boolean;
   },
-): Promise<Omit<ExportArtifact, "payload" | "contentType" | "fileName">> {
+): Promise<
+  Omit<ExportArtifact, "payload" | "contentType" | "fileName" | "companionDisclosureJson"> & {
+    readonly companionDisclosurePath?: string;
+  }
+> {
   const artifact = await buildExportArtifact(state, bookId, options);
   await mkdir(dirname(artifact.outputPath), { recursive: true });
   await writeTextAtomic(artifact.outputPath, artifact.payload);
+  let companionDisclosurePath: string | undefined;
+  if (artifact.companionDisclosureJson) {
+    companionDisclosurePath = `${artifact.outputPath}.ai-disclosure.json`;
+    await writeTextAtomic(companionDisclosurePath, artifact.companionDisclosureJson);
+  }
   return {
     kind: artifact.kind,
     workId: artifact.workId,
@@ -493,5 +592,6 @@ export async function writeExportArtifact(
     chaptersExported: artifact.chaptersExported,
     totalWords: artifact.totalWords,
     format: artifact.format,
+    ...(companionDisclosurePath ? { companionDisclosurePath } : {}),
   };
 }
