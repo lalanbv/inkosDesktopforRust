@@ -2,7 +2,7 @@
 //! 457 号：ChapterWorkspacePanel 交互测试——本章提示词保存（PUT /brief 载荷）
 //! 与灵感抽卡（POST /inspiration 卡片渲染）链路锁定。
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChapterWorkspacePanel } from "./ChapterWorkspacePanel";
 import type { TFunction } from "../hooks/use-i18n";
@@ -28,8 +28,12 @@ const fetchJsonMock = vi.fn(async (path: string, init?: { method?: string; body?
     return { content: "# 第3章\n\n旧版本正文一行。\n\n旧版本正文二行。" };
   }
   // R53/1657 号：当前章正文（比较面「当前」侧）。
-  if (/\/chapters\/\d+$/.test(path)) {
+  if (/\/chapters\/\d+$/.test(path) && init?.method !== "PUT") {
     return { content: "# 第3章\n\n旧版本正文一行。\n\n当前新正文。" };
+  }
+  // R83（1751 号）：逐块合并保存（PUT 带 baseHash）。
+  if (/\/chapters\/\d+$/.test(path) && init?.method === "PUT") {
+    return { content: "" };
   }
   if (path.includes("/restore")) {
     return {};
@@ -239,4 +243,41 @@ describe("ChapterWorkspacePanel 交互（457 号）", () => {
     expect(document.querySelector('[data-testid="diff-guide"]')).toBeDefined();
   });
 
+  it("R83 逐块采纳：拒唯一变更块合并保存（PUT 带 baseHash）+ 成功回执", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const compare = Array.from(document.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "reader.compareVersion",
+    ) as HTMLButtonElement;
+    await user.click(compare);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="selective-diff-review"]')).toBeDefined();
+    });
+
+    // 拒绝唯一变更块（0 号：旧二行→当前新正文），合并应保留旧文
+    fireEvent.click(document.querySelector('[data-testid="selective-diff-reject-0"]')!);
+    fireEvent.click(document.querySelector('[data-testid="selective-diff-apply"]')!);
+
+    await vi.waitFor(() => {
+      expect(
+        fetchJsonMock.mock.calls.some(
+          ([path, init]) =>
+            /\/chapters\/\d+$/.test(String(path)) && init?.method === "PUT",
+        ),
+      ).toBe(true);
+    });
+    const put = fetchJsonMock.mock.calls.find(
+      ([path, init]) => /\/chapters\/\d+$/.test(String(path)) && init?.method === "PUT",
+    );
+    const payload = JSON.parse(String((put![1] as RequestInit).body)) as {
+      content: string;
+      baseHash: string;
+    };
+    // 全拒=旧稿（数学不变量）；baseHash=比较时抓取的当前正文指纹（R91 语义）
+    expect(payload.content).toBe("# 第3章\n\n旧版本正文一行。\n\n旧版本正文二行。");
+    expect(payload.baseHash).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("reader.blockApplyComplete");
+    });
+  });
 });

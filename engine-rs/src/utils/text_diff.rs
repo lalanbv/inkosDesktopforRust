@@ -18,18 +18,14 @@ pub struct TextDiffLine {
     pub text: String,
 }
 
-/// LCS 行级 diff：旧独有=removed、新独有=added、共有=kept。行切分 = `\n`
-/// （章正文正典 LF，CR 视作行内容一部分）。TS 镜像 = `diffChapterText`。
-pub fn diff_chapter_text(old_text: &str, new_text: &str) -> Vec<TextDiffLine> {
-    let old_lines: Vec<&str> = old_text.split('\n').collect();
-    let new_lines: Vec<&str> = new_text.split('\n').collect();
-    let n = old_lines.len();
-    let m = new_lines.len();
-    // DP 表（Vec<u32> 行级——数千行 O(n·m) 可控）。
+fn diff_sequences(old_units: &[&str], new_units: &[&str]) -> Vec<TextDiffLine> {
+    let n = old_units.len();
+    let m = new_units.len();
+    // DP 表（Vec<u32> 行级——数千单元 O(n·m) 可控）。
     let mut dp = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            dp[i][j] = if old_lines[i] == new_lines[j] {
+            dp[i][j] = if old_units[i] == new_units[j] {
                 dp[i + 1][j + 1] + 1
             } else {
                 dp[i + 1][j].max(dp[i][j + 1])
@@ -39,23 +35,23 @@ pub fn diff_chapter_text(old_text: &str, new_text: &str) -> Vec<TextDiffLine> {
     let mut out = Vec::new();
     let (mut i, mut j) = (0usize, 0usize);
     while i < n && j < m {
-        if old_lines[i] == new_lines[j] {
+        if old_units[i] == new_units[j] {
             out.push(TextDiffLine {
                 kind: TextDiffKind::Kept,
-                text: old_lines[i].to_string(),
+                text: old_units[i].to_string(),
             });
             i += 1;
             j += 1;
         } else if dp[i + 1][j] >= dp[i][j + 1] {
             out.push(TextDiffLine {
                 kind: TextDiffKind::Removed,
-                text: old_lines[i].to_string(),
+                text: old_units[i].to_string(),
             });
             i += 1;
         } else {
             out.push(TextDiffLine {
                 kind: TextDiffKind::Added,
-                text: new_lines[j].to_string(),
+                text: new_units[j].to_string(),
             });
             j += 1;
         }
@@ -63,18 +59,188 @@ pub fn diff_chapter_text(old_text: &str, new_text: &str) -> Vec<TextDiffLine> {
     while i < n {
         out.push(TextDiffLine {
             kind: TextDiffKind::Removed,
-            text: old_lines[i].to_string(),
+            text: old_units[i].to_string(),
         });
         i += 1;
     }
     while j < m {
         out.push(TextDiffLine {
             kind: TextDiffKind::Added,
-            text: new_lines[j].to_string(),
+            text: new_units[j].to_string(),
         });
         j += 1;
     }
     out
+}
+
+/// LCS 行级 diff：旧独有=removed、新独有=added、共有=kept。行切分 = `\n`
+/// （章正文正典 LF，CR 视作行内容一部分）。TS 镜像 = `diffChapterText`。
+pub fn diff_chapter_text(old_text: &str, new_text: &str) -> Vec<TextDiffLine> {
+    let old_lines: Vec<&str> = old_text.split('\n').collect();
+    let new_lines: Vec<&str> = new_text.split('\n').collect();
+    diff_sequences(&old_lines, &new_lines)
+}
+
+/// R83（1751 号）：逐块采纳块类型（TS `DiffBlock` 逐键镜像）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum DiffBlock {
+    Equal {
+        units: Vec<String>,
+    },
+    Change {
+        id: usize,
+        removed: Vec<String>,
+        added: Vec<String>,
+    },
+}
+
+/// 变更块决策（TS `HunkDecision` 镜像）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HunkDecision {
+    Accept,
+    Reject,
+}
+
+fn group_diff_to_blocks(lines: &[TextDiffLine]) -> Vec<DiffBlock> {
+    let mut blocks = Vec::new();
+    let mut next_id = 0usize;
+    let mut i = 0usize;
+    while i < lines.len() {
+        if lines[i].kind == TextDiffKind::Kept {
+            let mut units = Vec::new();
+            while i < lines.len() && lines[i].kind == TextDiffKind::Kept {
+                units.push(lines[i].text.clone());
+                i += 1;
+            }
+            blocks.push(DiffBlock::Equal { units });
+        } else {
+            let mut removed = Vec::new();
+            let mut added = Vec::new();
+            while i < lines.len() && lines[i].kind != TextDiffKind::Kept {
+                match lines[i].kind {
+                    TextDiffKind::Removed => removed.push(lines[i].text.clone()),
+                    TextDiffKind::Added => added.push(lines[i].text.clone()),
+                    TextDiffKind::Kept => break,
+                }
+                i += 1;
+            }
+            blocks.push(DiffBlock::Change {
+                id: next_id,
+                removed,
+                added,
+            });
+            next_id += 1;
+        }
+    }
+    blocks
+}
+
+/// R83（1751 号）：行级 diff 聚合成可逐块采纳/拒绝的变更块序列（与 TS `buildDiffHunks` 同构）。
+pub fn build_diff_hunks(old_text: &str, new_text: &str) -> Vec<DiffBlock> {
+    let lines = diff_chapter_text(old_text, new_text);
+    group_diff_to_blocks(&lines)
+}
+
+fn is_sentence_terminator(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？' | '；' | '!' | '?' | '\n')
+}
+
+fn is_closing_punct(ch: char) -> bool {
+    matches!(ch, '”' | '’' | '」' | '』' | '）' | '》' | '"' | ')')
+}
+
+/// R83（1751 号）：中文句读无损切分（借切片零分配；与 TS `splitChineseSentences` 逐字符同构）。
+pub fn split_chinese_sentences(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut iter = text.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if is_sentence_terminator(ch) {
+            let mut end = idx + ch.len_utf8();
+            if ch != '\n' {
+                while let Some(&(next_idx, next_ch)) = iter.peek() {
+                    if is_closing_punct(next_ch) {
+                        end = next_idx + next_ch.len_utf8();
+                        iter.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            out.push(&text[start..end]);
+            start = end;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// R83（1751 号）：按中文句读切分并聚合成句级逐块采纳序列（与 TS `buildSentenceDiffHunks` 同构）。
+pub fn build_sentence_diff_hunks(old_text: &str, new_text: &str) -> Vec<DiffBlock> {
+    let old_units = split_chinese_sentences(old_text);
+    let new_units = split_chinese_sentences(new_text);
+    let lines = diff_sequences(&old_units, &new_units);
+    group_diff_to_blocks(&lines)
+}
+
+/// 按逐块决策合并成最终文本（`line_mode=true` 用 `\n` 连接，否则无缝拼接）。
+pub fn apply_diff_hunk_decisions(
+    blocks: &[DiffBlock],
+    decisions: &std::collections::HashMap<usize, HunkDecision>,
+    line_mode: bool,
+) -> String {
+    let mut units: Vec<&str> = Vec::new();
+    for block in blocks {
+        match block {
+            DiffBlock::Equal { units: eq } => {
+                for u in eq {
+                    units.push(u.as_str());
+                }
+            }
+            DiffBlock::Change { id, removed, added } => {
+                let decision = decisions.get(id).copied().unwrap_or(HunkDecision::Accept);
+                let chosen = match decision {
+                    HunkDecision::Accept => added,
+                    HunkDecision::Reject => removed,
+                };
+                for u in chosen {
+                    units.push(u.as_str());
+                }
+            }
+        }
+    }
+    if line_mode {
+        units.join("\n")
+    } else {
+        units.concat()
+    }
+}
+
+/// R83（1751 号）：检测某变更块是否增删了设定专名/冻结词（按输入序去重，与 TS 同构）。
+pub fn detect_touched_frozen_terms(
+    removed_text: &str,
+    added_text: &str,
+    frozen_terms: &[&str],
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut touched = Vec::new();
+    for &raw in frozen_terms {
+        let term = raw.trim();
+        if term.is_empty() || !seen.insert(term) {
+            continue;
+        }
+        if removed_text.matches(term).count() != added_text.matches(term).count() {
+            touched.push(term.to_string());
+        }
+    }
+    touched
 }
 
 #[cfg(test)]

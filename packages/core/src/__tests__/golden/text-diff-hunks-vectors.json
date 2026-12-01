@@ -1,0 +1,81 @@
+{
+  "comment": "R83（1751 号）：修订逐块采纳——双端同读锁死（TS buildDiffHunks/buildSentenceDiffHunks/applyDiffHunkDecisions/detectTouchedFrozenTerms / Rust 同名镜像）。数学不变量：全 accept ≡ newText，全 reject ≡ oldText。",
+  "vectors": [
+    {
+      "name": "line-mode-single-hunk",
+      "mode": "line",
+      "oldText": "甲\n乙\n丙\n",
+      "newText": "甲\n乙改\n丙\n",
+      "expectedBlocks": [
+        { "kind": "equal", "units": ["甲"] },
+        { "kind": "change", "id": 0, "removed": ["乙"], "added": ["乙改"] },
+        { "kind": "equal", "units": ["丙", ""] }
+      ],
+      "decisions": { "0": "reject" },
+      "merged": "甲\n乙\n丙\n",
+      "frozenTerms": ["乙"],
+      "touchedFrozenTerms": []
+    },
+    {
+      "name": "line-mode-two-hunks-accept-one",
+      "mode": "line",
+      "oldText": "头\n旧一\n尾一\n旧二\n尾二\n",
+      "newText": "头\n新一\n尾一\n新二\n尾二\n",
+      "expectedBlocks": [
+        { "kind": "equal", "units": ["头"] },
+        { "kind": "change", "id": 0, "removed": ["旧一"], "added": ["新一"] },
+        { "kind": "equal", "units": ["尾一"] },
+        { "kind": "change", "id": 1, "removed": ["旧二"], "added": ["新二"] },
+        { "kind": "equal", "units": ["尾二", ""] }
+      ],
+      "decisions": { "0": "accept", "1": "reject" },
+      "merged": "头\n新一\n尾一\n旧二\n尾二\n",
+      "frozenTerms": [],
+      "touchedFrozenTerms": []
+    },
+    {
+      "name": "line-mode-delete-hunk-accepted",
+      "mode": "line",
+      "oldText": "头\n旧一\n旧二\n尾\n",
+      "newText": "头\n尾\n",
+      "expectedBlocks": [
+        { "kind": "equal", "units": ["头"] },
+        { "kind": "change", "id": 0, "removed": ["旧一", "旧二"], "added": [] },
+        { "kind": "equal", "units": ["尾", ""] }
+      ],
+      "decisions": { "0": "accept" },
+      "merged": "头\n尾\n",
+      "frozenTerms": ["旧一", "不存在"],
+      "touchedFrozenTerms": ["旧一"]
+    },
+    {
+      "name": "sentence-mode-dialogue",
+      "mode": "sentence",
+      "oldText": "她放下伞。雨停了。“你回来了。”",
+      "newText": "她收起伞。雨停了。“你怎么才回来。”",
+      "expectedBlocks": [
+        { "kind": "change", "id": 0, "removed": ["她放下伞。"], "added": ["她收起伞。"] },
+        { "kind": "equal", "units": ["雨停了。"] },
+        { "kind": "change", "id": 1, "removed": ["“你回来了。”"], "added": ["“你怎么才回来。”"] }
+      ],
+      "decisions": { "0": "accept", "1": "reject" },
+      "merged": "她收起伞。雨停了。“你回来了。”",
+      "frozenTerms": ["伞"],
+      "touchedFrozenTerms": []
+    },
+    {
+      "name": "sentence-mode-frozen-term-flagged",
+      "mode": "sentence",
+      "oldText": "碎镜钥匙躺在匣中。他叹了口气。",
+      "newText": "银匙躺在匣中。他叹了口气。",
+      "expectedBlocks": [
+        { "kind": "change", "id": 0, "removed": ["碎镜钥匙躺在匣中。"], "added": ["银匙躺在匣中。"] },
+        { "kind": "equal", "units": ["他叹了口气。"] }
+      ],
+      "decisions": {},
+      "merged": "银匙躺在匣中。他叹了口气。",
+      "frozenTerms": ["碎镜钥匙", "银匙"],
+      "touchedFrozenTerms": ["碎镜钥匙", "银匙"]
+    }
+  ]
+}

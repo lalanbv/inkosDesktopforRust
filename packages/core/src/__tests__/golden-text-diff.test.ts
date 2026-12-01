@@ -5,7 +5,17 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { diffChapterText, diffSummary, type TextDiffLine } from "../utils/text-diff.js";
+import {
+  applyDiffHunkDecisions,
+  buildDiffHunks,
+  buildSentenceDiffHunks,
+  detectTouchedFrozenTerms,
+  diffChapterText,
+  diffSummary,
+  splitChineseSentences,
+  type DiffBlock,
+  type TextDiffLine,
+} from "../utils/text-diff.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = JSON.parse(
@@ -27,5 +37,70 @@ describe("diffChapterText golden（R53/1657 号）", () => {
 
   it("golden 非空防空转", () => {
     expect(fixture.vectors.length).toBeGreaterThanOrEqual(8);
+  });
+});
+
+// ── R83（1751 号）：修订逐块采纳 + 中文句读切块 + 冻结词保护 ───────────
+
+const hunkFixture = JSON.parse(
+  readFileSync(resolve(here, "golden/text-diff-hunks-vectors.json"), "utf-8"),
+) as {
+  vectors: Array<{
+    name: string;
+    mode: "line" | "sentence";
+    oldText: string;
+    newText: string;
+    expectedBlocks: DiffBlock[];
+    decisions: Record<string, "accept" | "reject">;
+    merged: string;
+    frozenTerms: string[];
+    touchedFrozenTerms: string[];
+  }>;
+};
+
+describe("修订逐块采纳 golden（R83/1751 号）", () => {
+  it("块划分与决策合并双端逐格锁定", () => {
+    expect(hunkFixture.vectors.length).toBeGreaterThanOrEqual(5);
+    for (const vector of hunkFixture.vectors) {
+      const blocks =
+        vector.mode === "line"
+          ? buildDiffHunks(vector.oldText, vector.newText)
+          : buildSentenceDiffHunks(vector.oldText, vector.newText);
+      expect(blocks, `块划分漂移: ${vector.name}`).toEqual(vector.expectedBlocks);
+      const merged = applyDiffHunkDecisions(
+        blocks,
+        Object.fromEntries(
+          Object.entries(vector.decisions).map(([id, d]) => [Number(id), d]),
+        ),
+        vector.mode,
+      );
+      expect(merged, `合并漂移: ${vector.name}`).toBe(vector.merged);
+      const touched = detectTouchedFrozenTerms(
+        vector.expectedBlocks.flatMap((b) => (b.kind === "change" ? b.removed : [])).join(vector.mode === "line" ? "\n" : ""),
+        vector.expectedBlocks.flatMap((b) => (b.kind === "change" ? b.added : [])).join(vector.mode === "line" ? "\n" : ""),
+        vector.frozenTerms,
+      );
+      expect(touched, `冻结词告警漂移: ${vector.name}`).toEqual(vector.touchedFrozenTerms);
+    }
+  });
+
+  it("数学不变量：全 accept ≡ newText，全 reject ≡ oldText；splitChineseSentences 无损", () => {
+    for (const vector of hunkFixture.vectors) {
+      const blocks =
+        vector.mode === "line"
+          ? buildDiffHunks(vector.oldText, vector.newText)
+          : buildSentenceDiffHunks(vector.oldText, vector.newText);
+      const allAccept = applyDiffHunkDecisions(blocks, {}, vector.mode);
+      const allReject = applyDiffHunkDecisions(
+        blocks,
+        Object.fromEntries(blocks.flatMap((b) => (b.kind === "change" ? [[b.id, "reject" as const]] : []))),
+        vector.mode,
+      );
+      expect(allAccept, `全采不变量: ${vector.name}`).toBe(vector.newText);
+      expect(allReject, `全拒不变量: ${vector.name}`).toBe(vector.oldText);
+    }
+    const sample = "甲说“你好。”她走了！真的吗？";
+    expect(splitChineseSentences(sample).join("")).toBe(sample);
+    expect(splitChineseSentences("")).toEqual([]);
   });
 });

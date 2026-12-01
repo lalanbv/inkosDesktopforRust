@@ -296,10 +296,17 @@ export {
   type EntityCardLike,
   type EntityHighlightHit,
 } from "./utils/entity-highlight.js";
-// R53/1657 号：章版本比较 LCS 行级 diff（历史比较面；golden 双端锁定）。
+// R53/1657 + R83/1751 号：章版本比较 LCS diff 与修订逐块采纳（行级/句读级/冻结词；golden 双端锁定）。
 export {
+  applyDiffHunkDecisions,
+  buildDiffHunks,
+  buildSentenceDiffHunks,
+  detectTouchedFrozenTerms,
   diffChapterText,
   diffSummary,
+  splitChineseSentences,
+  type DiffBlock,
+  type HunkDecision,
   type TextDiffLine,
 } from "./utils/text-diff.js";
 // R55/1661 号：用量账本存储（server 行面端点消费）。

@@ -11,8 +11,11 @@ import {
 import type { TFunction } from "../hooks/use-i18n";
 import { fetchJson, useApi } from "../hooks/use-api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { SelectiveDiffReview } from "./SelectiveDiffReview";
 // R53/1657 号：章版本比较 LCS 行级 diff（core 子路径，golden 双端锁定）。
 import { diffChapterText, diffSummary, type TextDiffLine } from "@actalk/inkos-core/utils/text-diff";
+// R91/1729 号：保存基线指纹（逐块合并保存携带 baseHash 防外部修改被静默覆盖）。
+import { editorBaselineHash } from "@actalk/inkos-core/state/editor-draft";
 
 interface ChapterVersion {
   readonly id: string;
@@ -37,7 +40,7 @@ interface InspirationResult {
   readonly card: string;
 }
 
-type BusyAction = "save" | "rewrite" | "inspiration" | "restore" | "delete" | null;
+type BusyAction = "save" | "rewrite" | "inspiration" | "restore" | "delete" | "apply-merged" | null;
 
 export function ChapterWorkspacePanel({
   bookId,
@@ -60,6 +63,10 @@ export function ChapterWorkspacePanel({
   const [actionError, setActionError] = useState("");
   const [inspiration, setInspiration] = useState("");
   const [versionPreview, setVersionPreview] = useState<{ id: string; content: string; diff?: ReadonlyArray<TextDiffLine> } | null>(null);
+  // R83（1751 号）：逐块采纳合并保存状态——当前正文/基线指纹在比较时抓取，粒度行/句读可切换。
+  const [currentContent, setCurrentContent] = useState("");
+  const [baselineFingerprint, setBaselineFingerprint] = useState("");
+  const [diffGranularity, setDiffGranularity] = useState<"line" | "sentence">("line");
   // 1650 号：恢复/删除确认弹层状态（React ConfirmDialog）。
   const [pendingRestore, setPendingRestore] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState(false);
@@ -134,6 +141,8 @@ export function ChapterWorkspacePanel({
           `/books/${bookId}/chapters/${chapterNumber}`,
         ),
       ]);
+      setCurrentContent(currentResult.content ?? "");
+      setBaselineFingerprint(editorBaselineHash(currentResult.content ?? ""));
       setVersionPreview({
         id: versionId,
         content: versionResult.content,
@@ -142,6 +151,23 @@ export function ChapterWorkspacePanel({
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : String(cause));
     }
+  };
+
+  // R83（1751 号）：逐块采纳合并保存——按当前粒度（行/句读）合并成稿后
+  // PUT 章节，携带比较时抓取的当前正文基线指纹（R91 409 语义：外部改动
+  // 先被拒而非静默覆盖），成功后刷新版本列表与正文。
+  const applyMergedRevision = (merged: string) => {
+    setActionError("");
+    void runAction("apply-merged", async () => {
+      await fetchJson(`/books/${bookId}/chapters/${chapterNumber}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: merged, baseHash: baselineFingerprint }),
+      });
+      setVersionPreview(null);
+      await Promise.all([refetch(), Promise.resolve(onChapterChanged())]);
+      setNotice(t("reader.blockApplyComplete"));
+    });
   };
 
   const restoreVersion = (versionId: string) => {
@@ -369,6 +395,18 @@ export function ChapterWorkspacePanel({
                     {line.kind === "removed" ? "− " : line.kind === "added" ? "+ " : "  "}{line.text}
                   </div>
                 ))}
+              </div>
+              {/* R83（1751 号）：修订逐块采纳——按行/句读粒度逐块采纳或拒绝，
+                  合并保存携带比较时抓取的基线指纹（R91 409 防外部覆盖）。 */}
+              <div className="border-t border-border/40 pt-3">
+                <SelectiveDiffReview
+                  oldText={versionPreview.content}
+                  newText={currentContent}
+                  mode={diffGranularity}
+                  onModeChange={setDiffGranularity}
+                  onApply={applyMergedRevision}
+                  t={t}
+                />
               </div>
             </>
           ) : (
