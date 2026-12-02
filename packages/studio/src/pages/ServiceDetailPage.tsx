@@ -496,8 +496,90 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
             </Field>
           </div>
         </details>
+
+        {/* R80/1755 号：用量与缓存命中率（chat 账本投影；缓存命中=上游 billed
+            折扣面，命中率口径 cacheRead/prompt——budget-status 投影同源）。 */}
+        <ServiceUsageSection serviceId={effectiveServiceId} />
       </div>
     </div>
+  );
+}
+
+/** 用量账本行投影（budget-status statuses[] 元素；R80 四缓存键 1753 起）。 */
+interface UsageLedgerRow {
+  serviceKey: string;
+  daily: number;
+  monthly: number;
+  ratio: number;
+  level: "ok" | "warn" | "over";
+  promptTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  cacheHitRatio: number;
+}
+
+/** 服务详情页「用量与缓存」节：读 budget-status（includeUnbudgeted=true 展开
+ * 无预算条目与纯账本行服务），按 serviceKey 匹配本服务（1666 号：服务 id 与
+ * 预算行 serviceKey 同形）。数据缺失/引擎未起 = 整节隐藏（零打扰）。 */
+function ServiceUsageSection({ serviceId }: { serviceId: string }) {
+  const [usage, setUsage] = useState<UsageLedgerRow | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setUsage(null);
+    void fetchJson<{ statuses: UsageLedgerRow[] }>("/usage/budget-status?includeUnbudgeted=true")
+      .then((data) => {
+        if (cancelled) return;
+        const matched = (data.statuses ?? []).find((row) => row.serviceKey === serviceId);
+        if (matched && matched.promptTokens > 0) setUsage(matched);
+      })
+      .catch(() => undefined); // 读不出来（引擎未起/权限）= 整节隐藏，零打扰。
+    return () => { cancelled = true; };
+  }, [serviceId]);
+  if (!usage) return null;
+  const levelBadge = usage.level === "over"
+    ? { label: tr("超预算", "Over budget"), cls: "bg-red-500/10 text-red-500" }
+    : usage.level === "warn"
+      ? { label: tr("接近预算", "Near budget"), cls: "bg-amber-500/10 text-amber-500" }
+      : null;
+  return (
+    <details className="group pt-2 border-t border-border/20" data-testid="service-usage-section">
+      <summary className="text-xs text-foreground/70 cursor-pointer select-none hover:text-muted-foreground transition-colors py-2">
+        {tr("用量与缓存", "Usage & cache")}
+      </summary>
+      <div className="space-y-2 pt-2 text-xs">
+        <div className="flex items-center gap-2">
+          <span className="text-foreground/70">{tr("今日", "Today")}</span>
+          <span className="font-mono" data-testid="usage-daily">{usage.daily.toLocaleString()}</span>
+          <span className="text-foreground/40">·</span>
+          <span className="text-foreground/70">{tr("本月", "This month")}</span>
+          <span className="font-mono" data-testid="usage-monthly">{usage.monthly.toLocaleString()}</span>
+          {levelBadge && (
+            <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${levelBadge.cls}`}>{levelBadge.label}</span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-foreground/70">{tr("缓存命中率", "Cache hit rate")}</span>
+          <span className="font-mono font-medium" data-testid="usage-cache-hit-ratio">
+            {Math.round(usage.cacheHitRatio * 100)}%
+          </span>
+          <span className="text-foreground/40">·</span>
+          <span className="font-mono text-foreground/70">
+            {usage.cacheReadTokens.toLocaleString()} / {usage.promptTokens.toLocaleString()}
+          </span>
+          {usage.cacheWriteTokens > 0 && (
+            <span className="text-foreground/40">·</span>
+          )}
+          {usage.cacheWriteTokens > 0 && (
+            <span className="text-foreground/70">
+              {tr("缓存写入", "cache write")} <span className="font-mono">{usage.cacheWriteTokens.toLocaleString()}</span>
+            </span>
+          )}
+        </div>
+        <p className="text-[10px] text-muted-foreground/70">
+          {tr("命中率取决于服务商（OpenAI/DeepSeek/Gemini 自动缓存，Anthropic 需显式断点）；命中部分按各家折扣计费。", "Hit rate depends on the provider (OpenAI/DeepSeek/Gemini cache automatically; Anthropic needs explicit breakpoints). Cached tokens are billed at each provider's discounted rate.")}
+        </p>
+      </div>
+    </details>
   );
 }
 

@@ -372,6 +372,41 @@ describe("export routes (R50/1647)", () => {
     });
   });
 
+  it("R80/1755：includeUnbudgeted=true 展开无预算条目与纯账本行服务（缺省/非严格字面=缺省 false）", async () => {
+    const { root, app } = seedApp();
+    writeFileSync(join(root, "inkos.json"), JSON.stringify({
+      llm: { services: { deepseek: { baseUrl: "https://api.deepseek.com", dailyTokenBudget: 1000 }, plain: { baseUrl: "https://plain.example.com" } } },
+    }));
+    const today = new Date().toISOString().slice(0, 10);
+    mkdirSync(join(root, ".inkos"), { recursive: true });
+    writeFileSync(
+      join(root, ".inkos", "usage-log.jsonl"),
+      [
+        JSON.stringify({ ts: `${today}T01:00:00.000Z`, serviceKey: "api.deepseek.com", model: "m", promptTokens: 500, completionTokens: 350, totalTokens: 850, cacheReadTokens: 250 }),
+        JSON.stringify({ ts: `${today}T02:00:00.000Z`, serviceKey: "plain.example.com", model: "m", promptTokens: 100, completionTokens: 50, totalTokens: 150 }),
+        JSON.stringify({ ts: `${today}T03:00:00.000Z`, serviceKey: "removed.example.com", model: "m", promptTokens: 300, completionTokens: 100, totalTokens: 400, cacheReadTokens: 120 }),
+      ].join("\n") + "\n",
+    );
+    const fetchStatuses = async (query: string) => {
+      const response = await app.request(`/api/v1/usage/budget-status${query}`);
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { statuses: Array<{ serviceKey: string; daily: number; ratio: number; level: string; confirmRequired: boolean; promptTokens: number; cacheReadTokens: number; cacheHitRatio: number }> }).statuses;
+    };
+    // ① 缺省：只列预算条目（响应面零变化）。
+    expect((await fetchStatuses("")).map((row) => row.serviceKey)).toEqual(["deepseek"]);
+    // ② 非严格 "true" 字面 = 缺省 false。
+    for (const variant of ["True", "1", "yes", ""]) {
+      expect((await fetchStatuses(`?includeUnbudgeted=${variant}`)).map((row) => row.serviceKey), variant).toEqual(["deepseek"]);
+    }
+    // ③ true：配置序在前（对象形态=键序），纯账本行键按码点序追加。
+    const statuses = await fetchStatuses("?includeUnbudgeted=true");
+    expect(statuses.map((row) => row.serviceKey)).toEqual(["deepseek", "plain", "removed.example.com"]);
+    // 无预算配置条目：账本命中、预算面全零。
+    expect(statuses[1]).toMatchObject({ daily: 150, ratio: 0, level: "ok", confirmRequired: false, promptTokens: 100 });
+    // 纯账本行服务：无预算行 + 缓存命中面贯通（120/300=0.4）。
+    expect(statuses[2]).toMatchObject({ daily: 400, level: "ok", promptTokens: 300, cacheReadTokens: 120, cacheHitRatio: 0.4 });
+  });
+
   it("数组形态 services（Node 腿 PUT 后的盘上形态）：键=serviceConfigKey、只列有预算的条目、保持配置序", async () => {
     const { root, app } = seedApp();
     writeFileSync(join(root, "inkos.json"), JSON.stringify({

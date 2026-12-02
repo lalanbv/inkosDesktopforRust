@@ -5340,21 +5340,40 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             // BTreeMap 字节序；`<` 是 UTF-16 码元序，增补平面键相反）。
             .sort(([a], [b]) => compareByCodePoint(a, b))
           : [];
+      // R80/1755 号：可选 `?includeUnbudgeted=true`（严格布尔字面——缺省/
+      // 其他值恒 false，与 Rust service_routes 同语义）展开为全部条目 +
+      // 纯账本行服务（配置无键但有账本行，按 serviceKey 码点序追加）。
+      // 缺省路径响应字节零变化；账本面板（ServiceDetailPage 用量节）是
+      // 唯一消费方。
+      const includeUnbudgeted = c.req.query("includeUnbudgeted") === "true";
+      const emptyUsage = { daily: 0, monthly: 0, total: 0, promptTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+      const matchedKeys = new Set<string>();
       const statuses = serviceItems.flatMap(([serviceId, value]) => {
         const entry = serviceId === undefined ? normalizeServiceConfig([value])[0] : normalizeServiceEntry(serviceId, value);
-        if (!entry || (entry.dailyTokenBudget === undefined && entry.monthlyTokenBudget === undefined)) return [];
+        if (!entry) return [];
+        const hasBudget = entry.dailyTokenBudget !== undefined || entry.monthlyTokenBudget !== undefined;
+        if (!hasBudget && !includeUnbudgeted) return [];
         const key = serviceConfigKey(entry);
         // 匹配键：条目 key 精确 → **原始条目** baseUrl 的 host（chat 写点
         // serviceKey 同函数）。直接取原始值，不依赖归一化条目的键集。
         const baseUrl = typeof value.baseUrl === "string" && value.baseUrl.length > 0 ? value.baseUrl : undefined;
+        const hostOfBaseUrl = baseUrl ? serviceHostOf(baseUrl) : undefined;
         const usage = projection.get(key)
-          ?? (baseUrl ? projection.get(serviceHostOf(baseUrl)) : undefined)
-          ?? { daily: 0, monthly: 0, total: 0, promptTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-        const status = budgetStatus(key, usage, {
-          ...(entry.dailyTokenBudget !== undefined ? { dailyTokenBudget: entry.dailyTokenBudget } : {}),
-          ...(entry.monthlyTokenBudget !== undefined ? { monthlyTokenBudget: entry.monthlyTokenBudget } : {}),
-          ...(entry.confirmAtBudget !== undefined ? { confirmAtBudget: entry.confirmAtBudget } : {}),
-        });
+          ?? (hostOfBaseUrl ? projection.get(hostOfBaseUrl) : undefined)
+          ?? emptyUsage;
+        const status = budgetStatus(
+          key,
+          usage,
+          hasBudget
+            ? {
+              ...(entry.dailyTokenBudget !== undefined ? { dailyTokenBudget: entry.dailyTokenBudget } : {}),
+              ...(entry.monthlyTokenBudget !== undefined ? { monthlyTokenBudget: entry.monthlyTokenBudget } : {}),
+              ...(entry.confirmAtBudget !== undefined ? { confirmAtBudget: entry.confirmAtBudget } : {}),
+            }
+            : undefined,
+        );
+        matchedKeys.add(key);
+        if (hostOfBaseUrl) matchedKeys.add(hostOfBaseUrl);
         // R80/1753 号：缓存命中面（旧行缺列按 0 读；命中率 = cacheRead/prompt，
         // Rust service_routes cache_hit_ratio 镜像）。
         return [{
@@ -5370,6 +5389,27 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           cacheHitRatio: cacheHitRatio(usage.promptTokens, usage.cacheReadTokens),
         }];
       });
+      if (includeUnbudgeted) {
+        // 纯账本行服务（配置枚举与 host 匹配都未命中）：无预算 → ok/0/不确认；
+        // 按 serviceKey 码点序追加（与 Rust 字节序在 ASCII 段一致；非 ASCII
+        // 键两侧序差是既有 1684 备案形态，账本 serviceKey=host 恒 ASCII）。
+        for (const key of [...projection.keys()].filter((k) => !matchedKeys.has(k)).sort(compareByCodePoint)) {
+          const usage = projection.get(key) ?? emptyUsage;
+          const status = budgetStatus(key, usage, undefined);
+          statuses.push({
+            serviceKey: status.serviceKey,
+            daily: status.daily,
+            monthly: status.monthly,
+            ratio: status.ratio,
+            level: status.level,
+            confirmRequired: status.confirmRequired,
+            promptTokens: usage.promptTokens,
+            cacheReadTokens: usage.cacheReadTokens,
+            cacheWriteTokens: usage.cacheWriteTokens,
+            cacheHitRatio: cacheHitRatio(usage.promptTokens, usage.cacheReadTokens),
+          });
+        }
+      }
       return c.json({ statuses, todayKey });
     } catch (e) {
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);

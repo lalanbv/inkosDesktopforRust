@@ -734,9 +734,20 @@ pub async fn get_services_config(State(runtime): State<BooksRuntime>) -> impl In
 // ── R55/1661 号：用量预算状态 ────────────────────────────────────
 
 /// GET /api/v1/usage/budget-status——services 预算键 + usage 账本 →
-/// per-service {daily, monthly, ratio, level, confirmRequired}（只列配置了
-/// 预算的服务；dayKey=ts 前 10 位 UTC——R51 消费端口径）。
-pub async fn get_usage_budget_status(State(runtime): State<BooksRuntime>) -> impl IntoResponse {
+/// per-service {daily, monthly, ratio, level, confirmRequired}（缺省只列
+/// 配置了预算的服务；dayKey=ts 前 10 位 UTC——R51 消费端口径）。
+///
+/// R80/1755 号：可选 `?includeUnbudgeted=true`（严格布尔字面——缺省/其他值
+/// 恒 false，1752 includeChineseChecks 同款语义）展开为全部条目 + 纯账本行
+/// 服务（配置无键但有账本行的已删服务/直连写，按 serviceKey 码点序追加），
+/// 无预算行 budget=None（level=ok/ratio=0/不确认）。缺省路径响应字节零
+/// 变化——账本面板（ServiceDetailPage 用量节）是唯一消费方。
+pub async fn get_usage_budget_status(
+    State(runtime): State<BooksRuntime>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    // 严格布尔：仅字面 "true" 启用（大小写敏感；"True"/"1"/其他=缺省 false）。
+    let include_unbudgeted = query.get("includeUnbudgeted").map(String::as_str) == Some("true");
     let root = runtime.state.project_root();
     let config = load_raw_config(root).await.unwrap_or(json!({}));
     let llm = llm_of(&config);
@@ -759,12 +770,20 @@ pub async fn get_usage_budget_status(State(runtime): State<BooksRuntime>) -> imp
         |row| row.ts.get(..10).unwrap_or("").to_string(),
         &today_key,
     );
-    let statuses: Vec<Value> = entries
-        .iter()
-        .filter_map(|entry| {
-            if entry.daily_token_budget.is_none() && entry.monthly_token_budget.is_none() {
-                return None;
-            }
+    let empty = crate::utils::usage_ledger::ServiceUsage {
+        daily: 0,
+        monthly: 0,
+        total: 0,
+        prompt_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    };
+    let mut statuses: Vec<Value> = Vec::new();
+    // 配置匹配过的键集（includeUnbudgeted 时用于识别「纯账本行服务」）。
+    let mut matched_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for entry in entries.iter() {
+        let has_budget = entry.daily_token_budget.is_some() || entry.monthly_token_budget.is_some();
+        if has_budget || include_unbudgeted {
             let key = service_config_key(entry);
             // 匹配键：条目 key 精确 → baseUrl host（chat 写点 serviceKey 同函数——
             // 1666 号：读写共用 service_host_of，不含端口）。
@@ -772,26 +791,22 @@ pub async fn get_usage_budget_status(State(runtime): State<BooksRuntime>) -> imp
                 .base_url
                 .as_deref()
                 .map(crate::utils::usage_ledger::service_host_of);
-            let empty = crate::utils::usage_ledger::ServiceUsage {
-                daily: 0,
-                monthly: 0,
-                total: 0,
-                prompt_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-            };
             let usage = projection
                 .get(&key)
                 .cloned()
                 .or_else(|| host.as_ref().and_then(|h| projection.get(h).cloned()))
-                .unwrap_or(empty);
-            let budget = crate::utils::usage_ledger::ServiceBudget {
+                .unwrap_or_else(|| empty.clone());
+            let budget = has_budget.then(|| crate::utils::usage_ledger::ServiceBudget {
                 daily_token_budget: entry.daily_token_budget,
                 monthly_token_budget: entry.monthly_token_budget,
                 confirm_at_budget: entry.confirm_at_budget.unwrap_or(true),
-            };
-            let status = crate::utils::usage_ledger::budget_status(&key, &usage, Some(&budget));
-            Some(json!({
+            });
+            let status = crate::utils::usage_ledger::budget_status(&key, &usage, budget.as_ref());
+            matched_keys.insert(key.clone());
+            if let Some(host) = host.as_ref() {
+                matched_keys.insert(host.clone());
+            }
+            statuses.push(json!({
                 "serviceKey": status.service_key,
                 "daily": status.daily,
                 "monthly": status.monthly,
@@ -811,9 +826,42 @@ pub async fn get_usage_budget_status(State(runtime): State<BooksRuntime>) -> imp
                     usage.prompt_tokens,
                     usage.cache_read_tokens,
                 ),
-            }))
-        })
-        .collect();
+            }));
+        }
+    }
+    if include_unbudgeted {
+        // 纯账本行服务（配置枚举与 host 匹配都未命中）：无预算（budget=None）
+        // → ok/0/不确认；按 serviceKey 字节序追加（HashMap 迭代无序，确定性
+        // 排序与 TS compareByCodePoint 码点序对齐——ASCII 段两者一致）。
+        let mut ledger_only_keys: Vec<&String> = projection
+            .keys()
+            .filter(|key| !matched_keys.contains(*key))
+            .collect();
+        ledger_only_keys.sort();
+        for key in ledger_only_keys {
+            let usage = projection.get(key).unwrap_or(&empty);
+            let status = crate::utils::usage_ledger::budget_status(key, usage, None);
+            statuses.push(json!({
+                "serviceKey": status.service_key,
+                "daily": status.daily,
+                "monthly": status.monthly,
+                "ratio": status.ratio,
+                "level": match status.level {
+                    crate::utils::usage_ledger::BudgetLevel::Ok => "ok",
+                    crate::utils::usage_ledger::BudgetLevel::Warn => "warn",
+                    crate::utils::usage_ledger::BudgetLevel::Over => "over",
+                },
+                "confirmRequired": status.confirm_required,
+                "promptTokens": usage.prompt_tokens,
+                "cacheReadTokens": usage.cache_read_tokens,
+                "cacheWriteTokens": usage.cache_write_tokens,
+                "cacheHitRatio": crate::utils::usage_ledger::cache_hit_ratio(
+                    usage.prompt_tokens,
+                    usage.cache_read_tokens,
+                ),
+            }));
+        }
+    }
     (
         StatusCode::OK,
         Json(json!({ "statuses": statuses, "todayKey": today_key })),

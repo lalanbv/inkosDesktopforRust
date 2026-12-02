@@ -446,6 +446,101 @@ fn crate_utc_today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// R80/1755 号：`?includeUnbudgeted=true` 展开面——缺省路径响应字节零变化
+/// （只列预算条目）；true 时列全部条目（无预算行 ok/0）+ 纯账本行服务
+/// （配置无键，按 serviceKey 码点序追加）。非 "true" 字面（"True"/"1"）=
+/// 缺省 false。
+#[tokio::test]
+async fn budget_status_include_unbudgeted_expands_ledger_only_services() {
+    let project = Project::new(Some(
+        r#"{"llm":{"services":{"deepseek":{"baseUrl":"https://api.deepseek.com","dailyTokenBudget":1000},"plain":{"baseUrl":"https://plain.example.com"}}}}"#,
+    ));
+    let root = project.path();
+    let today = crate_utc_today();
+    let ledger_dir = root.join(".inkos");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    std::fs::write(
+        ledger_dir.join("usage-log.jsonl"),
+        format!(
+            concat!(
+                // 预算服务（api.deepseek.com，带缓存列）。
+                r#"{{"ts":"{today}T01:00:00.000Z","serviceKey":"api.deepseek.com","model":"m","#,
+                r#""promptTokens":500,"completionTokens":350,"totalTokens":850,"cacheReadTokens":250}}"#,
+                "\n",
+                // 无预算配置条目（plain.example.com）的账本行。
+                r#"{{"ts":"{today}T02:00:00.000Z","serviceKey":"plain.example.com","model":"m","#,
+                r#""promptTokens":100,"completionTokens":50,"totalTokens":150}}"#,
+                "\n",
+                // 纯账本行服务（配置已删除，key 落在排序中段验证追加序）。
+                r#"{{"ts":"{today}T03:00:00.000Z","serviceKey":"removed.example.com","model":"m","#,
+                r#""promptTokens":300,"completionTokens":100,"totalTokens":400,"cacheReadTokens":120}}"#,
+                "\n"
+            ),
+            today = today
+        ),
+    )
+    .unwrap();
+
+    // ① 缺省路径：只列预算条目（响应面与 1753 契约逐键零变化）。
+    let (status, parsed) = call(app(root), "GET", "/api/v1/usage/budget-status", None).await;
+    assert_eq!(status, StatusCode::OK, "{parsed}");
+    let statuses = parsed["statuses"].as_array().expect("statuses 数组");
+    assert_eq!(statuses.len(), 1, "缺省只列配置了预算的服务");
+    assert_eq!(statuses[0]["serviceKey"], "deepseek");
+
+    // ② 非严格 "true" 字面 = 缺省 false。
+    for variant in ["True", "1", "yes", ""] {
+        let (status, parsed) = call(
+            app(root),
+            "GET",
+            &format!("/api/v1/usage/budget-status?includeUnbudgeted={variant}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            parsed["statuses"].as_array().unwrap().len(),
+            1,
+            "includeUnbudgeted={variant:?} 应按缺省 false 处理"
+        );
+    }
+
+    // ③ true：全部条目（预算 + 无预算配置）+ 纯账本行服务（码点序追加）。
+    let (status, parsed) = call(
+        app(root),
+        "GET",
+        "/api/v1/usage/budget-status?includeUnbudgeted=true",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{parsed}");
+    let statuses = parsed["statuses"].as_array().expect("statuses 数组");
+    let keys: Vec<&str> = statuses
+        .iter()
+        .map(|row| row["serviceKey"].as_str().unwrap_or_default())
+        .collect();
+    // 配置序在前（对象形态=键序 deepseek, plain），账本-only 键按码点序追加。
+    assert_eq!(
+        keys,
+        ["deepseek", "plain", "removed.example.com"],
+        "{parsed}"
+    );
+    // 无预算配置条目：账本命中、预算面全零。
+    let plain = &statuses[1];
+    assert_eq!(plain["daily"], 150);
+    assert_eq!(plain["ratio"], 0.0);
+    assert_eq!(plain["level"], "ok");
+    assert_eq!(plain["confirmRequired"], false);
+    assert_eq!(plain["promptTokens"], 100);
+    // 纯账本行服务：无预算行 + 缓存命中面贯通（120/300=0.4）。
+    let removed = &statuses[2];
+    assert_eq!(removed["daily"], 400);
+    assert_eq!(removed["level"], "ok");
+    assert_eq!(removed["promptTokens"], 300);
+    assert_eq!(removed["cacheReadTokens"], 120);
+    assert_eq!(removed["cacheHitRatio"], 0.4);
+}
+
 /// 目录只读 → 读取照常、落盘失败。删除服务必须报错并停在这里：inkos.json 与
 /// secrets.json 都不动。此前 `let _ = save_raw_config(…)` 吞掉写失败照样回 200，
 /// 还接着把该服务的密钥删掉——配置里服务还在、密钥没了。

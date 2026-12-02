@@ -982,4 +982,109 @@ mod tests {
         // 启发式总量 = usage 权威累加量的同域估算，非零且窗口内。
         assert!(snap.tokens > 0 && !snap.over_window);
     }
+
+    /// R80/1755 号：缓存前缀稳定性纪律（TS 回环探针 prefix-stability.flow
+    /// 镜像）——循环内跨轮复用同一 messages Vec 的首条 system 消息必须
+    /// **逐字节恒定**：与入参 system_prompt 相同、role=System、两轮调用
+    /// 之间零漂移。提示缓存的共同前提是请求开头不变（v13 深化三 §4.1）；
+    /// 在 system 段注入时间源（Utc::now 等）→ 两轮快照不同 → 本测红。
+    #[tokio::test]
+    async fn loop_keeps_system_prefix_byte_stable_across_rounds() {
+        struct RecordingChat {
+            rounds: Vec<ScriptedRound>,
+            seen_first_messages: Mutex<Vec<LLMMessage>>,
+        }
+        #[async_trait::async_trait]
+        impl LoopChat for RecordingChat {
+            async fn chat(
+                &self,
+                messages: &[LLMMessage],
+                _tools: Option<&Value>,
+            ) -> Result<(String, Vec<(String, String, String)>, LoopUsage), String> {
+                self.seen_first_messages
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(messages.first().cloned().expect("system 消息恒在首位"));
+                let index = self
+                    .seen_first_messages
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .len()
+                    - 1;
+                self.rounds
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| "no more rounds".to_string())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "hello agent").unwrap();
+        let system_prompt = "你是对跑系统提示（稳定性夹具）";
+        let chat = std::sync::Arc::new(RecordingChat {
+            rounds: vec![
+                (
+                    "让我看看文件".into(),
+                    vec![("call_1".into(), "read".into(), r#"{"path":"a.md"}"#.into())],
+                    LoopUsage {
+                        input: 10,
+                        output: 5,
+                        total_tokens: 15,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        model: None,
+                    },
+                ),
+                (
+                    "文件内容是 hello agent。".into(),
+                    vec![],
+                    LoopUsage {
+                        input: 20,
+                        output: 5,
+                        total_tokens: 25,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        model: None,
+                    },
+                ),
+            ],
+            seen_first_messages: Mutex::new(Vec::new()),
+        });
+        let executor = crate::interaction::project_tools::ProjectToolExecutor { root: dir.path() };
+        let outcome = run_agent_loop(
+            chat.as_ref(),
+            &executor,
+            system_prompt,
+            Vec::new(),
+            "读一下",
+            None,
+            None,
+            &NoopEvents,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.aborted);
+        let seen = chat
+            .seen_first_messages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert_eq!(seen.len(), 2, "两轮各捕获一次首条消息");
+        for (round, first) in seen.iter().enumerate() {
+            assert!(
+                matches!(first.role, LLMRole::System),
+                "轮 {round} 首条必须是 System（稳定段在前），实际 {:?}",
+                first.role
+            );
+            assert_eq!(
+                first.content, system_prompt,
+                "轮 {round} system 段与入参逐字节漂移"
+            );
+        }
+        // 前缀稳定性核心断言：两轮首条消息（含 tool_calls 面）深相等——
+        // 时间戳/随机源进 system 段在此必红。
+        assert_eq!(
+            seen[0], seen[1],
+            "跨轮 system 前缀漂移（缓存命中前提被破坏）"
+        );
+    }
 }
