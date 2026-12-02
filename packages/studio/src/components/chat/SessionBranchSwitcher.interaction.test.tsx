@@ -93,7 +93,9 @@ describe("SessionBranchSwitcher 交互（638 号）", () => {
     // 长预览截断（>42 字 → 42 字 + …）
     expect(points[1]!.textContent).toContain("…");
     expect(points[2]!.textContent).toContain("第 1 轮");
-    expect(points[2]!.textContent).toContain("1 天前");
+    // R73/1756 接线：相对时间走 Intl.RelativeTimeFormat auto（26 小时=1 天余
+    // → diffDays=1 → zh auto 词形「昨天」，原手写形态「1 天前」）。
+    expect(points[2]!.textContent).toContain("昨天");
     // branchCount>0 显示计数徽标
     expect(document.querySelector("[data-slot='session-branch-count']")!.textContent).toBe("1");
   });

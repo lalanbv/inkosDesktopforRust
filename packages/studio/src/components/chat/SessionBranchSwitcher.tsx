@@ -4,7 +4,8 @@ import { fetchJson } from "../../hooks/use-api";
 import { useChatStore } from "../../store/chat";
 import type { SessionBranchPoint, SessionBranchPointsResponse } from "../../store/chat/types";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { tr } from "../../lib/app-language";
+import { getAppLanguage, tr } from "../../lib/app-language";
+import { formatRelativeTime } from "../../lib/intl-format";
 
 /**
  * R36 分支切换器（638 号）：消费 GET /sessions/:id/branches 与
@@ -14,14 +15,9 @@ import { tr } from "../../lib/app-language";
  */
 
 function formatRelative(timestamp: number): string {
-  const diff = Date.now() - timestamp;
-  const minutes = Math.floor(diff / 60_000);
-  if (minutes < 1) return tr("刚刚", "just now");
-  if (minutes < 60) return tr(`${minutes} 分钟前`, `${minutes}m ago`);
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return tr(`${hours} 小时前`, `${hours}h ago`);
-  const days = Math.floor(hours / 24);
-  return tr(`${days} 天前`, `${days}d ago`);
+  // R73/1756 号：手写档位改走 Intl.RelativeTimeFormat 单源（zh「3分钟前」/
+  // en "3 minutes ago"；30 天外封顶落日期时间——相对值失去直觉价值）。
+  return formatRelativeTime(timestamp, Date.now(), getAppLanguage());
 }
 
 function previewText(point: SessionBranchPoint, isZh: boolean): string {

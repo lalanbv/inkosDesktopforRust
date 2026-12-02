@@ -1,0 +1,39 @@
+{
+  "comment": "R73/1756 号：展示层本地化格式化 golden（intl-format.test.ts 单端同读锁定；Node 内置 full-icu 固定环境——跨 ICU 版本漂移=重取基线既定纪律，与 bench 同款）。expected 为 Node 26 ICU 实测输出（探针取证后钉定，非手写猜测）。",
+  "lists": [
+    { "lang": "zh", "items": ["林动", "萧炎", "牧尘"], "expected": "林动、萧炎和牧尘" },
+    { "lang": "en", "items": ["林动", "萧炎", "牧尘"], "expected": "林动, 萧炎, and 牧尘" },
+    { "lang": "ja", "items": ["林动", "萧炎"], "expected": "林动、萧炎" },
+    { "lang": "zh", "items": ["独行"], "expected": "独行" },
+    { "lang": "en", "items": [], "expected": "" }
+  ],
+  "compactWords": [
+    { "lang": "zh", "count": 999, "expected": "999" },
+    { "lang": "zh", "count": 12300, "expected": "1.2万" },
+    { "lang": "en", "count": 12300, "expected": "12.3K" },
+    { "lang": "zh", "count": 530000, "expected": "53万" },
+    { "lang": "zh", "count": 1234567, "expected": "123.5万" },
+    { "lang": "ja", "count": 12300, "expected": "1.2万" },
+    { "lang": "zh", "count": 0, "expected": "0" }
+  ],
+  "relativeTime": {
+    "nowMs": 1700000000000,
+    "vectors": [
+      { "lang": "zh", "timestamp": 1699999980000, "expected": "此刻" },
+      { "lang": "zh", "timestamp": 1699999820000, "expected": "3分钟前" },
+      { "lang": "en", "timestamp": 1699999820000, "expected": "3 minutes ago" },
+      { "lang": "zh", "timestamp": 1699982000000, "expected": "5小时前" },
+      { "lang": "zh", "timestamp": 1699827200000, "expected": "前天" }
+    ]
+  },
+  "dateTime": [
+    { "lang": "zh", "timestamp": 1700000000000, "expected": "2023年11月15日 06:13" },
+    { "lang": "en", "timestamp": 1700000000000, "expected": "Nov 15, 2023, 6:13 AM" }
+  ],
+  "displaySort": {
+    "sample": ["Apple", "apple", "香蕉", "百家", "Apple 2", "苹果"],
+    "zhExpected": ["百家", "苹果", "香蕉", "apple", "Apple", "Apple 2"],
+    "enExpected": ["apple", "Apple", "Apple 2", "百家", "苹果", "香蕉"],
+    "numericZh": { "input": ["章 2", "章 10", "章 1"], "expected": ["章 1", "章 2", "章 10"] }
+  }
+}

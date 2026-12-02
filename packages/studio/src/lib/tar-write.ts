@@ -12,6 +12,7 @@
 
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { compareByCodePoint } from "@actalk/inkos-core";
 
 export async function buildTarArchive(sourceDir: string, packageRootName: string): Promise<Buffer> {
   const files = await listArchiveFiles(sourceDir);
@@ -83,7 +84,10 @@ export async function listArchiveFiles(dir: string, prefix = ""): Promise<string
       if (info?.isFile()) files.push(normalizeArchivePath(relativePath));
     }
   }
-  return files.sort((a, b) => a.localeCompare(b));
+  // R73/1756 号裁定：备份包条目序是**导出产物字节面**（Rust backup_routes
+  // 同位镜像互通），localeCompare 依赖宿主 ICU 不可复现——按 1684 定线改
+  // 码点序（engine 层字节序口径），展示层比较器不适用于归档。
+  return files.sort(compareByCodePoint);
 }
 
 function normalizeArchivePath(path: string): string {

@@ -3,7 +3,8 @@ import { Users } from "lucide-react";
 import { useChatStore } from "../../store/chat";
 import { fetchJson } from "../../hooks/use-api";
 import { SidebarCard } from "./SidebarCard";
-import { tr } from "../../lib/app-language";
+import { getAppLanguage, tr } from "../../lib/app-language";
+import { compareForDisplay } from "../../lib/intl-format";
 import { roleFromPath, type RoleRef } from "../../lib/truth-display";
 
 // label 在渲染时经 tr() 取当前语言，不能在模块加载时就固定成一种语言。
@@ -50,7 +51,9 @@ export function CharacterSection({ bookId }: CharacterSectionProps) {
           .map((f) => roleFromPath(f.name))
           .filter((r): r is RoleRef => r !== null)
           .sort((a, b) =>
-            a.tier === b.tier ? a.name.localeCompare(b.name) : a.tier === "major" ? -1 : 1,
+            // R73/1756 号：纯展示排序走 Intl.Collator（中文界面=拼音序、numeric
+            // 数字序）；tier 排序键不动（主要在前）。结果不落盘不进引擎请求。
+            a.tier === b.tier ? compareForDisplay(a.name, b.name, getAppLanguage()) : a.tier === "major" ? -1 : 1,
           );
 
         setRoles(roleRefs);
