@@ -102,5 +102,14 @@ describe("修订逐块采纳 golden（R83/1751 号）", () => {
     const sample = "甲说“你好。”她走了！真的吗？";
     expect(splitChineseSentences(sample).join("")).toBe(sample);
     expect(splitChineseSentences("")).toEqual([]);
+
+    // 增补平面 emoji 代理对不被切碎 + 全相同长文本公共前缀零 DP 快路径不变量
+    const emojiSample = "她说“出发😀。”火箭升空🚀！";
+    expect(splitChineseSentences(emojiSample)).toEqual(["她说“出发😀。”", "火箭升空🚀！"]);
+    expect(splitChineseSentences(emojiSample).join("")).toBe(emojiSample);
+    const sameLines = Array.from({ length: 500 }, (_, idx) => `第${idx + 1}行正文`).join("\n");
+    const sameBlocks = buildDiffHunks(sameLines, sameLines);
+    expect(sameBlocks).toHaveLength(1);
+    expect(sameBlocks[0]?.kind).toBe("equal");
   });
 });

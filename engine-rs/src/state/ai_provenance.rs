@@ -322,8 +322,7 @@ impl AiDisclosureLabel {
     }
 }
 
-fn escape_xml_five(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
+fn push_escaped_xml_five(out: &mut String, value: &str) {
     for ch in value.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -334,7 +333,6 @@ fn escape_xml_five(value: &str) -> String {
             other => out.push(other),
         }
     }
-    out
 }
 
 fn format_ratio_scalar(value: Option<f64>) -> String {
@@ -437,12 +435,15 @@ pub fn format_ai_disclosure_epub_meta_xml(meta: &AiDisclosureMetadata) -> String
         ("inkos:ai-chapter-count", count.as_str()),
         ("inkos:ai-methodology", meta.methodology.as_str()),
     ];
-    let mut out = String::new();
+    let mut out = String::with_capacity(
+        384 + meta.content_producer.len() + meta.produce_id.len() + meta.methodology.len(),
+    );
     for (prop, value) in entries {
-        out.push_str(&format!(
-            "    <meta property=\"{prop}\">{}</meta>\n",
-            escape_xml_five(value)
-        ));
+        out.push_str("    <meta property=\"");
+        out.push_str(prop);
+        out.push_str("\">");
+        push_escaped_xml_five(&mut out, value);
+        out.push_str("</meta>\n");
     }
     out
 }
@@ -451,6 +452,8 @@ const OOXML_CUSTOM_PROPS_FMTID: &str = "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}";
 
 /// R84 批二（1749 号）：DOCX OOXML 自定义属性部件 `docProps/custom.xml`（与 TS 逐字节同文）。
 pub fn format_ai_disclosure_docx_custom_xml(meta: &AiDisclosureMetadata) -> String {
+    use std::fmt::Write as _;
+
     let ratio = format_ratio_scalar(meta.estimated_ai_ratio);
     let word_ratio = format_ratio_scalar(meta.estimated_ai_word_ratio);
     let count = meta.chapter_count.to_string();
@@ -463,17 +466,21 @@ pub fn format_ai_disclosure_docx_custom_xml(meta: &AiDisclosureMetadata) -> Stri
         ("inkos:aiChapterCount", count.as_str()),
         ("inkos:aiMethodology", meta.methodology.as_str()),
     ];
-    let mut body = String::new();
+    let mut out = String::with_capacity(
+        1024 + meta.content_producer.len() + meta.produce_id.len() + meta.methodology.len(),
+    );
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">");
     for (idx, (name, value)) in entries.iter().enumerate() {
-        body.push_str(&format!(
-            "<property fmtid=\"{OOXML_CUSTOM_PROPS_FMTID}\" pid=\"{}\" name=\"{name}\"><vt:lpwstr>{}</vt:lpwstr></property>",
+        let _ = write!(
+            out,
+            "<property fmtid=\"{OOXML_CUSTOM_PROPS_FMTID}\" pid=\"{}\" name=\"{name}\"><vt:lpwstr>",
             idx + 2,
-            escape_xml_five(value)
-        ));
+        );
+        push_escaped_xml_five(&mut out, value);
+        out.push_str("</vt:lpwstr></property>");
     }
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">{body}</Properties>"
-    )
+    out.push_str("</Properties>");
+    out
 }
 
 /// R84 批二（1749 号）：TXT 伴随清单 & md-zip 独立清单 JSON（固定键序 + 2 空格缩进 + 尾换行，

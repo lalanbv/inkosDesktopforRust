@@ -101,7 +101,17 @@ export async function readBookExportSource(
     chapters: checks,
   };
   const sourceDigest = createHash("sha256").update(JSON.stringify({title: book.title, language: book.language, chapters})).digest("hex");
-  return {book, chapters, delivery, sourceDigest, totalWords: chapters.reduce((sum, chapter) => sum + chapter.count, 0)};
+  const indexWordCounts: ReadonlyMap<number, number> = new Map(
+    index.map((chapter) => [chapter.number, chapter.wordCount]),
+  );
+  return {
+    book,
+    chapters,
+    indexWordCounts,
+    delivery,
+    sourceDigest,
+    totalWords: chapters.reduce((sum, chapter) => sum + chapter.count, 0),
+  };
 }
 
 export interface ExportSourceMismatchDetails {
@@ -340,6 +350,25 @@ export const DOCX_RELS_WITH_DISCLOSURE_XML = '<?xml version="1.0" encoding="UTF-
 
 export const DOCX_STYLES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style></w:styles>';
 
+const EPUB_AI_DISCLOSURE_PREFIX_DECL = "inkos: https://inkos.app/ns/ai-disclosure#";
+
+function ensureEpubPackagePrefix(opfText: string): string {
+  const openTagMatch = opfText.match(/<package\b[^>]*>/u);
+  if (!openTagMatch || openTagMatch.index === undefined) return opfText;
+  const openTag = openTagMatch[0];
+  if (/\binkos:\s*https?:\/\//u.test(openTag)) return opfText;
+  const updatedTag = /\bprefix="([^"]*)"/u.test(openTag)
+    ? openTag.replace(/\bprefix="([^"]*)"/u, (_m, existing: string) =>
+        `prefix="${existing.trim() ? `${existing.trim()} ${EPUB_AI_DISCLOSURE_PREFIX_DECL}` : EPUB_AI_DISCLOSURE_PREFIX_DECL}"`,
+      )
+    : openTag.replace(/>$/u, ` prefix="${EPUB_AI_DISCLOSURE_PREFIX_DECL}">`);
+  return (
+    opfText.slice(0, openTagMatch.index) +
+    updatedTag +
+    opfText.slice(openTagMatch.index + openTag.length)
+  );
+}
+
 async function injectEpubAiDisclosureMeta(
   epubBytes: Uint8Array,
   meta: AiDisclosureMetadata,
@@ -351,9 +380,14 @@ async function injectEpubAiDisclosureMeta(
   if (!opfFile) return epubBytes;
   const opfText = await opfFile.async("string");
   const metaFragment = formatAiDisclosureEpubMetaXml(meta);
-  const updatedOpf = opfText.includes("</metadata>")
-    ? opfText.replace("</metadata>", `${metaFragment}  </metadata>`)
+  // 函数形式 replace 避免 metaFragment 中出现 `$&`/`$$`/`$'` 触发 JS 替换模式注入；
+  // 同步声明 EPUB 3 `<package prefix="inkos: ...">` 满足 OPF 前缀校验。
+  const withMeta = opfText.includes("</metadata>")
+    ? opfText.replace("</metadata>", () => `${metaFragment}  </metadata>`)
     : opfText;
+  const updatedOpf = opfText.includes("</metadata>")
+    ? ensureEpubPackagePrefix(withMeta)
+    : withMeta;
   zip.file(opfName, updatedOpf);
   // 重构新 zip 确保 mimetype 仍在首位且 STORE 不压缩（EPUB 3 规范硬要求）。
   const rebuilt = new JSZip();
@@ -387,7 +421,7 @@ export async function buildExportArtifact(
 ): Promise<ExportArtifact> {
   const format = options.format ?? "txt";
   const filter = options.chapterFilter;
-  const {book, chapters, delivery, sourceDigest} = await readBookExportSource(
+  const {book, chapters, indexWordCounts, delivery, sourceDigest} = await readBookExportSource(
     state,
     bookId,
     (entry) =>
@@ -405,6 +439,7 @@ export async function buildExportArtifact(
     exportSourcePaths: chapters.map(chapter=>`source/chapters/${chapter.file}`)};
 
   // R84 批二：仅显式开启开关时读取已选章版本来源构造国标要素元数据（缺省零额外 IO）。
+  // 字数权重取自章节索引 wordCount，与 GET /ai-provenance 及 Rust 导出三处保持同一口径。
   let disclosure: AiDisclosureMetadata | undefined;
   if (options.includeAiDisclosure === true) {
     const inputs = await Promise.all(
@@ -413,7 +448,7 @@ export async function buildExportArtifact(
         return {
           number: chapter.number,
           title: chapter.title ?? "",
-          wordCount: chapter.count,
+          wordCount: indexWordCounts.get(chapter.number) ?? chapter.count,
           sources: versions.map((v) => v.source),
         };
       }),

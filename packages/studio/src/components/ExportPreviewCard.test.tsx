@@ -80,4 +80,48 @@ describe("ExportPreviewCard（R84 批二/1749 号）", () => {
     expect(url).toContain("includeAiDisclosure=true");
     expect(downloaded).toEqual(["b1.txt", "b1.txt.ai-disclosure.json"]);
   });
+
+  it("下载延迟释放 Blob URL（防 WKWebView 同步 revoke 丢下载）且卸载立即回收 + 切书重置勾选", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response("zip-bytes", {
+        status: 200,
+        headers: { "Content-Disposition": 'attachment; filename="b1.zip"' },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const { rerender, unmount } = render(
+      <ExportPreviewCard
+        bookId="b1"
+        chapters={[
+          { number: 1, title: "起风" },
+          { number: 2, title: "落雨" },
+        ]}
+      />,
+    );
+    // 取消第 2 章后触发下载
+    fireEvent.click(screen.getByTestId("export-chapter-2"));
+    expect((screen.getByTestId("export-chapter-2") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByTestId("export-run"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // 同步阶段尚未 revoke（延迟释放给 WKWebView 拉起下载留窗口）
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+    // 切到另一本书：取消态应重置为全选
+    rerender(
+      <ExportPreviewCard
+        bookId="b2"
+        chapters={[
+          { number: 1, title: "新章一" },
+          { number: 2, title: "新章二" },
+        ]}
+      />,
+    );
+    expect((screen.getByTestId("export-chapter-2") as HTMLInputElement).checked).toBe(true);
+
+    // 卸载时立即回收所有待释放 URL，零泄漏
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
 });

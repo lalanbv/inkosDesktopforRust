@@ -77,12 +77,21 @@ export function AiProvenancePanel({
     setReport(null);
     setError(false);
     setLoading(false);
+    return () => {
+      seqRef.current += 1;
+    };
   }, [bookId]);
 
   useEffect(() => {
     if (expanded) {
       void loadReport();
+    } else {
+      seqRef.current += 1;
+      setLoading(false);
     }
+    return () => {
+      seqRef.current += 1;
+    };
   }, [expanded, loadReport]);
 
   return (

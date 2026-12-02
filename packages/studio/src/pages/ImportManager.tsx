@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchJson, invalidateApiPaths, useApi, postApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
@@ -63,6 +63,7 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
   const [chFileBytes, setChFileBytes] = useState<Uint8Array | null>(null);
   const [chDetection, setChDetection] = useState<TextEncodingDetection | null>(null);
   const [chManualEncoding, setChManualEncoding] = useState<DecodableTextEncoding>("utf-8");
+  const chFileSeqRef = useRef(0);
 
   // Canon state
   const [canonTarget, setCanonTarget] = useState("");
@@ -96,16 +97,26 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
     }
   }, [initialTab]);
 
+  useEffect(() => {
+    return () => {
+      chFileSeqRef.current += 1;
+    };
+  }, []);
+
   const handleChapterFileSelected = async (file: File | null) => {
     if (!file) return;
+    const seq = ++chFileSeqRef.current;
     setStatus(null);
     try {
       const bytes = await readFileBytes(file);
+      if (seq !== chFileSeqRef.current) return;
       const detected = detectAndDecodeText(bytes);
       if (detected.isBinary || detected.text === null || detected.encoding === "binary") {
         setChFileName(file.name);
         setChFileBytes(null);
         setChDetection(detected);
+        // 拒收二进制文件时清空前次文本残留，避免误导入旧文件内容。
+        setChText("");
         setStatus({
           tone: "error",
           message: tr(
@@ -121,7 +132,9 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
       setChManualEncoding(detected.encoding);
       setChText(detected.text);
     } catch (e) {
-      setStatus({ tone: "error", message: e instanceof Error ? e.message : String(e) });
+      if (seq === chFileSeqRef.current) {
+        setStatus({ tone: "error", message: e instanceof Error ? e.message : String(e) });
+      }
     }
   };
 
@@ -142,6 +155,10 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: chText, splitRegex: chSplitRegex || undefined }),
       });
+      // 导入成功后释放大文件原始字节缓存，避免持续驻留内存。
+      setChFileBytes(null);
+      setChFileName(null);
+      setChDetection(null);
       setStatus({ tone: "success", message: `Imported ${data.importedCount} chapters` });
     } catch (e) {
       setStatus({ tone: "error", message: e instanceof Error ? e.message : String(e) });
@@ -299,7 +316,12 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
                     type="file"
                     accept=".txt,.md,text/plain,text/markdown"
                     data-testid="import-chapters-file"
-                    onChange={(e) => void handleChapterFileSelected(e.target.files?.[0] ?? null)}
+                    onChange={(e) => {
+                      const chosen = e.target.files?.[0] ?? null;
+                      // 清空 input 值确保用户重选同名文件时仍能触发 onChange。
+                      e.currentTarget.value = "";
+                      void handleChapterFileSelected(chosen);
+                    }}
                     className="sr-only"
                   />
                 </label>

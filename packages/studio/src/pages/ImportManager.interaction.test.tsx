@@ -184,21 +184,61 @@ describe("ImportManager 写面交互（911 号）", () => {
     expect(submitted.text).toContain("林动睁开双眼");
   });
 
-  it("R82：短样本低置信度警告提示 + 二进制文件拒收报错", async () => {
+  it("R82：短样本低置信度警告提示 + 二进制文件拒收清空旧文本防误提交 + 导入后释放缓存", async () => {
+    fetchJsonMock.mockResolvedValue({ importedCount: 1 });
     render(<ImportManager nav={{ toDashboard: () => {}, toBook: toBookMock }} theme="dark" t={t} />);
     const shortGbk = new Uint8Array(Buffer.from("tdrSu9XC", "base64"));
     const shortFile = new File([shortGbk], "short.txt", { type: "text/plain" });
-    fireEvent.change(screen.getByTestId("import-chapters-file"), { target: { files: [shortFile] } });
+    const fileInput = screen.getByTestId("import-chapters-file") as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [shortFile] } });
     await waitFor(() => {
       expect(screen.getByTestId("import-encoding-low-warning")).toBeTruthy();
     });
+    const textarea = screen.getByPlaceholderText(/import\.pasteChapters/) as HTMLTextAreaElement;
+    expect(textarea.value.length).toBeGreaterThan(0);
 
+    // 选中二进制文件必须清空前次残留正文，避免误将旧文件文本提交导入
     const binFile = new File([new Uint8Array([0x00, 0xff, 0x01, 0x02])], "evil.txt", {
       type: "text/plain",
     });
-    fireEvent.change(screen.getByTestId("import-chapters-file"), { target: { files: [binFile] } });
+    fireEvent.change(fileInput, { target: { files: [binFile] } });
     await waitFor(() => {
       expect(screen.getByText(/二进制字节|appears to be binary/)).toBeTruthy();
     });
+    expect(textarea.value).toBe("");
+
+    // 重新选择有效文件并导入成功后，释放原始字节缓冲（预览区收起）
+    const okFile = new File(["第一章 重启\n\n正文。"], "ok.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [okFile] } });
+    await waitFor(() => {
+      expect(screen.getByTestId("import-encoding-preview")).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText(/import\.selectTarget/), { target: { value: "b1" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /import\.chapters/ }).at(-1)!);
+    await waitFor(() => expect(screen.getByText(/Imported 1 chapters/)).toBeTruthy());
+    expect(screen.queryByTestId("import-encoding-preview")).toBeNull();
+  });
+
+  it("R82：并发连续选文件（慢文件先选、快文件后选）慢文件晚到不覆盖快文件", async () => {
+    render(<ImportManager nav={{ toDashboard: () => {}, toBook: toBookMock }} theme="dark" t={t} />);
+    let resolveSlow!: (buf: ArrayBuffer) => void;
+    const slowFile = new File(["慢文件"], "slow.txt", { type: "text/plain" });
+    Object.defineProperty(slowFile, "arrayBuffer", {
+      value: () => new Promise<ArrayBuffer>((resolve) => { resolveSlow = resolve; }),
+    });
+    const fastFile = new File(["快文件最新内容"], "fast.txt", { type: "text/plain" });
+    const fileInput = screen.getByTestId("import-chapters-file") as HTMLInputElement;
+
+    fireEvent.change(fileInput, { target: { files: [slowFile] } });
+    fireEvent.change(fileInput, { target: { files: [fastFile] } });
+
+    const textarea = screen.getByPlaceholderText(/import\.pasteChapters/) as HTMLTextAreaElement;
+    await waitFor(() => expect(textarea.value).toBe("快文件最新内容"));
+
+    // 慢文件随后到达：序号已过期，不得覆写快文件
+    const slowBytes = new TextEncoder().encode("过期慢文件内容");
+    resolveSlow(slowBytes.buffer.slice(slowBytes.byteOffset, slowBytes.byteOffset + slowBytes.byteLength));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(textarea.value).toBe("快文件最新内容");
   });
 });

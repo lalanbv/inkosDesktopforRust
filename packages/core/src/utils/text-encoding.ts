@@ -108,12 +108,15 @@ function tryDecodeStrict(
   }
 }
 
-function countNonAsciiBytes(bytes: Uint8Array): number {
+function hasAtLeastNonAsciiBytes(bytes: Uint8Array, threshold: number): boolean {
   let count = 0;
   for (let i = 0; i < bytes.length; i += 1) {
-    if (bytes[i]! >= 0x80) count += 1;
+    if (bytes[i]! >= 0x80) {
+      count += 1;
+      if (count >= threshold) return true;
+    }
   }
-  return count;
+  return false;
 }
 
 /** 按指定编码显式解码（剥离对应 BOM；供导入界面手动切换编码刷新预览）。 */
@@ -232,7 +235,6 @@ export function detectAndDecodeText(bytes: Uint8Array): TextEncodingDetection {
   // 4. GB18030 严格 vs Big5 严格（短文本互判给低置信度提醒人工确认）
   const gbText = tryDecodeStrict(bytes, "gb18030");
   const big5Text = tryDecodeStrict(bytes, "big5");
-  const nonAscii = countNonAsciiBytes(bytes);
 
   if (gbText !== null && big5Text !== null) {
     const gbScore = scoreCommonCjk(gbText);
@@ -271,7 +273,7 @@ export function detectAndDecodeText(bytes: Uint8Array): TextEncodingDetection {
   if (gbText !== null) {
     return {
       encoding: "gb18030",
-      confidence: nonAscii >= 6 ? "high" : "medium",
+      confidence: hasAtLeastNonAsciiBytes(bytes, 6) ? "high" : "medium",
       fromBom: false,
       isBinary: false,
       text: gbText,
@@ -280,7 +282,7 @@ export function detectAndDecodeText(bytes: Uint8Array): TextEncodingDetection {
   if (big5Text !== null) {
     return {
       encoding: "big5",
-      confidence: nonAscii >= 6 ? "high" : "medium",
+      confidence: hasAtLeastNonAsciiBytes(bytes, 6) ? "high" : "medium",
       fromBom: false,
       isBinary: false,
       text: big5Text,

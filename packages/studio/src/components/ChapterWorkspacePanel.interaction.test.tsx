@@ -280,4 +280,36 @@ describe("ChapterWorkspacePanel 交互（457 号）", () => {
       expect(document.body.textContent).toContain("reader.blockApplyComplete");
     });
   });
+
+  it("R83 切章与连续比较防串写：切换 chapterNumber 立即清空旧章比较面板", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <ChapterWorkspacePanel
+        bookId="b1"
+        chapterNumber={3}
+        t={t}
+        onChapterChanged={vi.fn()}
+        onChapterDeleted={vi.fn()}
+      />,
+    );
+    const compare = Array.from(document.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "reader.compareVersion",
+    ) as HTMLButtonElement;
+    await user.click(compare);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="selective-diff-review"]')).toBeTruthy();
+    });
+
+    // 切换到第 4 章：第 3 章的逐块比较面板必须立即清空，避免误保存覆盖第 4 章
+    rerender(
+      <ChapterWorkspacePanel
+        bookId="b1"
+        chapterNumber={4}
+        t={t}
+        onChapterChanged={vi.fn()}
+        onChapterDeleted={vi.fn()}
+      />,
+    );
+    expect(document.querySelector('[data-testid="selective-diff-review"]')).toBeNull();
+  });
 });

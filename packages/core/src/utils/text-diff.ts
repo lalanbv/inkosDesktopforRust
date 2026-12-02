@@ -25,44 +25,87 @@ export type DiffBlock =
 
 export type HunkDecision = "accept" | "reject";
 
+/**
+ * LCS DP 单元格上限（16_000_000 × 4B = 64 MiB）：超长文档退化为整段单块替换，
+ * 防 O(n·m) OOM；仍严格满足全 accept ≡ newText、全 reject ≡ oldText 不变量
+ * （与 Rust `DIFF_DP_CELL_LIMIT` 同值同构）。
+ */
+const DIFF_DP_CELL_LIMIT = 16_000_000;
+
 function diffSequences(
   oldUnits: ReadonlyArray<string>,
   newUnits: ReadonlyArray<string>,
 ): TextDiffLine[] {
   const n = oldUnits.length;
   const m = newUnits.length;
-  // DP 表（Uint32Array 行级复用——数千单元 O(n·m) 内存量级可控）。
-  const dp: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      dp[i][j] =
-        oldUnits[i] === newUnits[j]
-          ? dp[i + 1][j + 1] + 1
-          : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
+  // 公共前缀直通：回溯首判条件即为 `oldUnits[i] === newUnits[j]`，剥离公共前缀
+  // 与全量 DP 逐项同序等价；完全相同文本走 0 DP 分配快路径。
+  let prefix = 0;
+  while (prefix < n && prefix < m && oldUnits[prefix] === newUnits[prefix]) {
+    prefix += 1;
   }
   const out: TextDiffLine[] = [];
+  for (let k = 0; k < prefix; k += 1) {
+    out.push({ kind: "kept", text: oldUnits[k]! });
+  }
+  const remN = n - prefix;
+  const remM = m - prefix;
+  if (remN === 0) {
+    for (let j = prefix; j < m; j += 1) {
+      out.push({ kind: "added", text: newUnits[j]! });
+    }
+    return out;
+  }
+  if (remM === 0) {
+    for (let i = prefix; i < n; i += 1) {
+      out.push({ kind: "removed", text: oldUnits[i]! });
+    }
+    return out;
+  }
+  const cols = remM + 1;
+  if ((remN + 1) * cols > DIFF_DP_CELL_LIMIT) {
+    for (let i = prefix; i < n; i += 1) {
+      out.push({ kind: "removed", text: oldUnits[i]! });
+    }
+    for (let j = prefix; j < m; j += 1) {
+      out.push({ kind: "added", text: newUnits[j]! });
+    }
+    return out;
+  }
+  // 单块扁平 Uint32Array（1 次连续内存分配替代 remN+1 次数组分配，优化缓存局部性）。
+  const dp = new Uint32Array((remN + 1) * cols);
+  for (let i = remN - 1; i >= 0; i -= 1) {
+    const oldVal = oldUnits[prefix + i];
+    const rowOff = i * cols;
+    const nextRowOff = rowOff + cols;
+    for (let j = remM - 1; j >= 0; j -= 1) {
+      dp[rowOff + j] =
+        oldVal === newUnits[prefix + j]
+          ? dp[nextRowOff + j + 1]! + 1
+          : Math.max(dp[nextRowOff + j]!, dp[rowOff + j + 1]!);
+    }
+  }
   let i = 0;
   let j = 0;
-  while (i < n && j < m) {
-    if (oldUnits[i] === newUnits[j]) {
-      out.push({ kind: "kept", text: oldUnits[i] });
+  while (i < remN && j < remM) {
+    if (oldUnits[prefix + i] === newUnits[prefix + j]) {
+      out.push({ kind: "kept", text: oldUnits[prefix + i]! });
       i += 1;
       j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ kind: "removed", text: oldUnits[i] });
+    } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
+      out.push({ kind: "removed", text: oldUnits[prefix + i]! });
       i += 1;
     } else {
-      out.push({ kind: "added", text: newUnits[j] });
+      out.push({ kind: "added", text: newUnits[prefix + j]! });
       j += 1;
     }
   }
-  while (i < n) {
-    out.push({ kind: "removed", text: oldUnits[i] });
+  while (i < remN) {
+    out.push({ kind: "removed", text: oldUnits[prefix + i]! });
     i += 1;
   }
-  while (j < m) {
-    out.push({ kind: "added", text: newUnits[j] });
+  while (j < remM) {
+    out.push({ kind: "added", text: newUnits[prefix + j]! });
     j += 1;
   }
   return out;
@@ -127,30 +170,31 @@ const CLOSING_PUNCT = new Set(["”", "’", "」", "』", "）", "》", '"', ")
 /**
  * R83（1751 号）：中文句读无损切分（`splitChineseSentences(s).join("") === s`）。
  * 句末标点（。！？；!?\n）后紧邻的闭引号/闭括号归属当前句，避免对话右引号孤立到下句。
+ * 索引扫描直切 `text.slice`（所有终结符与闭标点均在 BMP，零中间字符数组 GC 分配）。
  */
 export function splitChineseSentences(text: string): ReadonlyArray<string> {
   if (text.length === 0) return [];
-  const chars = Array.from(text);
   const out: string[] = [];
   let start = 0;
   let i = 0;
-  while (i < chars.length) {
-    const ch = chars[i]!;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i]!;
     if (SENTENCE_TERMINATORS.has(ch)) {
       i += 1;
       if (ch !== "\n") {
-        while (i < chars.length && CLOSING_PUNCT.has(chars[i]!)) {
+        while (i < len && CLOSING_PUNCT.has(text[i]!)) {
           i += 1;
         }
       }
-      out.push(chars.slice(start, i).join(""));
+      out.push(text.slice(start, i));
       start = i;
     } else {
       i += 1;
     }
   }
-  if (start < chars.length) {
-    out.push(chars.slice(start).join(""));
+  if (start < len) {
+    out.push(text.slice(start));
   }
   return out;
 }

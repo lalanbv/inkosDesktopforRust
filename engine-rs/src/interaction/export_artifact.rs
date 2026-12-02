@@ -504,24 +504,14 @@ pub async fn build_export_artifact_with_disclosure(
         }
         ExportFormat::MdZip => {
             // R50/1645 号：整书打包——按卷目录（{order:02}_{title}，未分组
-            // 00_ungrouped）+ 元数据 manifest.json。目录名路径分隔符 sanitize。
+            // 00_ungrouped）+ 元数据 manifest.json。统一复用 `md_zip_entry_path`
+            // 单源路径净化（含 1690 号 zip-slip 连续点与尾点防护）。
             let volumes = book
                 .writing
                 .as_ref()
                 .and_then(|writing| writing.volumes.as_ref())
                 .cloned()
                 .unwrap_or_default();
-            let sanitize_name = |raw: &str| -> String {
-                raw.chars()
-                    .map(|c| {
-                        if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                            '-'
-                        } else {
-                            c
-                        }
-                    })
-                    .collect()
-            };
             let mut writer = StoredZipWriter::new();
             let mut manifest_chapters: Vec<serde_json::Value> = Vec::new();
             for chapter in &chapters {
@@ -531,16 +521,11 @@ pub async fn build_export_artifact_with_disclosure(
                 let content = tokio::fs::read_to_string(chapters_dir.join(file))
                     .await
                     .unwrap_or_default();
-                let dir = chapter
-                    .volume_id
-                    .as_deref()
-                    .and_then(|id| volumes.iter().find(|volume| volume.id == id))
-                    .map(|volume| format!("{:02}_{}", volume.order, sanitize_name(&volume.title)))
-                    .unwrap_or_else(|| "00_ungrouped".to_string());
-                let path = format!(
-                    "{dir}/{:04}_{}.md",
+                let path = md_zip_entry_path(
+                    chapter.volume_id.as_deref(),
+                    &volumes,
                     chapter.number,
-                    sanitize_name(&chapter.title)
+                    &chapter.title,
                 );
                 writer.add(&path, content.as_bytes());
                 manifest_chapters.push(serde_json::json!({
@@ -963,10 +948,15 @@ fn build_epub(
             .get(..19)
             .unwrap_or("1970-01-01T00:00:00")
     );
+    let package_prefix = if ai_disclosure_meta_xml.is_some() {
+        " prefix=\"inkos: https://inkos.app/ns/ai-disclosure#\""
+    } else {
+        ""
+    };
     let opf = format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"pub-id\">\n",
+            "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"pub-id\"{package_prefix}>\n",
             "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
             "    <dc:identifier id=\"pub-id\">urn:inkos:{book_id}</dc:identifier>\n",
             "    <dc:title>{title}</dc:title>\n",
@@ -980,6 +970,7 @@ fn build_epub(
             "  <spine>\n{spine_items}  </spine>\n",
             "</package>\n",
         ),
+        package_prefix = package_prefix,
         book_id = escape_html(book_id),
         title = escape_html(title),
         lang = lang,
@@ -1698,6 +1689,7 @@ mod tests {
             .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
             .unwrap();
         assert!(!opf_off.contains("inkos:ai-disclosure-label"));
+        assert!(!opf_off.contains("prefix=\"inkos:"));
 
         let epub_on = build_export_artifact_with_disclosure(
             &state,
@@ -1715,6 +1707,7 @@ mod tests {
             .find(|(name, _)| name == "OEBPS/content.opf")
             .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
             .unwrap();
+        assert!(opf_on.contains(r#"prefix="inkos: https://inkos.app/ns/ai-disclosure#""#));
         assert!(opf_on.contains(r#"<meta property="inkos:ai-disclosure-label">ai_assisted</meta>"#));
 
         // 4) md-zip：开启→manifest.json.aiDisclosure + 独立 ai-disclosure.json。
@@ -1762,5 +1755,54 @@ mod tests {
             .companion_disclosure_json
             .expect("txt 开启开关须产出伴随清单 JSON");
         assert!(companion.contains(r#""label": "ai_assisted""#));
+    }
+
+    #[tokio::test]
+    async fn md_zip_export_reuses_single_source_zip_slip_sanitizer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateManager::new(dir.path());
+        let config: crate::models::book::BookConfig = serde_json::from_str(
+            r#"{"id":"b1","title":"试作","platform":"other","genre":"other","status":"active","targetChapters":1,"chapterWordCount":1000,"language":"zh","createdAt":"","updatedAt":"","writing":{"volumes":[{"id":"v1","title":"卷..一.","order":1}]}}"#,
+        )
+        .unwrap();
+        state.save_book_config("b1", &config).await.unwrap();
+        let meta = crate::models::chapter::ChapterMeta {
+            number: 1,
+            title: "章..一.".to_string(),
+            status: serde_json::from_value(serde_json::json!("approved")).unwrap(),
+            word_count: 5,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+            audit_issues: Vec::new(),
+            volume_id: Some("v1".into()),
+            length_warnings: Vec::new(),
+            review_note: None,
+            detection_score: None,
+            detection_provider: None,
+            detected_at: None,
+            length_telemetry: None,
+            token_usage: None,
+        };
+        state.save_chapter_index("b1", &[meta]).await.unwrap();
+        let chapters_dir = state.book_dir("b1").join("chapters");
+        tokio::fs::create_dir_all(&chapters_dir).await.unwrap();
+        tokio::fs::write(chapters_dir.join("0001_章.md"), "# 章\n\n正文。")
+            .await
+            .unwrap();
+
+        let artifact = build_export_artifact(&state, "b1", ExportFormat::MdZip, false, None, None)
+            .await
+            .unwrap();
+        let entries = unzip_stored(&artifact.payload);
+        let chapter_entry = entries
+            .iter()
+            .find(|(name, _)| name.ends_with(".md"))
+            .map(|(name, _)| name.as_str())
+            .expect("md-zip 须含章节条目");
+        assert!(
+            !chapter_entry.contains(".."),
+            "zip 条目路径不得残留连续点 zip-slip 段：{chapter_entry}"
+        );
+        assert_eq!(chapter_entry, "01_卷-一/0001_章-一.md");
     }
 }

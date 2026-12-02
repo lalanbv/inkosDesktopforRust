@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   History,
   Lightbulb,
@@ -19,7 +19,7 @@ import { editorBaselineHash } from "@actalk/inkos-core/state/editor-draft";
 
 interface ChapterVersion {
   readonly id: string;
-  readonly source: "manual" | "agent" | "revision" | "regeneration" | "restore";
+  readonly source: "manual" | "agent" | "revision" | "regeneration" | "restore" | "structure";
   readonly createdAt: string;
   readonly characterCount: number;
 }
@@ -70,10 +70,26 @@ export function ChapterWorkspacePanel({
   // 1650 号：恢复/删除确认弹层状态（React ConfirmDialog）。
   const [pendingRestore, setPendingRestore] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState(false);
+  // 版本预览/比较请求序号守卫：防连点多版本乱序覆盖，及切章/卸载后陈旧响应写回。
+  const previewSeqRef = useRef(0);
 
   useEffect(() => {
     if (data) setBrief(data.brief);
   }, [data]);
+
+  useEffect(() => {
+    previewSeqRef.current += 1;
+    setVersionPreview(null);
+    setCurrentContent("");
+    setBaselineFingerprint("");
+    setActionError("");
+    setNotice("");
+    setPendingRestore(null);
+    setPendingDelete(false);
+    return () => {
+      previewSeqRef.current += 1;
+    };
+  }, [bookId, chapterNumber]);
 
   const runAction = async (action: Exclude<BusyAction, null>, task: () => Promise<void>) => {
     setBusy(action);
@@ -118,19 +134,24 @@ export function ChapterWorkspacePanel({
   });
 
   const previewVersion = async (versionId: string) => {
+    const seq = ++previewSeqRef.current;
     setActionError("");
     try {
       const result = await fetchJson<VersionContent>(
         `/books/${bookId}/chapters/${chapterNumber}/versions/${versionId}`,
       );
+      if (seq !== previewSeqRef.current) return;
       setVersionPreview({ id: versionId, content: result.content });
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      if (seq === previewSeqRef.current) {
+        setActionError(cause instanceof Error ? cause.message : String(cause));
+      }
     }
   };
 
   // R53/1657 号：与当前正文比较——版本=旧（removed 红）、当前=新（added 绿）。
   const compareVersion = async (versionId: string) => {
+    const seq = ++previewSeqRef.current;
     setActionError("");
     try {
       const [versionResult, currentResult] = await Promise.all([
@@ -141,6 +162,7 @@ export function ChapterWorkspacePanel({
           `/books/${bookId}/chapters/${chapterNumber}`,
         ),
       ]);
+      if (seq !== previewSeqRef.current) return;
       setCurrentContent(currentResult.content ?? "");
       setBaselineFingerprint(editorBaselineHash(currentResult.content ?? ""));
       setVersionPreview({
@@ -149,7 +171,9 @@ export function ChapterWorkspacePanel({
         diff: [...diffChapterText(versionResult.content ?? "", currentResult.content ?? "")],
       });
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      if (seq === previewSeqRef.current) {
+        setActionError(cause instanceof Error ? cause.message : String(cause));
+      }
     }
   };
 
@@ -400,9 +424,11 @@ export function ChapterWorkspacePanel({
                   合并保存携带比较时抓取的基线指纹（R91 409 防外部覆盖）。 */}
               <div className="border-t border-border/40 pt-3">
                 <SelectiveDiffReview
+                  key={versionPreview.id}
                   oldText={versionPreview.content}
                   newText={currentContent}
                   mode={diffGranularity}
+                  disabled={busy !== null}
                   onModeChange={setDiffGranularity}
                   onApply={applyMergedRevision}
                   t={t}

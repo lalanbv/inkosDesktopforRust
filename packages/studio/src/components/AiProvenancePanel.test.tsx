@@ -121,4 +121,31 @@ describe("AiProvenancePanel（R84 批一/1745 号）", () => {
     expect(formatRatioPercent(1)).toBe("100.0%");
     expect(formatRatioPercent(0.1667)).toBe("16.7%");
   });
+
+  it("在途请求折叠取消：延迟返回不覆盖折叠后状态且重展重新拉取", async () => {
+    let resolveFirst!: (val: AiProvenanceReport) => void;
+    fetchJsonMock
+      .mockImplementationOnce(
+        () => new Promise<AiProvenanceReport>((resolve) => { resolveFirst = resolve; }),
+      )
+      .mockResolvedValueOnce({
+        ...SAMPLE_REPORT,
+        summary: { ...SAMPLE_REPORT.summary, humanOnlyChapters: 9 },
+      });
+
+    render(<AiProvenancePanel bookId="b1" t={identityT} />);
+    const toggle = screen.getByTestId("ai-provenance-toggle");
+    // 展开触发首次请求后立刻折叠
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    // 首次请求在折叠后才返回：应被序号守卫丢弃
+    resolveFirst(SAMPLE_REPORT);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 再次展开：走第二次请求并呈现最新值 9，而非第一次的陈旧值 1
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByTestId("provenance-human-count").textContent).toBe("9");
+    });
+  });
 });

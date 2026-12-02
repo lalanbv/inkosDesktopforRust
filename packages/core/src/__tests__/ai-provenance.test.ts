@@ -129,6 +129,9 @@ describe("AI 参与度报告 golden（R84 批一/1748 + 批二/1749）", () => {
       const epubOnZip = await JSZip.loadAsync(epubOn.payload as Uint8Array);
       const onOpfName = Object.keys(epubOnZip.files).find((n) => n.endsWith(".opf"))!;
       const onOpfText = await epubOnZip.file(onOpfName)!.async("string");
+      expect(onOpfText).toMatch(
+        /<package\b[^>]*\bprefix="[^"]*inkos: https:\/\/inkos\.app\/ns\/ai-disclosure#[^"]*"/u,
+      );
       expect(onOpfText).toContain('<meta property="inkos:ai-disclosure-label">ai_generated</meta>');
       expect(onOpfText).toContain('<meta property="inkos:ai-produce-id">b1</meta>');
       expect(epubOnZip.file("mimetype")).not.toBeNull();
@@ -154,6 +157,60 @@ describe("AI 参与度报告 golden（R84 批一/1748 + 批二/1749）", () => {
       expect(await bundleZip.file("ai-disclosure.json")?.async("string")).toContain(
         '"label": "ai_generated"',
       );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R84 复验回归：导出 estimatedAiWordRatio 严格对齐 index.wordCount（与 Rust 及 GET /ai-provenance 同口径）且 EPUB 抵抗 $& 替换注入", async () => {
+    const root = await mkdtemp(join(tmpdir(), "r84-export-parity-"));
+    try {
+      const bookId = "book-$&-1";
+      const bookDir = join(root, bookId);
+      await mkdir(join(bookDir, "chapters", ".versions", "0001"), { recursive: true });
+      await mkdir(join(bookDir, "chapters", ".versions", "0002"), { recursive: true });
+      // 两章盘面正文长度相近，但 index.wordCount 权重为 3000 (manual) vs 1000 (agent) → 期望 0.25。
+      await writeFile(join(bookDir, "chapters", "0001_甲.md"), "# 甲\n\n短正文。", "utf-8");
+      await writeFile(join(bookDir, "chapters", "0002_乙.md"), "# 乙\n\n短正文。", "utf-8");
+      await writeFile(
+        join(bookDir, "chapters", ".versions", "0001", "1767225601000_manual_00000000-0000-4000-8000-000000000001.md"),
+        "人工",
+        "utf-8",
+      );
+      await writeFile(
+        join(bookDir, "chapters", ".versions", "0002", "1767225602000_agent_00000000-0000-4000-8000-000000000002.md"),
+        "AI",
+        "utf-8",
+      );
+      const state = {
+        bookDir: () => bookDir,
+        loadBookConfig: async () => ({ title: "口径校验", language: "zh" }),
+        loadChapterIndex: async () => [
+          { number: 1, title: "甲", wordCount: 3000, status: "approved" },
+          { number: 2, title: "乙", wordCount: 1000, status: "approved" },
+        ],
+      };
+
+      const mdOn = await buildExportArtifact(state, bookId, {
+        format: "md",
+        includeAiDisclosure: true,
+      });
+      const parsed = parseAiDisclosureMarkdownFrontmatter(mdOn.payload as string);
+      expect(parsed).not.toBeNull();
+      expect(parsed!.estimatedAiWordRatio).toBe(0.25);
+
+      const epubOn = await buildExportArtifact(state, bookId, {
+        format: "epub",
+        includeAiDisclosure: true,
+      });
+      const epubZip = await JSZip.loadAsync(epubOn.payload as Uint8Array);
+      const opfName = Object.keys(epubZip.files).find((n) => n.endsWith(".opf"))!;
+      const opfText = await epubZip.file(opfName)!.async("string");
+      expect(opfText).toMatch(
+        /<package\b[^>]*\bprefix="[^"]*inkos: https:\/\/inkos\.app\/ns\/ai-disclosure#[^"]*"/u,
+      );
+      expect(opfText).toContain('<meta property="inkos:ai-produce-id">book-$&amp;-1</meta>');
+      expect(opfText.split("</metadata>").length - 1).toBe(1);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

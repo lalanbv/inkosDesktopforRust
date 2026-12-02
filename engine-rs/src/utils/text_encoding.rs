@@ -91,6 +91,19 @@ fn looks_binary(bytes: &[u8]) -> bool {
     control_count * 10 > sample_len
 }
 
+fn has_at_least_non_ascii(bytes: &[u8], threshold: usize) -> bool {
+    let mut count = 0usize;
+    for &b in bytes {
+        if b >= 0x80 {
+            count += 1;
+            if count >= threshold {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn try_decode_utf16_strict(bytes: &[u8], little_endian: bool) -> Option<String> {
     let (chunks, remainder) = bytes.as_chunks::<2>();
     if !remainder.is_empty() {
@@ -103,7 +116,7 @@ fn try_decode_utf16_strict(bytes: &[u8], little_endian: bool) -> Option<String> 
             u16::from_be_bytes(pair)
         }
     });
-    let mut out = String::with_capacity(chunks.len());
+    let mut out = String::with_capacity(chunks.len().saturating_mul(3) / 2);
     for ch in std::char::decode_utf16(units) {
         out.push(ch.ok()?);
     }
@@ -217,7 +230,6 @@ pub fn detect_and_decode_text(bytes: &[u8]) -> TextEncodingDetection {
     // 4. GB18030 严格 vs Big5 严格
     let gb_text = try_decode_strict(bytes, TextEncodingName::Gb18030);
     let big5_text = try_decode_strict(bytes, TextEncodingName::Big5);
-    let non_ascii = bytes.iter().filter(|&&b| b >= 0x80).count();
 
     match (gb_text, big5_text) {
         (Some(gb), Some(big5)) => {
@@ -259,7 +271,7 @@ pub fn detect_and_decode_text(bytes: &[u8]) -> TextEncodingDetection {
         }
         (Some(gb), None) => TextEncodingDetection {
             encoding: TextEncodingName::Gb18030,
-            confidence: if non_ascii >= 6 {
+            confidence: if has_at_least_non_ascii(bytes, 6) {
                 EncodingConfidence::High
             } else {
                 EncodingConfidence::Medium
@@ -270,7 +282,7 @@ pub fn detect_and_decode_text(bytes: &[u8]) -> TextEncodingDetection {
         },
         (None, Some(big5)) => TextEncodingDetection {
             encoding: TextEncodingName::Big5,
-            confidence: if non_ascii >= 6 {
+            confidence: if has_at_least_non_ascii(bytes, 6) {
                 EncodingConfidence::High
             } else {
                 EncodingConfidence::Medium

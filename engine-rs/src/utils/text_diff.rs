@@ -18,55 +18,112 @@ pub struct TextDiffLine {
     pub text: String,
 }
 
+/// LCS DP 单元格上限（16_000_000 × 4B = 64 MiB）：超长文档退化为整段单块替换，
+/// 防 O(n·m) OOM；仍严格满足全 accept ≡ new_text、全 reject ≡ old_text 不变量
+/// （与 TS `DIFF_DP_CELL_LIMIT` 同值同构）。
+const DIFF_DP_CELL_LIMIT: usize = 16_000_000;
+
 fn diff_sequences(old_units: &[&str], new_units: &[&str]) -> Vec<TextDiffLine> {
     let n = old_units.len();
     let m = new_units.len();
-    // DP 表（Vec<u32> 行级——数千单元 O(n·m) 可控）。
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i][j] = if old_units[i] == new_units[j] {
-                dp[i + 1][j + 1] + 1
+    // 公共前缀直通：回溯首判条件即为 `old_units[i] == new_units[j]`，剥离公共前缀
+    // 与全量 DP 逐项同序等价；完全相同文本走 0 DP 分配快路径。
+    let mut prefix = 0usize;
+    while prefix < n && prefix < m && old_units[prefix] == new_units[prefix] {
+        prefix += 1;
+    }
+    let mut out = Vec::with_capacity(n.max(m));
+    for &unit in &old_units[..prefix] {
+        out.push(TextDiffLine {
+            kind: TextDiffKind::Kept,
+            text: unit.to_string(),
+        });
+    }
+    let rem_n = n - prefix;
+    let rem_m = m - prefix;
+    if rem_n == 0 {
+        for &unit in &new_units[prefix..] {
+            out.push(TextDiffLine {
+                kind: TextDiffKind::Added,
+                text: unit.to_string(),
+            });
+        }
+        return out;
+    }
+    if rem_m == 0 {
+        for &unit in &old_units[prefix..] {
+            out.push(TextDiffLine {
+                kind: TextDiffKind::Removed,
+                text: unit.to_string(),
+            });
+        }
+        return out;
+    }
+    let cols = rem_m + 1;
+    let cell_count = (rem_n + 1).saturating_mul(cols);
+    if cell_count > DIFF_DP_CELL_LIMIT {
+        for &unit in &old_units[prefix..] {
+            out.push(TextDiffLine {
+                kind: TextDiffKind::Removed,
+                text: unit.to_string(),
+            });
+        }
+        for &unit in &new_units[prefix..] {
+            out.push(TextDiffLine {
+                kind: TextDiffKind::Added,
+                text: unit.to_string(),
+            });
+        }
+        return out;
+    }
+    // 单块扁平 Vec<u32>（1 次连续内存分配替代 rem_n+1 次堆分配，优化缓存局部性）。
+    let mut dp = vec![0u32; cell_count];
+    for i in (0..rem_n).rev() {
+        let old_val = old_units[prefix + i];
+        let row_off = i * cols;
+        let next_row_off = row_off + cols;
+        for j in (0..rem_m).rev() {
+            dp[row_off + j] = if old_val == new_units[prefix + j] {
+                dp[next_row_off + j + 1] + 1
             } else {
-                dp[i + 1][j].max(dp[i][j + 1])
+                dp[next_row_off + j].max(dp[row_off + j + 1])
             };
         }
     }
-    let mut out = Vec::new();
     let (mut i, mut j) = (0usize, 0usize);
-    while i < n && j < m {
-        if old_units[i] == new_units[j] {
+    while i < rem_n && j < rem_m {
+        if old_units[prefix + i] == new_units[prefix + j] {
             out.push(TextDiffLine {
                 kind: TextDiffKind::Kept,
-                text: old_units[i].to_string(),
+                text: old_units[prefix + i].to_string(),
             });
             i += 1;
             j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + j + 1] {
             out.push(TextDiffLine {
                 kind: TextDiffKind::Removed,
-                text: old_units[i].to_string(),
+                text: old_units[prefix + i].to_string(),
             });
             i += 1;
         } else {
             out.push(TextDiffLine {
                 kind: TextDiffKind::Added,
-                text: new_units[j].to_string(),
+                text: new_units[prefix + j].to_string(),
             });
             j += 1;
         }
     }
-    while i < n {
+    while i < rem_n {
         out.push(TextDiffLine {
             kind: TextDiffKind::Removed,
-            text: old_units[i].to_string(),
+            text: old_units[prefix + i].to_string(),
         });
         i += 1;
     }
-    while j < m {
+    while j < rem_m {
         out.push(TextDiffLine {
             kind: TextDiffKind::Added,
-            text: new_units[j].to_string(),
+            text: new_units[prefix + j].to_string(),
         });
         j += 1;
     }
@@ -260,5 +317,21 @@ mod tests {
             .collect();
         // 保留头两行 + 改一行（-旧+新）+ 旧尾空行 kept 对齐 + 尾段 added。
         assert_eq!(summary, vec!["k", "k", "-", "+", "k", "+"]);
+    }
+
+    #[test]
+    fn identical_text_fast_path_and_emoji_sentences() {
+        let same = (1..=500)
+            .map(|i| format!("第{i}行正文"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let blocks = build_diff_hunks(&same, &same);
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(blocks[0], DiffBlock::Equal { .. }));
+
+        let emoji = "她说“出发😀。”火箭升空🚀！";
+        let parts = split_chinese_sentences(emoji);
+        assert_eq!(parts, vec!["她说“出发😀。”", "火箭升空🚀！"]);
+        assert_eq!(parts.concat(), emoji);
     }
 }

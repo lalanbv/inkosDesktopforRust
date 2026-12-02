@@ -12,8 +12,9 @@ set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO" || exit 1
 
-# ── 已在跑 → 直接开浏览器 ──────────────────────────────────────────────
-if curl -s --noproxy '*' -o /dev/null --max-time 2 "http://127.0.0.1:4567/"; then
+# ── 已在跑 → 核验确为 InkOS 健康端点后直接开浏览器 ─────────────────────
+if curl -fsS --noproxy '*' --max-time 2 "http://127.0.0.1:4567/api/v1/health" 2>/dev/null \
+  | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
   open "http://localhost:4567/"
   echo "✅ 网页版已在运行，浏览器已打开（http://localhost:4567/）。本窗口可以关闭。"
   exit 0
@@ -25,8 +26,16 @@ LOG="$(mktemp -t inkos-web-face.XXXXXX.log)"
 node "$REPO/scripts/web-server.mjs" > "$LOG" 2>&1 &
 SERVER_PID=$!
 
-# 退出兜底：窗口被关/中断时整组收掉，不留孤儿（903 号惯例）
-trap 'kill "$SERVER_PID" 2>/dev/null; exit 0' INT TERM HUP
+# 退出兜底：窗口被关/中断时停止服务、等待优雅退出并清理临时日志（903 号惯例）
+cleanup() {
+  rm -f "$LOG"
+  if kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null
+    wait "$SERVER_PID" 2>/dev/null
+  fi
+  exit 0
+}
+trap cleanup INT TERM HUP
 
 # 等横幅打出真实地址（端口可能自动后移），最多 30s
 URL=""
@@ -46,6 +55,8 @@ if [ -z "$URL" ]; then
   echo "✗ 服务 30s 未就绪："
   tail -20 "$LOG"
   rm -f "$LOG"
+  kill "$SERVER_PID" 2>/dev/null
+  wait "$SERVER_PID" 2>/dev/null
   exit 1
 fi
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { tr } from "../lib/app-language";
 
 interface ChapterRow {
@@ -38,6 +38,40 @@ export function ExportPreviewCard({
   const [includeAiDisclosure, setIncludeAiDisclosure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const exportSeqRef = useRef(0);
+  const pendingRevokesRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const triggerBlobDownload = (blob: Blob, downloadName: string) => {
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = downloadName;
+    anchor.click();
+    // 延迟释放 Blob URL，避免 WKWebView/Safari 在异步拉起下载前同步 revoke 导致下载丢失。
+    const timer = setTimeout(() => {
+      URL.revokeObjectURL(url);
+      pendingRevokesRef.current.delete(url);
+    }, 1000);
+    pendingRevokesRef.current.set(url, timer);
+  };
+
+  useEffect(() => {
+    exportSeqRef.current += 1;
+    setDeselected(new Set());
+    setNotice("");
+    setBusy(false);
+  }, [bookId]);
+
+  useEffect(() => {
+    return () => {
+      exportSeqRef.current += 1;
+      for (const [url, timer] of pendingRevokesRef.current) {
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+      }
+      pendingRevokesRef.current.clear();
+    };
+  }, []);
 
   const ordered = useMemo(
     () => [...chapters].sort((a, b) => a.number - b.number),
@@ -63,6 +97,7 @@ export function ExportPreviewCard({
       setNotice(tr("请至少勾选一章。", "Select at least one chapter."));
       return;
     }
+    const seq = ++exportSeqRef.current;
     setBusy(true);
     setNotice("");
     try {
@@ -72,25 +107,23 @@ export function ExportPreviewCard({
         query.set("includeAiDisclosure", "true");
       }
       const response = await fetch(`/api/v1/books/${encodeURIComponent(bookId)}/export?${query.toString()}`);
+      if (seq !== exportSeqRef.current) return;
       if (!response.ok) {
         // 409（index 与源文件不一致）错误体含 details——透传而非笼统失败。
         const errorBody = (await response.json().catch(() => null)) as { error?: string } | null;
+        if (seq !== exportSeqRef.current) return;
         setNotice(errorBody?.error ?? tr("导出失败", "Export failed"));
         return;
       }
       const blob = await response.blob();
+      if (seq !== exportSeqRef.current) return;
       const disposition = response.headers.get("Content-Disposition") ?? "";
-      const starMatch = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-      const plainMatch = /filename="?([^";]+)"?/i.exec(disposition);
+      const starMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
       const fileName = starMatch
         ? decodeURIComponent(starMatch[1]!)
         : (plainMatch?.[1] ?? `${bookId}-export`);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = fileName;
-      anchor.click();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, fileName);
       // R84 批二/1749 号：txt 模式开启合规开关时伴随下载 `.ai-disclosure.json` 清单。
       const companionHeader = response.headers.get("X-Inkos-Ai-Disclosure");
       if (companionHeader) {
@@ -98,21 +131,20 @@ export function ExportPreviewCard({
           const binary = atob(companionHeader);
           const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
           const companionBlob = new Blob([bytes], { type: "application/json; charset=utf-8" });
-          const companionUrl = URL.createObjectURL(companionBlob);
-          const companionAnchor = document.createElement("a");
-          companionAnchor.href = companionUrl;
-          companionAnchor.download = `${fileName}.ai-disclosure.json`;
-          companionAnchor.click();
-          URL.revokeObjectURL(companionUrl);
+          triggerBlobDownload(companionBlob, `${fileName}.ai-disclosure.json`);
         } catch {
           // 伴随清单解码失败不影响主文件下载
         }
       }
       setNotice(tr("已下载", "Downloaded"));
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      if (seq === exportSeqRef.current) {
+        setNotice(error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setBusy(false);
+      if (seq === exportSeqRef.current) {
+        setBusy(false);
+      }
     }
   };
 

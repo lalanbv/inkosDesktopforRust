@@ -88,4 +88,66 @@ describe("SelectiveDiffReview（R83/1751 号）", () => {
     expect(screen.getByTestId("selective-diff-block-0").textContent).toContain("段一行");
     expect(screen.getByTestId("selective-diff-block-0").textContent).toContain("段一行改");
   });
+
+  it("切换对比版本（oldText/newText 变更）自动重置逐块决策，避免旧版本拒绝态串用", () => {
+    const onApply = vi.fn();
+    const { rerender } = render(
+      <SelectiveDiffReview
+        oldText={"头\n旧版A\n尾"}
+        newText={"头\n新版A\n尾"}
+        onApply={onApply}
+        t={identityT}
+      />,
+    );
+    // 在版本 A 上拒绝块 0
+    fireEvent.click(screen.getByTestId("selective-diff-reject-0"));
+    // 切换到版本 B（同样只有一个块 0）
+    rerender(
+      <SelectiveDiffReview
+        oldText={"头\n旧版B\n尾"}
+        newText={"头\n新版B\n尾"}
+        onApply={onApply}
+        t={identityT}
+      />,
+    );
+    // 未对版本 B 点拒绝，直接合并保存应默认全采（新版B），绝不继承版本 A 的拒绝态
+    fireEvent.click(screen.getByTestId("selective-diff-apply"));
+    expect(onApply).toHaveBeenCalledWith("头\n新版B\n尾", []);
+  });
+
+  it("单块冻结词定位提示 + 无变更块或 disabled 时禁用合并保存", () => {
+    const onApply = vi.fn();
+    const { rerender } = render(
+      <SelectiveDiffReview
+        oldText="主角林动出发。"
+        newText="主角林飞出发。"
+        frozenTerms={["林动"]}
+        mode="sentence"
+        onApply={onApply}
+        t={identityT}
+      />,
+    );
+    expect(screen.getByTestId("selective-diff-block-frozen-0").textContent).toContain("林动");
+
+    rerender(
+      <SelectiveDiffReview
+        oldText="无差异。"
+        newText="无差异。"
+        onApply={onApply}
+        t={identityT}
+      />,
+    );
+    expect((screen.getByTestId("selective-diff-apply") as HTMLButtonElement).disabled).toBe(true);
+
+    rerender(
+      <SelectiveDiffReview
+        oldText="旧"
+        newText="新"
+        disabled
+        onApply={onApply}
+        t={identityT}
+      />,
+    );
+    expect((screen.getByTestId("selective-diff-apply") as HTMLButtonElement).disabled).toBe(true);
+  });
 });
