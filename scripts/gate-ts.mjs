@@ -56,6 +56,9 @@ const steps = [
   // 纯读+临时目录，--fast 亦跑。
   ["release-check:test", ["node", ["scripts/release-check.mjs", "--self-test"]]],
   ["sync-versions:test", ["node", ["scripts/sync-versions.test.mjs"]]],
+  // R78 件三/1757 号：提交净化守卫自检入常驻（9 夹具必红；真扫描形态随
+  // 暂存面变化自洽——净面绿、命中红，检测器退化自检先行作废）。
+  ["commit-hygiene:test", ["node", ["scripts/commit-hygiene.mjs", "--self-check-only"]]],
   ...(fast
     ? []
     : [
