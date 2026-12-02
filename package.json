@@ -53,6 +53,8 @@
     "commit-hygiene:test": "node scripts/commit-hygiene.mjs --self-check-only",
     "dev-worktree": "node scripts/dev-worktree.mjs",
     "dev-worktree:test": "node scripts/dev-worktree.test.mjs",
+    "generate-licenses": "node scripts/generate-licenses.mjs",
+    "generate-licenses:test": "node scripts/generate-licenses.test.mjs",
     "release-check:test": "node scripts/release-check.mjs --self-test",
     "sync-versions:test": "node scripts/sync-versions.test.mjs",
     "review-matrix": "node scripts/review-cycle-matrix.mjs",

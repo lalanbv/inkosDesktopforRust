@@ -1,0 +1,13 @@
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    # R78 件四/1759 号：本仓依赖树实际出现的宽松许可（cargo-about generate
+    # 逐轮收集；全部为宽松许可无强传染 copyleft 面）。
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    # 本仓自身 package license（cargo-about 同样校验 workspace 成员自身）。
+    "AGPL-3.0-only",
+]

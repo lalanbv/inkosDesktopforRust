@@ -1,0 +1,10 @@
+{{!-- R78 件四/1759 号：第三方许可证清单 markdown 模板（cargo-about generate
+licenses.hbs > stdout；scripts/generate-licenses.mjs 合成进
+docs/THIRD_PARTY_LICENSES.md 的 Rust crates 段）。上下文 licenses[]（按许可
+聚合）：name=许可名、used_by[]=({crate: {name, version}})。 --}}
+{{#each licenses}}
+## 许可证 {{name}}
+
+{{#each used_by}}- {{crate.name}} {{crate.version}}
+{{/each}}
+{{/each}}

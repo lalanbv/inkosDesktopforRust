@@ -31,7 +31,7 @@
 // 用法：node scripts/release-check.mjs [--tag vX.Y.Z --artifacts-dir DIR --manifest FILE]
 //       node scripts/release-check.mjs --self-test   （必红夹具自检，临时目录夹具）
 // 退出码：0 全过 / 1 有失败项 / 2 参数错误。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -63,6 +63,31 @@ function stripLeadingV(version) {
 }
 
 /** 三处版本一致（可导入：单测/门禁复用）。返回不一致清单（空=一致）。 */
+/**
+ * R78 件四/1759 号：第三方许可证清单新鲜度——存在且 mtime 不早于
+ * Cargo.lock 与 pnpm-lock.yaml（依赖树变更后必须重生成）。deps.stat/exists
+ * 可注入（self-test 必红夹具走临时目录同一路径）。
+ */
+export function checkLicensesFresh(
+  { rootDir = root, stat = (p) => statSync(p).mtimeMs, exists = existsSync } = {},
+) {
+  const output = join(rootDir, "docs", "THIRD_PARTY_LICENSES.md");
+  const locks = [join(rootDir, "engine-rs", "Cargo.lock"), join(rootDir, "pnpm-lock.yaml")];
+  if (!exists(output)) {
+    return [`第三方许可证清单不存在（先跑 node scripts/generate-licenses.mjs）: docs/THIRD_PARTY_LICENSES.md`];
+  }
+  const licensesMtime = stat(output);
+  for (const lock of locks) {
+    if (!exists(lock)) {
+      return [`锁文件不存在: ${lock}`];
+    }
+    if (stat(lock) > licensesMtime) {
+      return [`第三方许可证清单早于锁文件 ${lock}——依赖树已变，重跑 node scripts/generate-licenses.mjs`];
+    }
+  }
+  return [];
+}
+
 export function checkVersions({ rootDir = root, tag } = {}) {
   const rootVersion = readJson(join(rootDir, "package.json")).version;
   const confVersion = readJson(join(rootDir, "src-tauri", "tauri.conf.json")).version;
@@ -353,6 +378,9 @@ export function parseArgs(argv) {
 export function collectProblems(options, { rootDir = root } = {}) {
   const problems = checkVersions({ rootDir, tag: options.tag });
   problems.push(...checkEndpoints({ rootDir }));
+  // R78 件四/1759 号：第三方许可证清单存在且不早于两把锁文件（依赖树变更后
+  // 必须重生成；scripts/generate-licenses.mjs 的 checkFreshness 同判定）。
+  problems.push(...checkLicensesFresh({ rootDir }));
   const pubKey = readBuiltInPublicKey({ rootDir });
   if (pubKey === null) {
     problems.push("内置公钥 plugins.updater.pubkey 缺失或不是合法 minisign 公钥文本");
@@ -577,6 +605,39 @@ export function selfTest({ errorLog = console.error, log = console.log } = {}) {
   } finally {
     rmSync(artifacts, { recursive: true, force: true });
   }
+  // ⑥' R78 件四/1759 号：第三方许可证清单新鲜度（临时根目录夹具走
+  //    checkLicensesFresh 同一路径）——缺清单红 / 清单旧于锁红 / 新鲜绿。
+  const licensesRoot = mkdtempSync(join(tmpdir(), "release-check-licenses-"));
+  try {
+    mkdirSync(join(licensesRoot, "docs"), { recursive: true });
+    mkdirSync(join(licensesRoot, "engine-rs"), { recursive: true });
+    const mtimeTable = new Map();
+    const statOf = (p) => {
+      const key = p.slice(licensesRoot.length);
+      if (!mtimeTable.has(key)) mtimeTable.set(key, 1_000);
+      return mtimeTable.get(key);
+    };
+    checkIncludes(
+      "许可证清单缺失夹具",
+      checkLicensesFresh({ rootDir: licensesRoot, stat: statOf }),
+      "第三方许可证清单不存在",
+    );
+    writeFileSync(join(licensesRoot, "docs", "THIRD_PARTY_LICENSES.md"), "# licenses");
+    writeFileSync(join(licensesRoot, "engine-rs", "Cargo.lock"), "lock");
+    writeFileSync(join(licensesRoot, "pnpm-lock.yaml"), "lock");
+    mtimeTable.set("/docs/THIRD_PARTY_LICENSES.md", 100);
+    mtimeTable.set("/engine-rs/Cargo.lock", 200);
+    mtimeTable.set("/pnpm-lock.yaml", 300);
+    checkIncludes(
+      "许可证清单早于锁文件夹具",
+      checkLicensesFresh({ rootDir: licensesRoot, stat: statOf }),
+      "第三方许可证清单早于锁文件",
+    );
+    mtimeTable.set("/docs/THIRD_PARTY_LICENSES.md", 400);
+    check("许可证清单新鲜正形态", checkLicensesFresh({ rootDir: licensesRoot, stat: statOf }), "empty");
+  } finally {
+    rmSync(licensesRoot, { recursive: true, force: true });
+  }
   // ⑦ 参数：旧形态静默忽略/静默置空的写法现在都=退出 2。
   checkThrows("--tag 缺值", () => parseArgs(["--tag"]), /缺少取值/);
   checkThrows("--tag 不带 v 前缀", () => parseArgs(["--tag", "2.0.0"]), /vX\.Y\.Z/);
@@ -609,6 +670,13 @@ export function selfTest({ errorLog = console.error, log = console.log } = {}) {
       }),
     );
     writeFileSync(join(repoDir, "src-tauri", "Cargo.toml"), '[package]\nname = "fixture"\nversion = "2.0.0"\n');
+    // R78 件四/1759 号：夹具仓补许可证清单三件（先两把锁后清单——清单 mtime
+    // 必须晚于锁，新鲜度断言的时序前提）。
+    mkdirSync(join(repoDir, "docs"), { recursive: true });
+    mkdirSync(join(repoDir, "engine-rs"), { recursive: true });
+    writeFileSync(join(repoDir, "engine-rs", "Cargo.lock"), "lock");
+    writeFileSync(join(repoDir, "pnpm-lock.yaml"), "lock");
+    writeFileSync(join(repoDir, "docs", "THIRD_PARTY_LICENSES.md"), "# licenses");
     check("夹具仓基础项全过", collectProblems({}, { rootDir: repoDir }), "empty");
     const outDir = join(repoDir, "out");
     mkdirSync(outDir);

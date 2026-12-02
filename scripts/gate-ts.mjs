@@ -62,6 +62,9 @@ const steps = [
   // R78 件二/1758 号：工作树供给脚本计划面测试入常驻（逐项软链清单形态/
   // workspace 折算/双 target/快照软链/verifySupply 假绿退化——四测纯函数面）。
   ["dev-worktree:test", ["node", ["scripts/dev-worktree.test.mjs"]]],
+  // R78 件四/1759 号：第三方许可证清单聚合器测试入常驻（npm 聚合三形态/
+  // 合成排序/新鲜度三态；清单本体新鲜度由 release-check --self-test 夹具钉）。
+  ["generate-licenses:test", ["node", ["scripts/generate-licenses.test.mjs"]]],
   ...(fast
     ? []
     : [
