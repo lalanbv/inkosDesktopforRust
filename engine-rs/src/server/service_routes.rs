@@ -776,6 +776,9 @@ pub async fn get_usage_budget_status(State(runtime): State<BooksRuntime>) -> imp
                 daily: 0,
                 monthly: 0,
                 total: 0,
+                prompt_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             };
             let usage = projection
                 .get(&key)
@@ -799,6 +802,15 @@ pub async fn get_usage_budget_status(State(runtime): State<BooksRuntime>) -> imp
                     crate::utils::usage_ledger::BudgetLevel::Over => "over",
                 },
                 "confirmRequired": status.confirm_required,
+                // R80/1753 号：缓存命中面（旧行缺列按 0 读；命中率 =
+                // cacheRead/prompt，两家口径见 cache_hit_ratio 注释）。
+                "promptTokens": usage.prompt_tokens,
+                "cacheReadTokens": usage.cache_read_tokens,
+                "cacheWriteTokens": usage.cache_write_tokens,
+                "cacheHitRatio": crate::utils::usage_ledger::cache_hit_ratio(
+                    usage.prompt_tokens,
+                    usage.cache_read_tokens,
+                ),
             }))
         })
         .collect();

@@ -1,0 +1,98 @@
+{
+  "comment": "R80/1753 号：提示缓存命中 token 归一双端 golden（TS cache-usage.test.ts 与 Rust cache_usage::tests::golden_locks_cache_usage_checks 同读锁定）。usage 为各服务商响应用量对象样本；expected 为 normalizeCacheUsage/normalize_cache_usage 归一结果。候选字段优先级与值校验口径见 packages/core/src/utils/cache-usage.ts 头注。",
+  "vectors": [
+    {
+      "name": "openai-chat-completions",
+      "usage": {
+        "prompt_tokens": 1200,
+        "completion_tokens": 300,
+        "total_tokens": 1500,
+        "prompt_tokens_details": { "cached_tokens": 1024 }
+      },
+      "expected": { "cacheReadTokens": 1024, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "openai-responses-form",
+      "usage": {
+        "prompt_tokens": 800,
+        "completion_tokens": 200,
+        "prompt_tokens_details": { "cached_tokens": 300 },
+        "input_tokens_details": { "cached_tokens": 512 }
+      },
+      "expected": { "cacheReadTokens": 300, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "deepseek-hit",
+      "usage": {
+        "prompt_tokens": 10240,
+        "prompt_cache_hit_tokens": 2048,
+        "prompt_cache_miss_tokens": 8192,
+        "completion_tokens": 400,
+        "total_tokens": 10640
+      },
+      "expected": { "cacheReadTokens": 2048, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "anthropic-native",
+      "usage": {
+        "input_tokens": 5000,
+        "output_tokens": 400,
+        "cache_read_input_tokens": 4096,
+        "cache_creation_input_tokens": 1025,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 1025,
+          "ephemeral_1h_input_tokens": 0
+        }
+      },
+      "expected": { "cacheReadTokens": 4096, "cacheWriteTokens": 1025 }
+    },
+    {
+      "name": "gemini-compat",
+      "usage": {
+        "prompt_tokens": 9000,
+        "completion_tokens": 200,
+        "total_tokens": 9200,
+        "total_cached_tokens": 8192
+      },
+      "expected": { "cacheReadTokens": 8192, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "gemini-native-camel",
+      "usage": {
+        "promptTokenCount": 9000,
+        "totalCachedTokens": 4096,
+        "cachedContentTokenCount": 4096
+      },
+      "expected": { "cacheReadTokens": 4096, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "no-cache-fields",
+      "usage": { "prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200 },
+      "expected": { "cacheReadTokens": 0, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "invalid-values-skipped",
+      "usage": {
+        "cache_read_input_tokens": -5,
+        "prompt_cache_hit_tokens": "1024",
+        "prompt_tokens_details": { "cached_tokens": 3.5 },
+        "total_cached_tokens": 9007199254740992,
+        "totalCachedTokens": 777
+      },
+      "expected": { "cacheReadTokens": 777, "cacheWriteTokens": 0 }
+    },
+    {
+      "name": "anthropic-camel-write",
+      "usage": {
+        "cache_read_input_tokens": 1000,
+        "cacheCreationInputTokens": 250
+      },
+      "expected": { "cacheReadTokens": 1000, "cacheWriteTokens": 250 }
+    },
+    {
+      "name": "non-object-input",
+      "usage": ["not", "an", "object"],
+      "expected": { "cacheReadTokens": 0, "cacheWriteTokens": 0 }
+    }
+  ]
+}

@@ -6,7 +6,9 @@
       "model": "m",
       "promptTokens": 50,
       "completionTokens": 50,
-      "totalTokens": 100
+      "totalTokens": 100,
+      "cacheReadTokens": 40,
+      "cacheWriteTokens": 10
     },
     {
       "ts": "2026-11-23T05:00:00.000Z",
@@ -22,7 +24,8 @@
       "model": "m",
       "promptTokens": 15,
       "completionTokens": 15,
-      "totalTokens": 30
+      "totalTokens": 30,
+      "cacheReadTokens": 5
     },
     {
       "ts": "2026-10-30T01:00:00.000Z",
@@ -54,13 +57,19 @@
       "serviceKey": "a",
       "daily": 150,
       "monthly": 180,
-      "total": 190
+      "total": 190,
+      "promptTokens": 95,
+      "cacheReadTokens": 45,
+      "cacheWriteTokens": 10
     },
     {
       "serviceKey": "b",
       "daily": 7,
       "monthly": 7,
-      "total": 7
+      "total": 7,
+      "promptTokens": 3,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0
     }
   ],
   "statuses": [

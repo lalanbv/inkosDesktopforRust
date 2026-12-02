@@ -41,6 +41,10 @@ struct ProjectionEntry {
     daily: u64,
     monthly: u64,
     total: u64,
+    /// R80/1753 号：缓存聚合列（TS golden projection 逐键对拍）。
+    prompt_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -118,6 +122,21 @@ fn usage_budget_matches_ts_golden_vectors() {
             "{} 投影漂移",
             expected.service_key
         );
+        // R80/1753 号：缓存聚合列逐键对拍（旧行缺列按 0 读进投影）。
+        assert_eq!(
+            (
+                actual.prompt_tokens,
+                actual.cache_read_tokens,
+                actual.cache_write_tokens
+            ),
+            (
+                expected.prompt_tokens,
+                expected.cache_read_tokens,
+                expected.cache_write_tokens
+            ),
+            "{} 缓存聚合漂移",
+            expected.service_key
+        );
     }
 
     // 预算判定。
@@ -131,6 +150,10 @@ fn usage_budget_matches_ts_golden_vectors() {
             daily: vector.usage.daily,
             monthly: vector.usage.monthly,
             total: vector.usage.total,
+            // 预算判定输入面不带缓存列（golden statuses[].usage 三键形态）。
+            prompt_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status(&vector.name, &usage, budget.as_ref());
         // 1663 号：断言宽度补齐到 BudgetStatus 契约全六键——此前
@@ -189,6 +212,9 @@ fn service_host_of_and_finite_ratio_match_ts_golden_vectors() {
             daily: vector.usage.daily,
             monthly: vector.usage.monthly,
             total: vector.usage.total,
+            prompt_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status(&vector.name, &usage, budget.as_ref());
         assert!(

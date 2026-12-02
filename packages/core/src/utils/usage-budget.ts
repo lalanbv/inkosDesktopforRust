@@ -16,6 +16,12 @@ export interface UsageLogRow {
   readonly promptTokens: number;
   readonly completionTokens: number;
   readonly totalTokens: number;
+  /**
+   * R80/1753 号：缓存命中/写入 token（可选——R55 旧行缺列，投影按 0 读；
+   * 零值不写键，旧版本引擎读新行也兼容）。
+   */
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
 }
 
 /**
@@ -43,6 +49,14 @@ export interface ServiceUsage {
   readonly daily: number;
   readonly monthly: number;
   readonly total: number;
+  /**
+   * R80/1753 号：全窗口 prompt 总量与缓存命中/写入聚合（旧行缺列按 0 读）。
+   * 命中率口径 = cacheReadTokens / promptTokens（各家命中字段均已含在
+   * prompt/input 计数内，故分母用 prompt 总量）。
+   */
+  readonly promptTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
 }
 
 export type BudgetLevel = "ok" | "warn" | "over";
@@ -67,15 +81,36 @@ export function usageProjection(
   const out = new Map<string, ServiceUsage>();
   for (const row of rows) {
     const dayKey = dayKeyOf(row);
-    const entry = out.get(row.serviceKey) ?? { daily: 0, monthly: 0, total: 0 };
+    const entry = out.get(row.serviceKey) ?? {
+      daily: 0,
+      monthly: 0,
+      total: 0,
+      promptTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
     const next = {
       daily: entry.daily + (dayKey === todayKey ? row.totalTokens : 0),
       monthly: entry.monthly + (dayKey.slice(0, 7) === todayMonth ? row.totalTokens : 0),
       total: entry.total + row.totalTokens,
+      promptTokens: entry.promptTokens + row.promptTokens,
+      cacheReadTokens: entry.cacheReadTokens + (row.cacheReadTokens ?? 0),
+      cacheWriteTokens: entry.cacheWriteTokens + (row.cacheWriteTokens ?? 0),
     };
     out.set(row.serviceKey, next);
   }
   return out;
+}
+
+/**
+ * R80/1753 号：缓存命中率（0-1 两位小数，与 ratio 风格一致；prompt=0 → 0）。
+ * 口径 = cacheReadTokens / promptTokens——各家命中字段（OpenAI cached_tokens /
+ * DeepSeek prompt_cache_hit_tokens / Gemini total_cached_tokens / Anthropic
+ * cache_read_input_tokens）均已含在 prompt/input 计数内。
+ */
+export function cacheHitRatio(promptTokens: number, cacheReadTokens: number): number {
+  if (!(promptTokens > 0)) return 0;
+  return Math.round((cacheReadTokens / promptTokens) * 100) / 100;
 }
 
 /** 预算判定：无预算键=ok/不确认（确认门负路径）。 */

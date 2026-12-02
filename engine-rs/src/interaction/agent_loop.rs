@@ -69,8 +69,18 @@ pub struct LoopUsage {
     pub output: u64,
     #[serde(rename = "totalTokens")]
     pub total_tokens: u64,
+    /// R80/1753 号：缓存命中/写入（chat 写点随 usage 落账本缓存列；响应面
+    /// 零值不出键，键面零漂移）。
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub cache_read_tokens: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub cache_write_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 /// G8a/333 号 AI 实况：首包/总耗时（毫秒；首包=起点到首个文本输出）。
@@ -242,6 +252,9 @@ pub async fn run_agent_loop(
         total_usage.input += usage.input;
         total_usage.output += usage.output;
         total_usage.total_tokens += usage.total_tokens;
+        // R80/1753 号：缓存命中/写入随多轮累加（chat 写点落账本缓存列）。
+        total_usage.cache_read_tokens += usage.cache_read_tokens;
+        total_usage.cache_write_tokens += usage.cache_write_tokens;
         // R41/563 号：usage 入锚（权威值校准比）；assistant 面入表（内容 +
         // tool_calls 参数串 = 下一请求将新增的面）。
         if let Some(m) = meter {
@@ -433,6 +446,8 @@ mod tests {
                         input: 100,
                         output: 20,
                         total_tokens: 120,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                         model: None,
                     },
                 ),
@@ -443,6 +458,8 @@ mod tests {
                         input: 150,
                         output: 30,
                         total_tokens: 180,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                         model: None,
                     },
                 ),
@@ -479,6 +496,8 @@ mod tests {
                 input: 250,
                 output: 50,
                 total_tokens: 300,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
                 model: None
             }
         );
@@ -909,6 +928,8 @@ mod tests {
                         input: 100,
                         output: 20,
                         total_tokens: 120,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                         model: Some("m1".into()),
                     },
                 ),
@@ -919,6 +940,8 @@ mod tests {
                         input: 150,
                         output: 30,
                         total_tokens: 180,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                         model: None,
                     },
                 ),

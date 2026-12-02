@@ -6677,3 +6677,112 @@ async fn ai_provenance_duel() {
 
     eprintln!("R84 ai-provenance：两腿 200（书级+章级估算与字数加权）/ 404 / 400 逐键全等");
 }
+
+/// JSON 数字表示规范化：TS `JSON.stringify(1)`=`"1"` 与 serde_json f64
+/// `1.0`=`"1.0"` 的序列化表示差（既有事实非契约差——客户端 fetchJson 两侧
+/// 同读 number；此前对跑未咬因夹具 ratio 全非整数，本测试 ratio=1.0 恰界
+/// 首次踩中）。递归把全部 Number 规范成 f64 后再比全等，键面/字符串/布尔的
+/// 全等强度不降。
+fn canon_numbers(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Number(n) => serde_json::Value::Number(
+            serde_json::Number::from_f64(n.as_f64().unwrap_or_default())
+                .unwrap_or_else(|| n.clone()),
+        ),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canon_numbers).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), canon_numbers(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// R80/1753 号：缓存命中入账双腿对账——账本行带缓存列（新）与缺列（R55 旧）
+/// 混播，两腿 GET /usage/budget-status 响应**逐键全等**且缓存四键值恒等
+/// （prompt 聚合、命中/写聚合、命中率；两腿归一口径 single-source golden 锁定）。
+#[tokio::test]
+async fn budget_status_cache_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    // services 换成带预算键的条目（对象形态两腿归一都支持；预算键走
+    // 1675 config-write-parity 的既有契约面，这里只动读面对账）。
+    std::fs::write(
+        root.join("inkos.json"),
+        r#"{"version":"0.1.0","name":"对跑项目","language":"zh","llm":{"services":{"deepseek":{"baseUrl":"https://api.deepseek.com","dailyTokenBudget":1000}},"defaultModel":"duel-model"},"notify":[]}"#,
+    )
+    .unwrap();
+    // 播账本：今日两行——第一行带缓存命中列（新形态），第二行 R55 旧形态
+    // （缺列按 0 读）。dayKey = 真实今日（两腿各自从 utc 时钟推导，同日恒等）。
+    let today = inkos_engine::utils::utc_time::utc_now_iso()
+        .get(..10)
+        .unwrap_or("")
+        .to_string();
+    std::fs::write(
+        root.join(".inkos").join("usage-log.jsonl"),
+        format!(
+            concat!(
+                r#"{{"ts":"{today}T01:00:00.000Z","serviceKey":"api.deepseek.com","model":"m","#,
+                r#""promptTokens":500,"completionTokens":350,"totalTokens":850,"cacheReadTokens":250}}"#,
+                "\n",
+                r#"{{"ts":"{today}T02:00:00.000Z","serviceKey":"api.deepseek.com","model":"m","#,
+                r#""promptTokens":100,"completionTokens":50,"totalTokens":150}}"#,
+                "\n"
+            ),
+            today = today
+        ),
+    )
+    .unwrap();
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let client = loopback_client();
+
+    let (rust_status, rust_body, ts_status, ts_body) = duel_pair(
+        &client,
+        &rust,
+        &ts.base,
+        reqwest::Method::GET,
+        "/api/v1/usage/budget-status",
+        None,
+    )
+    .await;
+    assert_eq!(
+        (rust_status, ts_status),
+        (200, 200),
+        "rust={rust_body} ts={ts_body}"
+    );
+    // 全响应逐键全等（todayKey 含内——两腿同真实日；数字表示经规范化，
+    // 见 canon_numbers 注）。
+    assert_eq!(
+        canon_numbers(&rust_body),
+        canon_numbers(&ts_body),
+        "budget-status 两腿响应分歧（R80 缓存命中面）"
+    );
+    let row = &rust_body["statuses"][0];
+    assert_eq!(row["serviceKey"], "deepseek", "{rust_body}");
+    assert_eq!(row["daily"], 1000, "{rust_body}");
+    assert_eq!(row["ratio"], 1.0, "{rust_body}");
+    assert_eq!(row["level"], "over", "{rust_body}");
+    assert_eq!(row["confirmRequired"], true, "{rust_body}");
+    // R80 缓存命中面：prompt=600、命中=250（旧行缺列按 0 读）、写=0、
+    // 命中率 = round(250/600*100)/100 = 0.42。
+    assert_eq!(row["promptTokens"], 600, "{rust_body}");
+    assert_eq!(row["cacheReadTokens"], 250, "{rust_body}");
+    assert_eq!(row["cacheWriteTokens"], 0, "{rust_body}");
+    assert_eq!(row["cacheHitRatio"], 0.42, "{rust_body}");
+
+    eprintln!(
+        "R80 缓存命中入账对跑：两腿 budget-status 缓存四键逐键全等（prompt=600/命中=250/写=0/命中率 0.42，旧行缺列按 0 读）"
+    );
+}

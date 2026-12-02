@@ -96,6 +96,15 @@ function recordChatUsage(projectRoot: string, model: Model<Api>, message: Assist
   const usage = message.usage;
   // 非有限/负值一律视为无 usage（账本只收精确值）。
   if (!usage || !Number.isFinite(usage.totalTokens) || usage.totalTokens <= 0) return;
+  // R80/1753 号：缓存列 best-effort 读取（各家形态已由 pi-stream 归一进
+  // usage.cacheRead/cacheWrite；pi-ai SDK 流式路径与 Anthropic 原生路径直接带值）。
+  // >0 才写键——R55 旧行格式零变化，旧版本引擎读新行也兼容。
+  const cacheReadTokens = Number.isFinite(usage.cacheRead) && usage.cacheRead > 0
+    ? Math.floor(usage.cacheRead)
+    : undefined;
+  const cacheWriteTokens = Number.isFinite(usage.cacheWrite) && usage.cacheWrite > 0
+    ? Math.floor(usage.cacheWrite)
+    : undefined;
   void appendUsageRows(projectRoot, [{
     ts: new Date().toISOString(),
     serviceKey: serviceHostOf(model.baseUrl),
@@ -103,6 +112,8 @@ function recordChatUsage(projectRoot: string, model: Model<Api>, message: Assist
     promptTokens: usage.input,
     completionTokens: usage.output,
     totalTokens: usage.totalTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
   }]).catch(() => undefined);
 }
 

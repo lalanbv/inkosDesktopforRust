@@ -381,6 +381,71 @@ async fn doctor_reports_unhealthy_config() {
     }
 }
 
+/// R80/1753 号：budget-status 缓存命中面——账本行带缓存列（新）与缺列（旧）
+/// 混播，响应逐键断言 prompt/cache 聚合与命中率（与 studio
+/// export-routes.test.ts 同名用例同夹具形态）。
+#[tokio::test]
+async fn budget_status_reports_cache_hit_surface() {
+    let project = Project::new(Some(
+        r#"{"llm":{"services":{"deepseek":{"baseUrl":"https://api.deepseek.com","dailyTokenBudget":1000}}}}"#,
+    ));
+    let root = project.path();
+    let today = crate_utc_today();
+    let ledger_dir = root.join(".inkos");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    std::fs::write(
+        ledger_dir.join("usage-log.jsonl"),
+        format!(
+            concat!(
+                r#"{{"ts":"{today}T01:00:00.000Z","serviceKey":"api.deepseek.com","model":"m","#,
+                r#""promptTokens":500,"completionTokens":350,"totalTokens":850,"cacheReadTokens":250}}"#,
+                "\n",
+                r#"{{"ts":"{today}T02:00:00.000Z","serviceKey":"api.deepseek.com","model":"m","#,
+                r#""promptTokens":100,"completionTokens":50,"totalTokens":150}}"#,
+                "\n"
+            ),
+            today = today
+        ),
+    )
+    .unwrap();
+    let (status, parsed) = call(app(root), "GET", "/api/v1/usage/budget-status", None).await;
+    assert_eq!(status, StatusCode::OK, "{parsed}");
+    let statuses = parsed["statuses"].as_array().expect("statuses 数组");
+    assert_eq!(statuses.len(), 1, "只列配置了预算的服务");
+    let row = &statuses[0];
+    assert_eq!(row["serviceKey"], "deepseek");
+    assert_eq!(row["daily"], 1000);
+    assert_eq!(row["ratio"], 1.0);
+    assert_eq!(row["level"], "over");
+    assert_eq!(row["confirmRequired"], true);
+    // R80 缓存命中面：prompt=600、命中=250、写=0；命中率 0.42（两位舍入）。
+    assert_eq!(row["promptTokens"], 600);
+    assert_eq!(row["cacheReadTokens"], 250);
+    assert_eq!(row["cacheWriteTokens"], 0);
+    assert_eq!(row["cacheHitRatio"], 0.42);
+}
+
+/// UTC 今日 dayKey（账本行 ts 前缀口径；与 studio 测试的 toISOString 同形）。
+fn crate_utc_today() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("系统时钟晚于 epoch")
+        .as_secs();
+    // days → civil（Howard Hinnant 算法）；测试夹具不需要完整日历库。
+    let days = (now / 86_400) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// 目录只读 → 读取照常、落盘失败。删除服务必须报错并停在这里：inkos.json 与
 /// secrets.json 都不动。此前 `let _ = save_raw_config(…)` 吞掉写失败照样回 200，
 /// 还接着把该服务的密钥删掉——配置里服务还在、密钥没了。

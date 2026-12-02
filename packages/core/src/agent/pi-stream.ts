@@ -1,4 +1,5 @@
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
+import { normalizeCacheUsage } from "../utils/cache-usage.js";
 import { randomUUID } from "node:crypto";
 import { createAssistantMessageEventStream, streamSimple } from "@mariozechner/pi-ai";
 import type {
@@ -469,11 +470,16 @@ function populateAssistantMessage(output: AssistantMessage, json: Record<string,
   }
   output.responseId = typeof json.id === "string" ? json.id : undefined;
   const usage = json.usage ?? {};
+  // R80/1753 号：缓存字段改走双端归一（Rust 镜像 utils/cache_usage.rs）——
+  // 此前只认 OpenAI chat completions 形态，DeepSeek/Gemini/Anthropic 形态的
+  // 命中静默归零。候选优先级与值校验见 utils/cache-usage.ts 头注。
+  const cacheSplit = normalizeCacheUsage(usage);
   output.usage = {
     ...output.usage,
     input: Number(usage.prompt_tokens ?? 0),
     output: Number(usage.completion_tokens ?? 0),
-    cacheRead: Number(usage.prompt_tokens_details?.cached_tokens ?? 0),
+    cacheRead: cacheSplit.cacheReadTokens,
+    cacheWrite: cacheSplit.cacheWriteTokens,
     totalTokens: Number(usage.total_tokens ?? 0),
   };
   output.stopReason = output.content.some((part) => part.type === "toolCall")

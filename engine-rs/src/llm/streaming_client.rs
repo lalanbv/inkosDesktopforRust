@@ -396,6 +396,12 @@ pub struct StreamedCompletion {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    /// R80/1753 号：缓存命中/写入（utils/cache_usage 归一后的统一值；
+    /// None=上游未提供缓存字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
     pub done: bool,
     /// 聚合后的工具调用（按 index 合并 name/arguments 片段）。
     pub tool_calls: Vec<StreamedToolCall>,
@@ -801,6 +807,17 @@ impl StreamingChatClient {
                     .pointer("/usage/completion_tokens")
                     .and_then(Value::as_u64),
                 total_tokens: json.pointer("/usage/total_tokens").and_then(Value::as_u64),
+                // R80/1753 号：usage 整对象交归一单源（各家缓存字段形态统一提取）。
+                cache_read_tokens: json
+                    .pointer("/usage")
+                    .map(crate::utils::cache_usage::normalize_cache_usage)
+                    .map(|split| split.cache_read_tokens)
+                    .filter(|count| *count > 0),
+                cache_write_tokens: json
+                    .pointer("/usage")
+                    .map(crate::utils::cache_usage::normalize_cache_usage)
+                    .map(|split| split.cache_write_tokens)
+                    .filter(|count| *count > 0),
                 done: true,
                 tool_calls,
                 reasoning: String::new(),
@@ -818,6 +835,8 @@ impl StreamingChatClient {
         let mut prompt_tokens = None;
         let mut completion_tokens = None;
         let mut total_tokens = None;
+        let mut cache_read_tokens = None;
+        let mut cache_write_tokens = None;
         let mut done = false;
         let mut tool_call_deltas: ToolCallDeltas = Vec::new();
         let mut monitor = params.progress.clone().map(StreamMonitor::new);
@@ -869,10 +888,14 @@ impl StreamingChatClient {
                         prompt_tokens: p,
                         completion_tokens: c,
                         total_tokens: t,
+                        cache_read_tokens: cr,
+                        cache_write_tokens: cw,
                     } => {
                         prompt_tokens = p;
                         completion_tokens = c;
                         total_tokens = t;
+                        cache_read_tokens = cr;
+                        cache_write_tokens = cw;
                     }
                     SseEvent::Done => done = true,
                     SseEvent::FinishReason(reason) => terminal_finish_reason = Some(reason),
@@ -902,10 +925,14 @@ impl StreamingChatClient {
                     prompt_tokens: p,
                     completion_tokens: c,
                     total_tokens: t,
+                    cache_read_tokens: cr,
+                    cache_write_tokens: cw,
                 } => {
                     prompt_tokens = p;
                     completion_tokens = c;
                     total_tokens = t;
+                    cache_read_tokens = cr;
+                    cache_write_tokens = cw;
                 }
                 SseEvent::Done => done = true,
                 SseEvent::FinishReason(reason) => terminal_finish_reason = Some(reason),
@@ -954,6 +981,8 @@ impl StreamingChatClient {
             prompt_tokens,
             completion_tokens,
             total_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
             done,
             tool_calls,
             reasoning,
@@ -1071,6 +1100,18 @@ impl StreamingChatClient {
                 prompt_tokens: json.pointer("/usage/input_tokens").and_then(Value::as_u64),
                 completion_tokens: json.pointer("/usage/output_tokens").and_then(Value::as_u64),
                 total_tokens: json.pointer("/usage/total_tokens").and_then(Value::as_u64),
+                // R80/1753 号：Responses 形态的 input_tokens_details.cached_tokens
+                // 经归一单源提取（候选表含该形态）。
+                cache_read_tokens: json
+                    .pointer("/usage")
+                    .map(crate::utils::cache_usage::normalize_cache_usage)
+                    .map(|split| split.cache_read_tokens)
+                    .filter(|count| *count > 0),
+                cache_write_tokens: json
+                    .pointer("/usage")
+                    .map(crate::utils::cache_usage::normalize_cache_usage)
+                    .map(|split| split.cache_write_tokens)
+                    .filter(|count| *count > 0),
                 done: true,
                 tool_calls: Vec::new(),
                 reasoning: String::new(),
@@ -1167,6 +1208,8 @@ impl StreamingChatClient {
             prompt_tokens,
             completion_tokens,
             total_tokens,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
             done: true,
             tool_calls: Vec::new(),
             reasoning: String::new(),
@@ -1335,6 +1378,8 @@ mod tests {
                 prompt_tokens: Some(1),
                 completion_tokens: Some(2),
                 total_tokens: Some(3),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
                 done: true,
                 tool_calls: Vec::new(),
                 reasoning: String::new(),

@@ -5319,6 +5319,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const loadUsageLedger = core.loadUsageLedger;
       const usageProjection = core.usageProjection;
       const budgetStatus = core.budgetStatus;
+      const cacheHitRatio = core.cacheHitRatio;
       const serviceHostOf = core.serviceHostOf;
 
       // 读面：配置缺失 / 损坏一律按未配置（产品引擎同口径；此前缺失时 500 并把
@@ -5348,13 +5349,26 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const baseUrl = typeof value.baseUrl === "string" && value.baseUrl.length > 0 ? value.baseUrl : undefined;
         const usage = projection.get(key)
           ?? (baseUrl ? projection.get(serviceHostOf(baseUrl)) : undefined)
-          ?? { daily: 0, monthly: 0, total: 0 };
+          ?? { daily: 0, monthly: 0, total: 0, promptTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
         const status = budgetStatus(key, usage, {
           ...(entry.dailyTokenBudget !== undefined ? { dailyTokenBudget: entry.dailyTokenBudget } : {}),
           ...(entry.monthlyTokenBudget !== undefined ? { monthlyTokenBudget: entry.monthlyTokenBudget } : {}),
           ...(entry.confirmAtBudget !== undefined ? { confirmAtBudget: entry.confirmAtBudget } : {}),
         });
-        return [{ serviceKey: status.serviceKey, daily: status.daily, monthly: status.monthly, ratio: status.ratio, level: status.level, confirmRequired: status.confirmRequired }];
+        // R80/1753 号：缓存命中面（旧行缺列按 0 读；命中率 = cacheRead/prompt，
+        // Rust service_routes cache_hit_ratio 镜像）。
+        return [{
+          serviceKey: status.serviceKey,
+          daily: status.daily,
+          monthly: status.monthly,
+          ratio: status.ratio,
+          level: status.level,
+          confirmRequired: status.confirmRequired,
+          promptTokens: usage.promptTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
+          cacheHitRatio: cacheHitRatio(usage.promptTokens, usage.cacheReadTokens),
+        }];
       });
       return c.json({ statuses, todayKey });
     } catch (e) {

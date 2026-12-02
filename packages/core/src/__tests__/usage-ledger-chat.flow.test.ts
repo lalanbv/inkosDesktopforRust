@@ -39,9 +39,17 @@ vi.mock("../utils/usage-ledger-store.js", async (importOriginal) => {
   return { ...actual, appendUsageRows: appendSpy.appendUsageRows };
 });
 
-type Reply = { usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } } | { status: number };
+type UsagePayload = {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  /** R80/1753 号：OpenAI 缓存命中形态（经 pi-stream 归一进 usage.cacheRead）。 */
+  prompt_tokens_details?: { cached_tokens: number };
+};
 
-function finishTurnReply(id: number, withUsage: boolean) {
+type Reply = { usage?: UsagePayload } | { status: number };
+
+function finishTurnReply(id: number, usage?: UsagePayload) {
   return {
     choices: [{
       finish_reason: "tool_calls",
@@ -54,7 +62,7 @@ function finishTurnReply(id: number, withUsage: boolean) {
         }],
       },
     }],
-    ...(withUsage ? { usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } } : {}),
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -71,7 +79,7 @@ async function spawnUpstream(script: Reply[]) {
       return;
     }
     response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(finishTurnReply(calls, reply.usage !== undefined)));
+    response.end(JSON.stringify(finishTurnReply(calls, reply.usage)));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -99,9 +107,17 @@ async function waitForRows(root: string, count: number) {
   }
 }
 
-/** 剥离易变字段 ts 后的账本行口径。 */
+/** 剥离易变字段 ts 后的账本行口径（含 R80 缓存列——缺省 undefined=旧行形态）。 */
 const gauge = (rows: Awaited<ReturnType<typeof loadUsageLedger>>) =>
-  rows.map((row) => ({ serviceKey: row.serviceKey, model: row.model, promptTokens: row.promptTokens, completionTokens: row.completionTokens, totalTokens: row.totalTokens }));
+  rows.map((row) => ({
+    serviceKey: row.serviceKey,
+    model: row.model,
+    promptTokens: row.promptTokens,
+    completionTokens: row.completionTokens,
+    totalTokens: row.totalTokens,
+    cacheReadTokens: row.cacheReadTokens,
+    cacheWriteTokens: row.cacheWriteTokens,
+  }));
 
 let roots: string[] = [];
 beforeEach(() => {
@@ -124,7 +140,10 @@ it("serviceHostOf：host 不含端口（Rust host_str 镜像），不可解析�
 it("chat 流水每个模型轮落一条：usage 精确值、serviceKey=host、写点→投影→预算贯通", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-usage-ledger-chat-"));
   roots.push(root);
-  const upstream = await spawnUpstream([{ usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } }, { usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } }]);
+  const upstream = await spawnUpstream([
+    { usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+    { usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4, prompt_tokens_details: { cached_tokens: 2 } } },
+  ]);
   // 端口是非默认口：serviceKey 必须是不带端口的 host，否则 budget-status 读侧
   // （Rust host_str 口径）匹配不上。
   expect(upstream.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/);
@@ -139,23 +158,31 @@ it("chat 流水每个模型轮落一条：usage 精确值、serviceKey=host、�
     expect(upstream.calls()).toBe(1);
     const rows = await waitForRows(root, 1);
     expect(gauge(rows)).toEqual([
-      { serviceKey: "127.0.0.1", model: "fixture", promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+      { serviceKey: "127.0.0.1", model: "fixture", promptTokens: 3, completionTokens: 1, totalTokens: 4, cacheReadTokens: undefined, cacheWriteTokens: undefined },
     ]);
     expect(rows[0]!.ts).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 
     // 第二轮（同会话续聊）再落一条——每个模型轮一条，不是每会话一条。
+    // R80/1753 号：第二轮上游带 OpenAI 缓存命中形态（prompt_tokens_details.
+    // cached_tokens=2）→ pi-stream 归一进 usage.cacheRead → 写点落缓存列。
     const second = await runAgentSession(config, "Second question.");
     expect(second.completion?.status).toBe("answered");
     expect(upstream.calls()).toBe(2);
     const all = await waitForRows(root, 2);
-    expect(gauge(all)).toHaveLength(2);
+    expect(gauge(all)).toEqual([
+      { serviceKey: "127.0.0.1", model: "fixture", promptTokens: 3, completionTokens: 1, totalTokens: 4, cacheReadTokens: undefined, cacheWriteTokens: undefined },
+      { serviceKey: "127.0.0.1", model: "fixture", promptTokens: 3, completionTokens: 1, totalTokens: 4, cacheReadTokens: 2, cacheWriteTokens: undefined },
+    ]);
     expect(appendSpy.appendUsageRows).toHaveBeenCalledTimes(2);
 
     // 写点 → 投影 → 预算判定：以账本行自身的 dayKey 为「今日」
     // （跨 UTC 零点不受墙上时钟影响）。日顶 8 → 100% → over + 确认门。
     const today = all[0]!.ts.slice(0, 10);
     const projection = usageProjection(all, (row) => row.ts.slice(0, 10), today);
-    expect(projection.get("127.0.0.1")).toEqual({ daily: 8, monthly: 8, total: 8 });
+    // R80/1753 号：投影带缓存聚合列（旧行缺列按 0 读；命中率面 2/6）。
+    expect(projection.get("127.0.0.1")).toEqual({
+      daily: 8, monthly: 8, total: 8, promptTokens: 6, cacheReadTokens: 2, cacheWriteTokens: 0,
+    });
     expect(budgetStatus("127.0.0.1", projection.get("127.0.0.1")!, { dailyTokenBudget: 8 }))
       .toMatchObject({ daily: 8, ratio: 1, level: "over", confirmRequired: true });
   } finally {

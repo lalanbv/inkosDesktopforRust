@@ -78,8 +78,15 @@ describe("R62 语料回放（TS 侧）", () => {
   it("usageProjection corpus", () => {
     for (const vector of usageVectors.samples) {
       const projection = usageProjection(vector.rows, (row) => row.ts.slice(0, 10), vector.todayKey);
+      // 语料锁 R55 三键口径（Rust property_corpus_replay 的 json! 同样只挑三键）；
+      // R80 缓存聚合列由 golden-usage-budget 与 usage-ledger-chat.flow 单独锁定。
       const sorted = [...projection.entries()]
-        .map(([serviceKey, usage]) => ({ serviceKey, ...usage }))
+        .map(([serviceKey, usage]) => ({
+          serviceKey,
+          daily: usage.daily,
+          monthly: usage.monthly,
+          total: usage.total,
+        }))
         .sort((a, b) => (a.serviceKey < b.serviceKey ? -1 : 1));
       expect(sorted).toEqual(vector.output);
     }

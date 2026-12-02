@@ -330,9 +330,46 @@ describe("export routes (R50/1647)", () => {
     // （127.0.0.1:1234）永远匹配不上 → 恒报 0。
     seedUsage(root, [["127.0.0.1", 850]]);
     const body = await fetchBudget(app);
+    // R80/1753 号：缓存命中面四键（播种行无缓存列 → 缓存全零、命中率 0；
+    // prompt 聚合 = seedUsage 行的 floor(total/2) = 425）。
     expect(body.statuses).toEqual([
-      { serviceKey: "custom:Local", daily: 850, monthly: 850, ratio: 0.85, level: "warn", confirmRequired: false },
+      {
+        serviceKey: "custom:Local", daily: 850, monthly: 850, ratio: 0.85, level: "warn", confirmRequired: false,
+        promptTokens: 425, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRatio: 0,
+      },
     ]);
+  });
+
+  it("R80：账本行带缓存列 → 投影聚合与命中率贯通（旧行缺列按 0 读）", async () => {
+    const { root, app } = seedApp();
+    writeFileSync(join(root, "inkos.json"), JSON.stringify({
+      llm: { services: { deepseek: { baseUrl: "https://api.deepseek.com", dailyTokenBudget: 1000 } } },
+    }));
+    const today = new Date().toISOString().slice(0, 10);
+    mkdirSync(join(root, ".inkos"), { recursive: true });
+    writeFileSync(
+      join(root, ".inkos", "usage-log.jsonl"),
+      [
+        // 新行形态：带缓存命中列（prompt=500、命中 250 → 命中率 0.5）。
+        JSON.stringify({ ts: `${today}T01:00:00.000Z`, serviceKey: "api.deepseek.com", model: "m", promptTokens: 500, completionTokens: 350, totalTokens: 850, cacheReadTokens: 250 }),
+        // 旧行形态（R55 六字段）：缺列按 0 读，不破坏聚合。
+        JSON.stringify({ ts: `${today}T02:00:00.000Z`, serviceKey: "api.deepseek.com", model: "m", promptTokens: 100, completionTokens: 50, totalTokens: 150 }),
+      ].join("\n") + "\n",
+    );
+    const body = await fetchBudget(app);
+    expect(body.statuses).toHaveLength(1);
+    expect(body.statuses[0]).toMatchObject({
+      serviceKey: "deepseek",
+      daily: 1000,
+      ratio: 1,
+      level: "over",
+      confirmRequired: true,
+      // 聚合面：prompt=600、命中=250、写=0；命中率 = round(250/600*100)/100 = 0.42。
+      promptTokens: 600,
+      cacheReadTokens: 250,
+      cacheWriteTokens: 0,
+      cacheHitRatio: 0.42,
+    });
   });
 
   it("数组形态 services（Node 腿 PUT 后的盘上形态）：键=serviceConfigKey、只列有预算的条目、保持配置序", async () => {
@@ -348,8 +385,14 @@ describe("export routes (R50/1647)", () => {
     const body = await fetchBudget(app);
     // 此前按 Object.entries 取原始键 → serviceKey 是 "0"/"2"，且预算键读不到。
     expect(body.statuses).toEqual([
-      { serviceKey: "custom:Local", daily: 1100, monthly: 1100, ratio: 1.1, level: "over", confirmRequired: true },
-      { serviceKey: "openai", daily: 6000, monthly: 6000, ratio: 1.2, level: "over", confirmRequired: false },
+      {
+        serviceKey: "custom:Local", daily: 1100, monthly: 1100, ratio: 1.1, level: "over", confirmRequired: true,
+        promptTokens: 550, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRatio: 0,
+      },
+      {
+        serviceKey: "openai", daily: 6000, monthly: 6000, ratio: 1.2, level: "over", confirmRequired: false,
+        promptTokens: 3000, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRatio: 0,
+      },
     ]);
   });
 

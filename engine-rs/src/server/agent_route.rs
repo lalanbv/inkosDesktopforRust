@@ -1261,6 +1261,9 @@ pub async fn post_agent(
                 input: completion.prompt_tokens.unwrap_or(0),
                 output: completion.completion_tokens.unwrap_or(0),
                 total_tokens: completion.total_tokens.unwrap_or(0),
+                // R80/1753 号：缓存命中/写入（utils/cache_usage 归一后随轮入账本缓存列）。
+                cache_read_tokens: completion.cache_read_tokens.unwrap_or(0),
+                cache_write_tokens: completion.cache_write_tokens.unwrap_or(0),
                 model: Some(endpoint.model.clone()),
             };
             // R55/1661 号：chat 流水用量账本（best-effort——usage 精确值；
@@ -1277,6 +1280,9 @@ pub async fn post_agent(
                         prompt_tokens: usage.input as u64,
                         completion_tokens: usage.output as u64,
                         total_tokens: usage.total_tokens as u64,
+                        // R80/1753 号：缓存列零值不写键（skip_serializing_if）。
+                        cache_read_tokens: usage.cache_read_tokens,
+                        cache_write_tokens: usage.cache_write_tokens,
                     }],
                 )
                 .await;

@@ -34,13 +34,16 @@ async function readLedgerText(path: string): Promise<string | undefined> {
 /**
  * 账本行形状守卫（Rust serde 同款：六个字段齐全、类型正确才算一行）。
  * 缺字段的「像行的对象」若被收下，投影求和会得到 NaN——把预算判定整个带偏。
+ * R80/1753 号：可选缓存列若存在须同为非负整数（坏形状整行拒收，与六必需字段同语义）。
  */
 function isUsageLogRow(value: unknown): value is UsageLogRow {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
   const isCount = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 0;
+  const isOptionalCount = (n: unknown) => n === undefined || isCount(n);
   return typeof row.ts === "string" && typeof row.serviceKey === "string" && typeof row.model === "string"
-    && isCount(row.promptTokens) && isCount(row.completionTokens) && isCount(row.totalTokens);
+    && isCount(row.promptTokens) && isCount(row.completionTokens) && isCount(row.totalTokens)
+    && isOptionalCount(row.cacheReadTokens) && isOptionalCount(row.cacheWriteTokens);
 }
 
 function parseLedger(text: string): UsageLogRow[] {

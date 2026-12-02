@@ -19,6 +19,7 @@ pub mod author_error_catalog;
 pub mod best_of_n;
 pub mod book_eval;
 pub mod book_id;
+pub mod cache_usage;
 pub mod cadence_policy;
 pub mod chapter_cadence;
 pub mod chapter_memo_parser;

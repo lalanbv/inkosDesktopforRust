@@ -12,6 +12,7 @@
 //! createLLMClient 的 HTTP 拉取 + piModel 构造 + 多格式（responses/anthropic-messages）。
 
 use serde::Deserialize;
+use serde_json::Value;
 
 /// 单个 SSE data 块解析结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -28,11 +29,14 @@ pub enum SseEvent {
         name: Option<String>,
         arguments: Option<String>,
     },
-    /// 用量（通常在末帧）
+    /// 用量（通常在末帧）。R80/1753 号：缓存命中/写入经 utils/cache_usage
+    /// 归一（各家形态→统一；None=上游未提供缓存字段）。
     Usage {
         prompt_tokens: Option<u64>,
         completion_tokens: Option<u64>,
         total_tokens: Option<u64>,
+        cache_read_tokens: Option<u64>,
+        cache_write_tokens: Option<u64>,
     },
     /// choices`[0]`.finish_reason 非空（终态信号之一；可与 delta 同帧——
     /// TS `stream closed without [DONE]/finish_reason` 守卫的数据源）。
@@ -188,6 +192,10 @@ struct OpenAiUsage {
     completion_tokens: Option<u64>,
     #[serde(default)]
     total_tokens: Option<u64>,
+    /// R80/1753 号：flatten 捕获全部剩余键（值已是解析产物，零重复解析成本）
+    /// → 整对象交 utils/cache_usage 归一（各家缓存字段形态单源）。
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 fn parse_openai_chunk(chunk: OpenAiChunk) -> Vec<SseEvent> {
@@ -231,10 +239,18 @@ fn parse_openai_chunk(chunk: OpenAiChunk) -> Vec<SseEvent> {
         }
     }
     if let Some(usage) = usage {
+        // R80/1753 号：剩余键（flatten 捕获）交归一单源——OpenAI/DeepSeek/
+        // Gemini/Anthropic 形态的缓存命中与写入统一提取。
+        let rest = Value::Object(usage.rest);
+        let cache_split = crate::utils::cache_usage::normalize_cache_usage(&rest);
         events.push(SseEvent::Usage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
             total_tokens: usage.total_tokens,
+            cache_read_tokens: (cache_split.cache_read_tokens > 0)
+                .then_some(cache_split.cache_read_tokens),
+            cache_write_tokens: (cache_split.cache_write_tokens > 0)
+                .then_some(cache_split.cache_write_tokens),
         });
     }
     events
@@ -340,7 +356,63 @@ mod tests {
             Some(SseEvent::Usage {
                 prompt_tokens: Some(10),
                 completion_tokens: Some(5),
-                total_tokens: Some(15)
+                total_tokens: Some(15),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            })
+        ));
+    }
+
+    /// R80/1753 号：缓存字段经归一单源提取——OpenAI 嵌套形态与 DeepSeek 平铺
+    /// 形态各锁一帧；无缓存字段帧 None；缓存写只认 Anthropic 形态。
+    #[test]
+    fn usage_frame_cache_fields_normalized() {
+        // OpenAI chat completions 嵌套形态。
+        let events = parse_sse_stream(
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":300,\"total_tokens\":1500,\"prompt_tokens_details\":{\"cached_tokens\":1024}}}\n\n",
+        );
+        assert!(matches!(
+            events.first(),
+            Some(SseEvent::Usage {
+                cache_read_tokens: Some(1024),
+                cache_write_tokens: None,
+                ..
+            })
+        ));
+        // DeepSeek 平铺形态 + Anthropic 写缓存形态（一帧双家字段不现实，
+        // 分帧各验读写两侧）。
+        let events = parse_sse_stream(
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10240,\"prompt_cache_hit_tokens\":2048,\"prompt_cache_miss_tokens\":8192,\"completion_tokens\":400,\"total_tokens\":10640}}\n\n",
+        );
+        assert!(matches!(
+            events.first(),
+            Some(SseEvent::Usage {
+                cache_read_tokens: Some(2048),
+                cache_write_tokens: None,
+                ..
+            })
+        ));
+        let events = parse_sse_stream(
+            "data: {\"choices\":[],\"usage\":{\"input_tokens\":5000,\"output_tokens\":400,\"cache_read_input_tokens\":4096,\"cache_creation_input_tokens\":1025}}\n\n",
+        );
+        assert!(matches!(
+            events.first(),
+            Some(SseEvent::Usage {
+                cache_read_tokens: Some(4096),
+                cache_write_tokens: Some(1025),
+                ..
+            })
+        ));
+        // 无缓存字段 → None（None=上游未提供，与命中 0 值区分）。
+        let events = parse_sse_stream(
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n",
+        );
+        assert!(matches!(
+            events.first(),
+            Some(SseEvent::Usage {
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                ..
             })
         ));
     }

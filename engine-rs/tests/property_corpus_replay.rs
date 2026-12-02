@@ -190,6 +190,9 @@ fn usage_projection_corpus() {
                 prompt_tokens: row.prompt_tokens,
                 completion_tokens: row.completion_tokens,
                 total_tokens: row.total_tokens,
+                // R80/1753 号：语料行=R55 旧行形态（缺缓存列，投影按 0 读）。
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })
             .collect();
         let projection = usage_projection(

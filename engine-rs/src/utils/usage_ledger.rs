@@ -16,6 +16,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// 账本行（serde camelCase；TS `UsageLogRow` 镜像）。
+///
+/// R80/1753 号：可选缓存列——R55 旧行缺列按 0 读（`serde(default)`）；零值
+/// 不写键（`skip_serializing_if`），行格式对旧版本引擎保持向后兼容。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageLogRow {
@@ -25,6 +28,14 @@ pub struct UsageLogRow {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// 单服务预算软顶（services 配置可选键；None=不限）。
@@ -117,12 +128,18 @@ pub async fn append_usage_rows(root: &str, rows: &[UsageLogRow]) {
 
 /// 服务用量投影（TS `usageProjection` 镜像）：dayKeyOf 入参映射 + 今日
 /// dayKey → per-service {daily, monthly, total}（月窗口=今日同月）。
+///
+/// R80/1753 号：另聚合全窗口 prompt 总量与缓存命中/写入（旧行缺列按 0 读）；
+/// daily/monthly 仍为 totalTokens 口径（预算判定口径不变）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceUsage {
     pub daily: u64,
     pub monthly: u64,
     pub total: u64,
+    pub prompt_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
 }
 
 pub fn usage_projection(
@@ -138,8 +155,14 @@ pub fn usage_projection(
             daily: 0,
             monthly: 0,
             total: 0,
+            prompt_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         entry.total += row.total_tokens;
+        entry.prompt_tokens += row.prompt_tokens;
+        entry.cache_read_tokens += row.cache_read_tokens;
+        entry.cache_write_tokens += row.cache_write_tokens;
         if day_key == today_key {
             entry.daily += row.total_tokens;
         }
@@ -148,6 +171,15 @@ pub fn usage_projection(
         }
     }
     out
+}
+
+/// R80/1753 号：缓存命中率（0-1 两位舍入，TS `cacheHitRatio` 镜像；prompt=0 → 0）。
+/// 口径 = cacheReadTokens / promptTokens——各家命中字段均已含在 prompt/input 计数内。
+pub fn cache_hit_ratio(prompt_tokens: u64, cache_read_tokens: u64) -> f64 {
+    if prompt_tokens == 0 {
+        return 0.0;
+    }
+    ((cache_read_tokens as f64 / prompt_tokens as f64) * 100.0).round() / 100.0
 }
 
 /// 预算级别（ok <80%、warn ≥80%、over ≥100%；无预算=ok 不确认）。
@@ -232,6 +264,28 @@ mod tests {
             prompt_tokens: total / 2,
             completion_tokens: total / 2,
             total_tokens: total,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }
+    }
+
+    /// R80/1753 号：带缓存列的行（prompt=cache_read+miss_half，读面按精确值）。
+    fn row_with_cache(
+        ts: &str,
+        service: &str,
+        prompt: u64,
+        cache_read: u64,
+        cache_write: u64,
+    ) -> UsageLogRow {
+        UsageLogRow {
+            ts: ts.to_string(),
+            service_key: service.to_string(),
+            model: "m".to_string(),
+            prompt_tokens: prompt,
+            completion_tokens: 10,
+            total_tokens: prompt + 10,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
         }
     }
 
@@ -255,9 +309,68 @@ mod tests {
         assert_eq!(a.daily, 150);
         assert_eq!(a.monthly, 180);
         assert_eq!(a.total, 190);
+        assert_eq!(a.prompt_tokens, 95); // row() helper: total/2（50+25+15+5）
+        assert_eq!(a.cache_read_tokens, 0);
         let b = &projection["b"];
         assert_eq!(b.daily, 7);
         assert_eq!(b.total, 7);
+    }
+
+    /// R80/1753 号：缓存聚合进投影 + 命中率口径 + 旧行缺列按零读。
+    #[test]
+    fn projection_aggregates_cache_columns_and_old_rows_read_zero() {
+        let rows = vec![
+            row_with_cache("2026-11-23T01:00:00.000Z", "a", 1000, 800, 50),
+            row_with_cache("2026-11-22T01:00:00.000Z", "a", 500, 100, 0),
+            // 旧行形态（缺缓存列）经 serde default 读零。
+            UsageLogRow {
+                ts: "2026-11-23T03:00:00.000Z".to_string(),
+                service_key: "a".to_string(),
+                model: "m".to_string(),
+                prompt_tokens: 200,
+                completion_tokens: 100,
+                total_tokens: 300,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            },
+        ];
+        let projection = usage_projection(
+            &rows,
+            |r| r.ts.get(..10).unwrap_or("").to_string(),
+            "2026-11-23",
+        );
+        let a = &projection["a"];
+        assert_eq!(a.prompt_tokens, 1700);
+        assert_eq!(a.cache_read_tokens, 900);
+        assert_eq!(a.cache_write_tokens, 50);
+        // 命中率：900/1700 = 0.5294… → 两位舍入 0.53。
+        assert_eq!(cache_hit_ratio(a.prompt_tokens, a.cache_read_tokens), 0.53);
+        // prompt=0 → 0（除零防护）。
+        assert_eq!(cache_hit_ratio(0, 100), 0.0);
+        // 旧行 JSON（六字段）缺列解析 → 0。
+        let legacy: UsageLogRow = serde_json::from_str(
+            r#"{"ts":"2026-11-23T00:00:00.000Z","serviceKey":"a","model":"m","promptTokens":10,"completionTokens":5,"totalTokens":15}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.cache_read_tokens, 0);
+        assert_eq!(legacy.cache_write_tokens, 0);
+        // 零值序列化不出键（旧版本引擎读新行兼容）。
+        let serialized = serde_json::to_string(&row("2026-11-23T00:00:00.000Z", "a", 42)).unwrap();
+        assert!(
+            !serialized.contains("cacheReadTokens"),
+            "零值缓存列不写键：{serialized}"
+        );
+        // 非零值序列化出键且回读保真。
+        let cached = serde_json::to_string(&row_with_cache(
+            "2026-11-23T00:00:00.000Z",
+            "a",
+            1000,
+            800,
+            50,
+        ))
+        .unwrap();
+        assert!(cached.contains("\"cacheReadTokens\":800"));
+        assert!(cached.contains("\"cacheWriteTokens\":50"));
     }
 
     #[test]
@@ -266,6 +379,9 @@ mod tests {
             daily: 850,
             monthly: 0,
             total: 850,
+            prompt_tokens: 850,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         // 日顶 1000：85% warn。
         let budget = ServiceBudget {
@@ -281,6 +397,9 @@ mod tests {
             daily: 1100,
             monthly: 0,
             total: 1100,
+            prompt_tokens: 1100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status("a", &over, Some(&budget));
         assert_eq!(status.level, BudgetLevel::Over);
@@ -314,6 +433,9 @@ mod tests {
             daily: 850,
             monthly: 0,
             total: 850,
+            prompt_tokens: 850,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status("a", &usage, Some(&budget));
         assert_eq!(status.ratio, 0.85);
@@ -322,6 +444,9 @@ mod tests {
             daily: 1000,
             monthly: 0,
             total: 1000,
+            prompt_tokens: 1000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status("a", &exact, Some(&budget));
         assert_eq!(status.level, BudgetLevel::Over);
@@ -331,6 +456,9 @@ mod tests {
             daily: 800,
             monthly: 0,
             total: 800,
+            prompt_tokens: 800,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status("a", &warn_edge, Some(&budget));
         assert_eq!(status.level, BudgetLevel::Warn);
@@ -338,6 +466,9 @@ mod tests {
             daily: 799,
             monthly: 0,
             total: 799,
+            prompt_tokens: 799,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status("a", &ok_edge, Some(&budget));
         assert_eq!(status.level, BudgetLevel::Ok);
@@ -346,6 +477,9 @@ mod tests {
             daily: 850,
             monthly: 1200,
             total: 2050,
+            prompt_tokens: 850,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let dual_budget = ServiceBudget {
             daily_token_budget: Some(1000),
@@ -378,6 +512,9 @@ mod tests {
             daily: 0,
             monthly: 1200,
             total: 1200,
+            prompt_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         };
         let status = budget_status("a", &heavy_month, Some(&zero_month));
         assert_eq!(status.level, BudgetLevel::Ok);
@@ -441,6 +578,8 @@ mod tests {
                         prompt_tokens: 1,
                         completion_tokens: 1,
                         total_tokens: 2,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
                     }],
                 )
                 .await;

@@ -346,6 +346,7 @@ export {
 } from "./utils/prompt-pack-store.js";
 export {
   budgetStatus,
+  cacheHitRatio,
   serviceHostOf,
   usageProjection,
   type BudgetLevel,
@@ -354,6 +355,11 @@ export {
   type ServiceUsage,
   type UsageLogRow,
 } from "./utils/usage-budget.js";
+// R80/1753 号：提示缓存命中 token 归一（各家字段形态 → 统一口径；golden 双端锁定）。
+export {
+  normalizeCacheUsage,
+  type CacheUsageSplit,
+} from "./utils/cache-usage.js";
 export { toPosixPath } from "./utils/posix-path.js";
 export {
   ActionSourceSchema,
