@@ -221,6 +221,7 @@ import {
   writeTextAtomic,
   buildExportDraftManifest,
   buildAiProvenanceReport,
+  runChineseTextChecks,
 } from "@actalk/inkos-core";
 import { parsePendingHooks } from "../lib/truth-display.js";
 // 692 号：R36 会话树化重施（fork 会话分支面；store 模块独立于 2.0 book-session-store）。
@@ -470,6 +471,27 @@ async function readSensitiveCustomWords(bookDir: string): Promise<string[] | und
   if (!Array.isArray(list)) return undefined;
   const words = list.filter((word): word is string => typeof word === "string");
   return words.length > 0 ? words : undefined;
+}
+
+/// R89/1752 号：读取本书 `story/entity_roster.md` 专名列表（check 端点在调用方未显式传
+/// `entityNames` 时回退消费）。缺文件/不可读→空表；按名册顺序去重。镜像 engine-rs
+/// `read_book_entity_names`。
+async function readBookEntityNames(bookDir: string): Promise<string[]> {
+  let raw: string;
+  try {
+    raw = await readFile(join(bookDir, "story", "entity_roster.md"), "utf-8");
+  } catch {
+    return [];
+  }
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const entry of parseEntityRoster(raw)) {
+    if (entry.name && !seen.has(entry.name)) {
+      seen.add(entry.name);
+      names.push(entry.name);
+    }
+  }
+  return names;
 }
 
 function nonTextModelMessage(modelId: string, lang: StudioLanguage = "zh"): string {
@@ -4277,9 +4299,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // Rust analyze_sensitive_words 逐字同构，共享 golden 双腿同读）。
   app.post("/api/v1/books/:id/check", async (c) => {
     const id = c.req.param("id");
-    const body = await c.req.json<{ content?: unknown; language?: unknown }>().catch(
-      () => ({}) as { content?: unknown; language?: unknown },
-    );
+    const body = await c.req
+      .json<{
+        content?: unknown;
+        language?: unknown;
+        includeChineseChecks?: unknown;
+        entityNames?: unknown;
+      }>()
+      .catch(
+        () =>
+          ({}) as {
+            content?: unknown;
+            language?: unknown;
+            includeChineseChecks?: unknown;
+            entityNames?: unknown;
+          },
+      );
     if (typeof body.content !== "string") {
       return c.json({ error: "content is required" }, 400);
     }
@@ -4292,9 +4327,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     // 语言：请求覆盖 > book.json language 字段（"en" → en，否则 zh）。
     const requested = typeof body.language === "string" ? body.language : undefined;
     const language = (requested ?? book.language) === "en" ? "en" : "zh";
-    const customWords = await readSensitiveCustomWords(state.bookDir(id));
+    const bookDir = state.bookDir(id);
+    const customWords = await readSensitiveCustomWords(bookDir);
     const result = analyzeSensitiveWords(body.content, customWords, language);
     const ok = !result.issues.some((issue) => issue.severity === "critical");
+    // R89/1752 号：显式开启中文文本检查时附带 chineseHits（恒 warning，不改写 ok 阻断语义）；
+    // 缺省关闭以保持 R64 既有响应键集零变化。
+    if (body.includeChineseChecks === true) {
+      const entityNames = Array.isArray(body.entityNames)
+        ? body.entityNames.filter((item): item is string => typeof item === "string")
+        : await readBookEntityNames(bookDir);
+      const chineseHits = runChineseTextChecks(body.content, entityNames);
+      return c.json({ ok, issues: result.issues, matches: result.found, chineseHits });
+    }
     return c.json({ ok, issues: result.issues, matches: result.found });
   });
 

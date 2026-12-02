@@ -314,6 +314,13 @@ export {
   type HunkDecision,
   type TextDiffLine,
 } from "./utils/text-diff.js";
+// R89/1752 号：中文文本确定性检查——疑似误写成语与专名同音/形近误写（golden 双端锁定）。
+export {
+  detectEntityMiswrites,
+  detectIdiomMiswrites,
+  runChineseTextChecks,
+  type ChineseTextHit,
+} from "./utils/chinese-text.js";
 // R55/1661 号：用量账本存储（server 行面端点消费）。
 export {
   appendUsageRows,

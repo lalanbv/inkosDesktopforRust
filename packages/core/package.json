@@ -89,6 +89,10 @@
       "types": "./dist/utils/text-encoding.d.ts",
       "import": "./dist/utils/text-encoding.js"
     },
+    "./utils/chinese-text": {
+      "types": "./dist/utils/chinese-text.d.ts",
+      "import": "./dist/utils/chinese-text.js"
+    },
     "./prompts/builtin-prompts-data": {
       "types": "./dist/prompts/builtin-prompts-data.d.ts",
       "import": "./dist/prompts/builtin-prompts-data.js"

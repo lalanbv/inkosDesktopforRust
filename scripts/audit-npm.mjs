@@ -94,9 +94,13 @@ const ACCEPTED = new Map([
   // 锁 ^10），override 强提 11 破坏传递契约。暴露面定性=运行时零执行：
   // jake/filelist 是 ejs 的构建工具链依赖（引擎只调 ejs render，jake CLI
   // 任务从不执行）；ts-morph 链=shadcn 纯 dev CLI。且 DoS 需攻击者可控
-  // glob 模式入参，单机引擎无该输入面。ejs/ts-morph 升级到改用 minimatch 11
-  // 的版本时移除本条即恢复拦截。
-  ["minimatch", { ids: ["GHSA-g3hv-75wg-m249"], reason: "moderate；补丁线 11.0.1 跨 major（filelist 锁 ^5、@ts-morph/common 锁 ^10，override 强提破坏传递契约）；运行时零执行（jake/filelist 为 ejs 构建工具链，引擎仅 ejs render；ts-morph 纯 dev）且无攻击者可控 glob 入参面", since: "784" }],
+  // glob 模式入参，单机引擎无该输入面。
+  // 1752 号：同链新增 GHSA-c859-jr93-m5j4（moderate，minimatch.escape() 输出
+  // 与字面不完全匹配；漏洞区间 >=7.4.0 <=11.0.7，补丁线 >=11.0.8 跨 major），
+  // 锁内仅 @ts-morph/common@0.27.0 引入 minimatch@10.2.6（纯 dev CLI 链），
+  // 全仓源码零引用 minimatch 及 escape()，运行时零执行。ejs/ts-morph 升级到
+  // minimatch 11.0.8+ 时移除本条即恢复拦截。
+  ["minimatch", { ids: ["GHSA-g3hv-75wg-m249", "GHSA-c859-jr93-m5j4"], reason: "moderate；补丁线 11.0.1/11.0.8 均跨 major（filelist 锁 ^5、@ts-morph/common 锁 ^10，override 强提破坏传递契约）；运行时零执行（jake/filelist 为 ejs 构建工具链，引擎仅 ejs render；ts-morph 纯 dev，全仓零调 minimatch.escape()）且无攻击者可控 glob 入参面", since: "784/1752" }],
   // 1489 号：picomatch GHSA-fc5q-39xc-vjpf（CVE-2026-112366，high，单分支重复
   // extglob 致 ReDoS）——漏洞区间 <=4.0.7 全线且 patched: None（无补丁线，
   // 4.0.7 即最新终态，758 deepmerge 同型）。引入链 vite→fdir/tinyglobby→

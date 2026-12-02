@@ -2402,6 +2402,30 @@ pub struct CheckBody {
     pub content: Option<String>,
     #[serde(default)]
     pub language: Option<String>,
+    /// R89/1752 号：显式传布尔 `true` 开启中文成语误写与专名同音/形近检查（缺省关闭保旧契约）。
+    #[serde(rename = "includeChineseChecks", default)]
+    pub include_chinese_checks: Option<serde_json::Value>,
+    /// R89/1752 号：可选专名表；缺省或非数组时回退读本书 `story/entity_roster.md`。
+    #[serde(rename = "entityNames", default)]
+    pub entity_names: Option<serde_json::Value>,
+}
+
+/// R89/1752 号：读取本书 `story/entity_roster.md` 专名列表（缺文件/不可读→空表；原序去重）。
+/// 镜像 TS `readBookEntityNames`。
+async fn read_book_entity_names(book_dir: &std::path::Path) -> Vec<String> {
+    let raw = match tokio::fs::read_to_string(book_dir.join("story").join("entity_roster.md")).await
+    {
+        Ok(text) => text,
+        Err(_) => return Vec::new(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for entry in crate::utils::entity_roster::parse_entity_roster(&raw) {
+        if !entry.name.is_empty() && seen.insert(entry.name.clone()) {
+            names.push(entry.name);
+        }
+    }
+    names
 }
 
 /// 端点与 golden 差分共用装配：`SensitiveWordResult` → 响应 payload
@@ -2454,13 +2478,36 @@ pub async fn check(
         Some("en") => crate::utils::language::WritingLanguage::En,
         _ => crate::utils::language::WritingLanguage::Zh,
     };
-    let custom = read_sensitive_custom_words(&runtime.state.book_dir(&book_id)).await;
+    let book_dir = runtime.state.book_dir(&book_id);
+    let custom = read_sensitive_custom_words(&book_dir).await;
     let result = crate::agents::sensitive_words::analyze_sensitive_words(
         &content,
         custom.as_deref(),
         language,
     );
-    (StatusCode::OK, Json(sensitive_check_payload(&result))).into_response()
+    let mut payload = sensitive_check_payload(&result);
+    if matches!(
+        body.include_chinese_checks,
+        Some(serde_json::Value::Bool(true))
+    ) {
+        let entity_names: Vec<String> = match body.entity_names {
+            Some(serde_json::Value::Array(items)) => items
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => read_book_entity_names(&book_dir).await,
+        };
+        let entity_refs: Vec<&str> = entity_names.iter().map(String::as_str).collect();
+        let chinese_hits =
+            crate::utils::chinese_text::run_chinese_text_checks(&content, &entity_refs);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "chineseHits".to_string(),
+                serde_json::to_value(&chinese_hits).unwrap_or(serde_json::Value::Array(Vec::new())),
+            );
+        }
+    }
+    (StatusCode::OK, Json(payload)).into_response()
 }
 
 // ── GET /api/v1/books/:id/export（47 号）──────────────────────────
@@ -3106,6 +3153,109 @@ mod tests {
             assert_eq!(payload["ok"], true);
             assert_eq!(payload["issues"], serde_json::json!([]));
             assert_eq!(payload["matches"], serde_json::json!([]));
+        }
+    }
+
+    /// R89/1752 号：includeChineseChecks 缺省关闭不附 chineseHits；显式 true 时返回
+    /// 成语误写+专名同音/形近命中（支持自动读 story/entity_roster.md 或显式 entityNames），
+    /// 命中恒 warning 且不置 ok=false。
+    #[tokio::test]
+    async fn check_chinese_text_optional_and_roster_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let book = dir.path().join("books").join("b1");
+        std::fs::create_dir_all(book.join("story")).unwrap();
+        std::fs::write(
+            book.join("story").join("entity_roster.md"),
+            "## entity-1\n- name: 林动\n- kind: person\n- registeredAt: 1700000000\n",
+        )
+        .unwrap();
+
+        // 缺省关闭：不返回 chineseHits 键（旧契约零变化）。
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post(
+                    "/api/v1/books/b1/check",
+                    r#"{"content":"灵动做事一意一意，林云在旁沉默。"}"#,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let payload = check_body(response).await;
+            assert!(payload.get("chineseHits").is_none());
+        }
+
+        // 开启且省略 entityNames：自动读 story/entity_roster.md，恒 warning 不置 ok=false。
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post(
+                    "/api/v1/books/b1/check",
+                    r#"{"content":"灵动做事一意一意，林云在旁沉默。","includeChineseChecks":true}"#,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let payload = check_body(response).await;
+            assert_eq!(payload["ok"], true);
+            assert_eq!(
+                payload["chineseHits"],
+                serde_json::json!([
+                    {
+                        "kind": "idiom",
+                        "fragment": "一意一意",
+                        "expected": "一心一意",
+                        "start": 4,
+                        "end": 8,
+                        "severity": "warning"
+                    },
+                    {
+                        "kind": "entity_homophone",
+                        "fragment": "灵动",
+                        "expected": "林动",
+                        "start": 0,
+                        "end": 2,
+                        "severity": "warning"
+                    },
+                    {
+                        "kind": "entity_shape",
+                        "fragment": "林云",
+                        "expected": "林动",
+                        "start": 9,
+                        "end": 11,
+                        "severity": "warning"
+                    }
+                ])
+            );
+        }
+
+        // 开启且显式传 entityNames：以请求列表为准。
+        {
+            let runtime = runtime_for(dir.path());
+            let response = app(runtime)
+                .oneshot(post(
+                    "/api/v1/books/b1/check",
+                    r#"{"content":"灵动在山门前止步，清风拂面。","includeChineseChecks":true,"entityNames":["青峰"]}"#,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let payload = check_body(response).await;
+            assert_eq!(payload["ok"], true);
+            assert_eq!(
+                payload["chineseHits"],
+                serde_json::json!([
+                    {
+                        "kind": "entity_homophone",
+                        "fragment": "清风",
+                        "expected": "青峰",
+                        "start": 9,
+                        "end": 11,
+                        "severity": "warning"
+                    }
+                ])
+            );
         }
     }
 

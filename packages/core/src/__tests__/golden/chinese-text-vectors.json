@@ -1,0 +1,70 @@
+{
+  "comment": "R89（1752 号）：中文文本数据确定性检查——疑似误写成语+专名同音/形近，双端同读锁死（TS readFileSync / Rust include_str!）。命中只作建议 severity=warning；正确成语/正确专名精确出现不误报。",
+  "vectors": [
+    {
+      "name": "idiom-correct-no-false-positive",
+      "text": "他做事一心一意，从不半途而废。",
+      "entityNames": [],
+      "expectedHits": []
+    },
+    {
+      "name": "idiom-one-char-miswrite",
+      "text": "他做事一意一意，团队都说要画蛇添足也不肯半途而费。",
+      "entityNames": [],
+      "expectedHits": [
+        {
+          "kind": "idiom",
+          "fragment": "一意一意",
+          "expected": "一心一意",
+          "start": 3,
+          "end": 7,
+          "severity": "warning"
+        },
+        {
+          "kind": "idiom",
+          "fragment": "半途而费",
+          "expected": "半途而废",
+          "start": 20,
+          "end": 24,
+          "severity": "warning"
+        }
+      ]
+    },
+    {
+      "name": "entity-homophone-hit",
+      "text": "灵动在山门初开时便已是内门第一。",
+      "entityNames": ["林动"],
+      "expectedHits": [
+        {
+          "kind": "entity_homophone",
+          "fragment": "灵动",
+          "expected": "林动",
+          "start": 0,
+          "end": 2,
+          "severity": "warning"
+        }
+      ]
+    },
+    {
+      "name": "entity-exact-occurrence-not-flagged",
+      "text": "林动在山门初开时便已是内门第一，林动自己也这么认为。",
+      "entityNames": ["林动"],
+      "expectedHits": []
+    },
+    {
+      "name": "entity-shape-near-hit",
+      "text": "林云睁开双眼，窗外已是暮色沉沉。",
+      "entityNames": ["林动"],
+      "expectedHits": [
+        {
+          "kind": "entity_shape",
+          "fragment": "林云",
+          "expected": "林动",
+          "start": 0,
+          "end": 2,
+          "severity": "warning"
+        }
+      ]
+    }
+  ]
+}

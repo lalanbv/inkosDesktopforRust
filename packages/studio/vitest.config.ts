@@ -50,6 +50,8 @@ export default defineConfig({
       "@actalk/inkos-core/utils/text-diff": resolve(__dirname, "../core/src/utils/text-diff.ts"),
       // R82/1750 号：utils/text-encoding subpath（编码自动探测与解码，ImportManager 文件导入消费）
       "@actalk/inkos-core/utils/text-encoding": resolve(__dirname, "../core/src/utils/text-encoding.ts"),
+      // R89/1752 号：utils/chinese-text subpath（中文成语误写与专名同音/形近检查，浏览器安全）
+      "@actalk/inkos-core/utils/chinese-text": resolve(__dirname, "../core/src/utils/chinese-text.ts"),
       // R54/1662 号：prompts/builtin-prompts-data subpath（prompt-packs 端点 builtin 数据）
       "@actalk/inkos-core/prompts/builtin-prompts-data": resolve(__dirname, "../core/src/prompts/builtin-prompts-data.ts"),
       "@actalk/inkos-core": resolve(__dirname, "../core/src/index.ts"),

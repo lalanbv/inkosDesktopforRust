@@ -1957,6 +1957,15 @@ async fn sensitive_check_duel() {
         r#"{"sensitiveWords":["灵气紊乱"]}"#,
     )
     .unwrap();
+    // R89/1752 号：同步在迁移前写入实体名册，验证双腿 check 自动读取名册专名并逐键同构。
+    std::fs::write(
+        root.join("books")
+            .join("b1")
+            .join("story")
+            .join("entity_roster.md"),
+        "## entity-1\n- name: 林动\n- kind: person\n- registeredAt: 1700000000\n",
+    )
+    .unwrap();
     migrate_fixture_to_works(&root);
 
     let rust = spawn_rust_engine(&root, &llm).await;
@@ -2028,6 +2037,54 @@ async fn sensitive_check_duel() {
         assert_eq!(status, 404, "base={base}");
         assert_eq!(payload["error"], "Book \"ghost\" not found", "base={base}");
     }
+
+    // ⑤ R89/1752 号：includeChineseChecks=true 时双腿自动读名册并返回逐键全等的 chineseHits。
+    let mut per_leg_zh = Vec::new();
+    for base in [&rust, &ts.base] {
+        let (status, payload) = post_json(
+            base,
+            "/api/v1/books/b1/check",
+            r#"{"content":"灵动做事一意一意，林云在旁沉默。","includeChineseChecks":true}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "base={base} body={payload}");
+        assert_eq!(payload["ok"], true, "base={base}");
+        assert_eq!(
+            payload["chineseHits"],
+            serde_json::json!([
+                {
+                    "kind": "idiom",
+                    "fragment": "一意一意",
+                    "expected": "一心一意",
+                    "start": 4,
+                    "end": 8,
+                    "severity": "warning"
+                },
+                {
+                    "kind": "entity_homophone",
+                    "fragment": "灵动",
+                    "expected": "林动",
+                    "start": 0,
+                    "end": 2,
+                    "severity": "warning"
+                },
+                {
+                    "kind": "entity_shape",
+                    "fragment": "林云",
+                    "expected": "林动",
+                    "start": 9,
+                    "end": 11,
+                    "severity": "warning"
+                }
+            ]),
+            "base={base}"
+        );
+        per_leg_zh.push(payload);
+    }
+    assert_eq!(
+        per_leg_zh[0], per_leg_zh[1],
+        "两腿 /check includeChineseChecks 响应逐键不一致"
+    );
 }
 
 /// 121 号：全量灰度模拟（runbook 第五步终验收）——同根双进程**共存**下按

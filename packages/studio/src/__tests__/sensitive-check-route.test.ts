@@ -106,4 +106,71 @@ describe("POST /api/v1/books/:id/check (R64 批二/1703)", () => {
     const zh = await call("/api/v1/books/b1/check", { content: "他提到了文革。", language: "zh" });
     expect(zh.body.issues[0].category).toBe("敏感词");
   });
+
+  it("R89/1752：includeChineseChecks 缺省不附 chineseHits；开启后返回成语误写与名册/显式专名命中且不置 ok=false", async () => {
+    const sourceDir = await writeBook("zh");
+    await mkdir(join(sourceDir, "story"), { recursive: true });
+    await writeFile(
+      join(sourceDir, "story", "entity_roster.md"),
+      "## entity-1\n- name: 林动\n- kind: person\n- registeredAt: 1700000000\n",
+      "utf-8",
+    );
+
+    const off = await call("/api/v1/books/b1/check", {
+      content: "灵动做事一意一意，林云在旁沉默。",
+    });
+    expect(off.status).toBe(200);
+    expect("chineseHits" in off.body).toBe(false);
+
+    const fromRoster = await call("/api/v1/books/b1/check", {
+      content: "灵动做事一意一意，林云在旁沉默。",
+      includeChineseChecks: true,
+    });
+    expect(fromRoster.status).toBe(200);
+    expect(fromRoster.body.ok).toBe(true);
+    expect(fromRoster.body.chineseHits).toEqual([
+      {
+        kind: "idiom",
+        fragment: "一意一意",
+        expected: "一心一意",
+        start: 4,
+        end: 8,
+        severity: "warning",
+      },
+      {
+        kind: "entity_homophone",
+        fragment: "灵动",
+        expected: "林动",
+        start: 0,
+        end: 2,
+        severity: "warning",
+      },
+      {
+        kind: "entity_shape",
+        fragment: "林云",
+        expected: "林动",
+        start: 9,
+        end: 11,
+        severity: "warning",
+      },
+    ]);
+
+    const explicit = await call("/api/v1/books/b1/check", {
+      content: "灵动在山门前止步，清风拂面。",
+      includeChineseChecks: true,
+      entityNames: ["青峰"],
+    });
+    expect(explicit.status).toBe(200);
+    expect(explicit.body.ok).toBe(true);
+    expect(explicit.body.chineseHits).toEqual([
+      {
+        kind: "entity_homophone",
+        fragment: "清风",
+        expected: "青峰",
+        start: 9,
+        end: 11,
+        severity: "warning",
+      },
+    ]);
+  });
 });
