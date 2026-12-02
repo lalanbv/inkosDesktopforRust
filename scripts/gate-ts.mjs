@@ -59,6 +59,9 @@ const steps = [
   // R78 件三/1757 号：提交净化守卫自检入常驻（9 夹具必红；真扫描形态随
   // 暂存面变化自洽——净面绿、命中红，检测器退化自检先行作废）。
   ["commit-hygiene:test", ["node", ["scripts/commit-hygiene.mjs", "--self-check-only"]]],
+  // R78 件二/1758 号：工作树供给脚本计划面测试入常驻（逐项软链清单形态/
+  // workspace 折算/双 target/快照软链/verifySupply 假绿退化——四测纯函数面）。
+  ["dev-worktree:test", ["node", ["scripts/dev-worktree.test.mjs"]]],
   ...(fast
     ? []
     : [

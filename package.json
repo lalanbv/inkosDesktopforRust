@@ -51,6 +51,8 @@
     "live-ports:test": "node scripts/live-ports.test.mjs",
     "commit-hygiene": "node scripts/commit-hygiene.mjs",
     "commit-hygiene:test": "node scripts/commit-hygiene.mjs --self-check-only",
+    "dev-worktree": "node scripts/dev-worktree.mjs",
+    "dev-worktree:test": "node scripts/dev-worktree.test.mjs",
     "release-check:test": "node scripts/release-check.mjs --self-test",
     "sync-versions:test": "node scripts/sync-versions.test.mjs",
     "review-matrix": "node scripts/review-cycle-matrix.mjs",
