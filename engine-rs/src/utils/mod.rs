@@ -95,6 +95,7 @@ pub mod text_encoding;
 pub mod token_meter;
 pub mod truth_dialect;
 pub mod turn_rollback;
+pub mod turn_rollback_restore;
 pub mod usage_ledger;
 pub mod utc_time;
 pub mod vector_engine;

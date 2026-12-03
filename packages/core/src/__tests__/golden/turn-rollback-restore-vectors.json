@@ -1,0 +1,224 @@
+{
+  "cases": [
+    {
+      "name": "single-chapter-one-edit-restores-chain[0]",
+      "editedChapters": [
+        {
+          "bookId": "bk1",
+          "chapterNumber": 3,
+          "editCount": 1
+        }
+      ],
+      "chains": {
+        "bk1:0003": [
+          {
+            "id": "1700000000000_agent_c"
+          },
+          {
+            "id": "1699999999000_agent_b"
+          },
+          {
+            "id": "1699999998000_agent_a"
+          }
+        ]
+      },
+      "expected": {
+        "actions": [
+          {
+            "bookId": "bk1",
+            "chapterNumber": 3,
+            "action": "restore",
+            "versionId": "1700000000000_agent_c"
+          }
+        ],
+        "restoreCount": 1,
+        "skipCount": 0
+      }
+    },
+    {
+      "name": "two-chapters-two-edits-each",
+      "editedChapters": [
+        {
+          "bookId": "bk1",
+          "chapterNumber": 1,
+          "editCount": 2
+        },
+        {
+          "bookId": "bk1",
+          "chapterNumber": 2,
+          "editCount": 2
+        }
+      ],
+      "chains": {
+        "bk1:0001": [
+          {
+            "id": "v5"
+          },
+          {
+            "id": "v4"
+          },
+          {
+            "id": "v3"
+          },
+          {
+            "id": "v2"
+          },
+          {
+            "id": "v1"
+          }
+        ],
+        "bk1:0002": [
+          {
+            "id": "w4"
+          },
+          {
+            "id": "w3"
+          },
+          {
+            "id": "w2"
+          },
+          {
+            "id": "w1"
+          }
+        ]
+      },
+      "expected": {
+        "actions": [
+          {
+            "bookId": "bk1",
+            "chapterNumber": 1,
+            "action": "restore",
+            "versionId": "v4"
+          },
+          {
+            "bookId": "bk1",
+            "chapterNumber": 2,
+            "action": "restore",
+            "versionId": "w3"
+          }
+        ],
+        "restoreCount": 2,
+        "skipCount": 0
+      }
+    },
+    {
+      "name": "chain-shorter-than-edit-count-skips-pruned",
+      "editedChapters": [
+        {
+          "bookId": "bk2",
+          "chapterNumber": 7,
+          "editCount": 3
+        }
+      ],
+      "chains": {
+        "bk2:0007": [
+          {
+            "id": "p2"
+          },
+          {
+            "id": "p1"
+          }
+        ]
+      },
+      "expected": {
+        "actions": [
+          {
+            "bookId": "bk2",
+            "chapterNumber": 7,
+            "action": "skip",
+            "reason": "version-pruned"
+          }
+        ],
+        "restoreCount": 0,
+        "skipCount": 1
+      }
+    },
+    {
+      "name": "no-chain-key-skips-no-versions",
+      "editedChapters": [
+        {
+          "bookId": "bk3",
+          "chapterNumber": 1,
+          "editCount": 1
+        }
+      ],
+      "chains": {},
+      "expected": {
+        "actions": [
+          {
+            "bookId": "bk3",
+            "chapterNumber": 1,
+            "action": "skip",
+            "reason": "no-versions"
+          }
+        ],
+        "restoreCount": 0,
+        "skipCount": 1
+      }
+    },
+    {
+      "name": "exactly-equal-chain-equals-edit-count-restores-last",
+      "editedChapters": [
+        {
+          "bookId": "bk4",
+          "chapterNumber": 9,
+          "editCount": 1
+        }
+      ],
+      "chains": {
+        "bk4:0009": [
+          {
+            "id": "only"
+          }
+        ]
+      },
+      "expected": {
+        "actions": [
+          {
+            "bookId": "bk4",
+            "chapterNumber": 9,
+            "action": "restore",
+            "versionId": "only"
+          }
+        ],
+        "restoreCount": 1,
+        "skipCount": 0
+      }
+    },
+    {
+      "name": "edit-count-zero-is-param-error",
+      "editedChapters": [
+        {
+          "bookId": "bk1",
+          "chapterNumber": 3,
+          "editCount": 0
+        }
+      ],
+      "chains": {
+        "bk1:0003": [
+          {
+            "id": "only"
+          }
+        ]
+      },
+      "expectedError": "Invalid editCount for chapter 3: 0 (must be an integer >= 1)"
+    },
+    {
+      "name": "duplicate-chapter-is-param-error",
+      "editedChapters": [
+        {
+          "bookId": "bk1",
+          "chapterNumber": 3,
+          "editCount": 1
+        },
+        {
+          "bookId": "bk1",
+          "chapterNumber": 3,
+          "editCount": 2
+        }
+      ],
+      "chains": {},
+      "expectedError": "Duplicate edited chapter: bk1:0003"
+    }
+  ]
+}

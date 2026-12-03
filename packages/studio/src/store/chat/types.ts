@@ -210,6 +210,37 @@ export interface FailedSendRecord {
   readonly options?: SendMessageOptions;
 }
 
+// R87 批三（1765 号）：rollback-turn execute 响应形态（双腿端点契约，TS
+// 腿 = packages/studio/src/api/server.ts rollback-turn）。
+export interface RollbackTurnFileAction {
+  readonly bookId: string;
+  readonly chapterNumber: number;
+  readonly action: "restore" | "skip";
+  readonly versionId?: string;
+  readonly reason?: string;
+  readonly path?: string;
+}
+
+export interface RollbackTurnUnrestorableMutation {
+  readonly tool: string;
+  readonly reason: string;
+  readonly count: number;
+}
+
+export interface RollbackTurnResult {
+  readonly ok: boolean;
+  readonly head: number | null;
+  readonly branchCount: number;
+  readonly rolledBackTurns: number;
+  readonly touchedFiles: readonly string[];
+  readonly hasMutatingTools: boolean;
+  readonly hasUnknownMutation: boolean;
+  /** execute:true = 还原章文件数；false = 未执行（批二形态）。 */
+  readonly filesRolledBack: number | false;
+  readonly fileActions?: ReadonlyArray<RollbackTurnFileAction>;
+  readonly unrestorableMutations?: ReadonlyArray<RollbackTurnUnrestorableMutation>;
+}
+
 export interface ChatAttachmentPayload {
   readonly id: string;
   readonly filename: string;
@@ -313,6 +344,11 @@ export interface MessageActions {
   // merge 守卫会把视图留在弃用路径上）。轮进行中服务端 409、目标非法
   // 400——抛错由调用方展示。
   branchSession: (sessionId: string, toSeq: number) => Promise<{ head: number | null; branchCount: number }>;
+  // R87 聊天轮次检查点（1760 批一数据面/1762 批二端点/1765 批三文件还原）：
+  // 「回到本轮之前」= branch 撤销该轮及其后全部轮次；`execute` 形态同时把
+  // 章文件字节面从版本链写回（无法还原的改动逐条备案在
+  // unrestorableMutations）。强替重拉同 branchSession。
+  rollbackTurn: (sessionId: string, turnIndex: number) => Promise<RollbackTurnResult>;
   sendMessage: (sessionId: string, text: string, options?: SendMessageOptions) => Promise<void>;
   // 用 lastFailedSend 记录的原样参数重发上一条失败的消息；无记录或聊天轮流式中时不做任何事。
   retryLastSend: (sessionId: string) => Promise<void>;

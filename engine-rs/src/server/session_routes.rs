@@ -341,13 +341,28 @@ pub async fn branch_session(
 /// 两腿成对纪律）：聊天轮次检查点「回到本轮之前」。轮锚 = activeChain 上
 /// `request_started` 事件；回退 = branch 到该轮锚前一事件（append-only 可
 /// 切回）；触碰面/未知突变判定走 `utils::turn_rollback_plan`（1760 批一
-/// 纯函数，golden 双端同读）。文件字节面还原（章版本链写回）批三备案——
-/// `filesRolledBack` 恒 false 显式声明，不静默假装还原。
+/// 纯函数，golden 双端同读）。
+///
+/// 批三/1765 号：`execute: true` = 同时还原文件字节面（缺省 false = 批二
+/// 行为零变化）。章文件走章版本链写回（`books/<id>/chapters/.versions/`
+/// 按「本轮编辑次数」计数取改前版，见 `utils::turn_rollback_restore_plan`）；
+/// 白名单外写工具逐条降级备案（`unrestorableMutations`），未知突变工具
+/// （表外名）显式 400 不猜不执行。R61 互不干扰：还原只写章文件本体——
+/// 不 archive（链长不变）、不碰 structure-ops / chapters/.trash /
+/// story/snapshots。
 pub async fn rollback_turn_session(
     State(runtime): State<BooksRuntime>,
     AxumPath(session_id): AxumPath<String>,
     body: Bytes,
 ) -> impl IntoResponse {
+    use crate::state::chapter_filename::find_chapter_file_by_number;
+    use crate::state::chapter_workspace::{list_chapter_versions, read_chapter_version};
+    use crate::state::store::{FsStateStore, StateStore};
+    use crate::utils::turn_rollback_restore::{
+        chapter_version_chain_key, turn_rollback_restore_plan,
+    };
+    use std::collections::BTreeMap;
+
     let root = runtime.state.project_root();
     let payload: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
     let turn_index = match payload.get("turnIndex") {
@@ -362,6 +377,7 @@ pub async fn rollback_turn_session(
         )
         .into_response();
     };
+    let execute = payload.get("execute") == Some(&Value::Bool(true));
     // 忙判定：与 branch 同判据（轮进行中不回退——单请求事件整体在同一链上）。
     let task_running =
         crate::server::agent_production::find_running_task_controller(root, &session_id)
@@ -434,13 +450,206 @@ pub async fn rollback_turn_session(
         )
             .into_response();
     };
+
+    // 批三：文件字节面还原执行（先文件后会话——还原失败时会话未动）。
+    let mut file_actions: Vec<Value> = Vec::new();
+    let mut unrestorable_mutations: Vec<Value> = Vec::new();
+    let mut files_rolled_back: Value = json!(false);
+    if execute {
+        if plan.has_unknown_mutation {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "UNSUPPORTED_ROLLBACK",
+                "Rolled-back turns contain unknown mutating tools; file restore is not attempted (use execute=false to roll back the conversation only)",
+            )
+            .into_response();
+        }
+        let session_book_id =
+            crate::interaction::session_restore::derive_book_session_from_transcript(
+                root,
+                &session_id,
+            )
+            .await
+            .and_then(|session| session.book_id);
+        // 白名单章编辑工具（章版本链底座覆盖面）：replace/patch——每次执行
+        // 恰插一档「改前内容」；其余写工具逐条降级备案，不猜不执行。
+        const CHAPTER_EDIT_TOOLS: [&str; 2] = ["replace_chapter_text", "patch_chapter_text"];
+        // (bookId, chapterNumber) → editCount；BTreeMap 键序 = 双端确定性。
+        let mut per_chapter: BTreeMap<(String, u32), u64> = BTreeMap::new();
+        let mut unrestorable: BTreeMap<(String, String), u64> = BTreeMap::new();
+        for message in &messages[plan.keep_message_count as usize..] {
+            for execution in message
+                .get("toolExecutions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(tool) = execution.get("tool").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(kind) = crate::utils::mutation_kind::mutation_kind_of(tool) else {
+                    continue;
+                };
+                if kind == "ReadOnly" {
+                    continue;
+                }
+                let mut bump = |reason: &str| {
+                    *unrestorable
+                        .entry((tool.to_string(), reason.to_string()))
+                        .or_insert(0) += 1;
+                };
+                if !CHAPTER_EDIT_TOOLS.contains(&tool) {
+                    bump("no-version-chain");
+                    continue;
+                }
+                let args = execution.get("args");
+                let chapter_number = args
+                    .and_then(|a| a.get("chapterNumber"))
+                    .and_then(Value::as_u64)
+                    .filter(|v| (1..=u32::MAX as u64).contains(v));
+                let Some(chapter_number) = chapter_number else {
+                    bump("unresolvable-chapter");
+                    continue;
+                };
+                let book_id = match args.and_then(|a| a.get("bookId")).and_then(Value::as_str) {
+                    Some(value) if !value.is_empty() => value.to_string(),
+                    _ => match &session_book_id {
+                        Some(value) => value.clone(),
+                        None => {
+                            bump("no-active-book");
+                            continue;
+                        }
+                    },
+                };
+                *per_chapter
+                    .entry((book_id, chapter_number as u32))
+                    .or_insert(0) += 1;
+            }
+        }
+        // 版本链读取（list_chapter_versions 降序投影 `{id}` 列）。
+        let mut chains = serde_json::Map::new();
+        for (book_id, chapter_number) in per_chapter.keys() {
+            let book_dir = runtime.state.book_dir(book_id);
+            let versions = list_chapter_versions(
+                &FsStateStore,
+                book_dir.to_string_lossy().as_ref(),
+                *chapter_number,
+            )
+            .await
+            .unwrap_or_default();
+            chains.insert(
+                chapter_version_chain_key(book_id, *chapter_number),
+                json!(versions
+                    .iter()
+                    .map(|version| json!({ "id": version.id }))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        let edited_chapters: Vec<Value> = per_chapter
+            .iter()
+            .map(|((book_id, chapter_number), edit_count)| {
+                json!({
+                    "bookId": book_id,
+                    "chapterNumber": chapter_number,
+                    "editCount": edit_count,
+                })
+            })
+            .collect();
+        let chains_value = Value::Object(chains);
+        let Ok(restore_plan) = turn_rollback_restore_plan(&edited_chapters, &chains_value) else {
+            // 纯函数参数错误在聚合面已排除（editCount ≥1、同章去重）——
+            // 到达此处=防御性兜底，显式 400 不静默。
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "UNSUPPORTED_ROLLBACK",
+                "Restore plan rejected the aggregated edit set",
+            )
+            .into_response();
+        };
+        let mut restored: u64 = 0;
+        for action in &restore_plan.actions {
+            if action.action != "restore" {
+                file_actions.push(serde_json::to_value(action).unwrap_or(json!({})));
+                continue;
+            }
+            let Some(version_id) = action.version_id.clone() else {
+                continue;
+            };
+            let book_dir = runtime.state.book_dir(&action.book_id);
+            let chapters_dir = book_dir.join("chapters");
+            let entries = FsStateStore
+                .list_dir(chapters_dir.to_string_lossy().as_ref())
+                .await
+                .unwrap_or_default();
+            let Some(chapter_file) = find_chapter_file_by_number(&entries, action.chapter_number)
+            else {
+                file_actions.push(json!({
+                    "bookId": action.book_id,
+                    "chapterNumber": action.chapter_number,
+                    "action": "skip",
+                    "reason": "chapter-file-missing",
+                }));
+                continue;
+            };
+            let content = match read_chapter_version(
+                &FsStateStore,
+                book_dir.to_string_lossy().as_ref(),
+                action.chapter_number,
+                &version_id,
+            )
+            .await
+            {
+                Ok(content) => content,
+                Err(_) => {
+                    file_actions.push(json!({
+                        "bookId": action.book_id,
+                        "chapterNumber": action.chapter_number,
+                        "action": "skip",
+                        "reason": "chapter-file-missing",
+                    }));
+                    continue;
+                }
+            };
+            // R61 互不干扰：直接写回章文件本体——不 archive_chapter_version
+            // （链长不变是 R61「最近一笔 structure 永不清除」判定面前提），
+            // 不碰 structure-ops / chapters/.trash / story/snapshots。
+            let chapter_path = chapters_dir.join(&chapter_file);
+            let write = FsStateStore
+                .write_string(chapter_path.to_string_lossy().as_ref(), &content)
+                .await;
+            if write.is_err() {
+                file_actions.push(json!({
+                    "bookId": action.book_id,
+                    "chapterNumber": action.chapter_number,
+                    "action": "skip",
+                    "reason": "chapter-file-missing",
+                }));
+                continue;
+            }
+            restored += 1;
+            file_actions.push(json!({
+                "bookId": action.book_id,
+                "chapterNumber": action.chapter_number,
+                "action": "restore",
+                "versionId": version_id,
+                "path": format!("books/{}/chapters/{chapter_file}", action.book_id),
+            }));
+        }
+        unrestorable_mutations = unrestorable
+            .iter()
+            .map(
+                |((tool, reason), count)| json!({ "tool": tool, "reason": reason, "count": count }),
+            )
+            .collect();
+        files_rolled_back = json!(restored);
+    }
+
     // 会话回退 = branch 到该轮 request_started 之前（新 head = 锚前一事件；
     // 该轮及其后事件全部弃链，append-only 可再切回）。
     let raw_to_seq = turn_anchors[turn_index_usize.unwrap()].saturating_sub(1);
     match branch_book_session(root, &session_id, Some(raw_to_seq)).await {
-        Ok(result) => (
-            StatusCode::OK,
-            Json(json!({
+        Ok(result) => {
+            let mut response = json!({
                 "ok": true,
                 "head": result.head,
                 "branchCount": result.branch_count,
@@ -448,11 +657,17 @@ pub async fn rollback_turn_session(
                 "touchedFiles": plan.touched_files,
                 "hasMutatingTools": plan.has_mutating_tools,
                 "hasUnknownMutation": plan.has_unknown_mutation,
-                "filesRolledBack": false,
-                "filesNote": "文件字节面还原（章版本链写回）在批三端点面；本响应仅列出受影响改动。",
-            })),
-        )
-            .into_response(),
+                "filesRolledBack": files_rolled_back,
+            });
+            if execute {
+                response["fileActions"] = json!(file_actions);
+                response["unrestorableMutations"] = json!(unrestorable_mutations);
+            } else {
+                response["filesNote"] =
+                    json!("文件字节面还原未执行（execute 未开启）；本响应仅列出受影响改动。");
+            }
+            (StatusCode::OK, Json(response)).into_response()
+        }
         Err(BranchBookSessionError::SessionMissing) => not_found().into_response(),
         Err(BranchBookSessionError::InvalidTarget(target)) => api_error(
             StatusCode::BAD_REQUEST,

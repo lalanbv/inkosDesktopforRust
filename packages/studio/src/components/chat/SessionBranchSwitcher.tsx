@@ -1,8 +1,12 @@
 import { useCallback, useState } from "react";
-import { GitBranch, History, Loader2 } from "lucide-react";
+import { GitBranch, History, Loader2, RotateCcw } from "lucide-react";
 import { fetchJson } from "../../hooks/use-api";
 import { useChatStore } from "../../store/chat";
-import type { SessionBranchPoint, SessionBranchPointsResponse } from "../../store/chat/types";
+import type {
+  RollbackTurnResult,
+  SessionBranchPoint,
+  SessionBranchPointsResponse,
+} from "../../store/chat/types";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { getAppLanguage, tr } from "../../lib/app-language";
 import { formatRelativeTime } from "../../lib/intl-format";
@@ -38,6 +42,7 @@ export function SessionBranchSwitcher({
   readonly isZh: boolean;
 }) {
   const branchSession = useChatStore((s) => s.branchSession);
+  const rollbackTurn = useChatStore((s) => s.rollbackTurn);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -46,6 +51,16 @@ export function SessionBranchSwitcher({
   const [confirmTarget, setConfirmTarget] = useState<SessionBranchPoint | null>(null);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // R87 批三（1765 号）：「回到本轮之前」含文件字节面还原——独立确认态与
+  // 结果备案（还原数/降级清单），与「仅切分支」互不混用。
+  const [rollbackTarget, setRollbackTarget] = useState<SessionBranchPoint | null>(null);
+  const [rolling, setRolling] = useState(false);
+  const [rollbackNotice, setRollbackNotice] = useState<string | null>(null);
+
+  // 显示轮号 k（1 基，降序条目）→ turnIndex = k-1（0 基轮锚序：撤销该轮
+  // 及其后全部轮次）。
+  const turnIndexOf = (point: SessionBranchPoint): number =>
+    Math.max(0, points.findIndex((candidate) => candidate.seq === point.seq));
 
   const loadPoints = useCallback(async (targetId: string) => {
     setLoading(true);
@@ -86,6 +101,55 @@ export function SessionBranchSwitcher({
       setConfirmTarget(null);
     } finally {
       setSwitching(false);
+    }
+  };
+
+  // R87 批三：「回到本轮之前（含文件还原）」——rollback-turn execute:true。
+  // 成功后强替重拉已在 store action 内完成；面板重拉分支点并展示文件面备案。
+  const formatRollbackNotice = (result: RollbackTurnResult, isZh: boolean): string => {
+    if (result.filesRolledBack === false) {
+      return isZh ? "已回到该轮之前（对话）。" : "Rolled back (conversation only).";
+    }
+    const base = isZh
+      ? `已回到该轮之前：还原 ${result.filesRolledBack} 个章文件。`
+      : `Rolled back: restored ${result.filesRolledBack} chapter file(s).`;
+    const skips = (result.fileActions ?? []).filter((action) => action.action === "skip");
+    const unrestorable = result.unrestorableMutations ?? [];
+    const parts: string[] = [];
+    if (skips.length > 0) {
+      const skipText = skips
+        .map((action) => (
+          action.reason === "no-versions"
+            ? (isZh ? `第${action.chapterNumber}章无版本可还原` : `ch.${action.chapterNumber} no versions`)
+            : (isZh ? `第${action.chapterNumber}章${action.reason}` : `ch.${action.chapterNumber} ${action.reason}`)
+        ))
+        .join(isZh ? "、" : ", ");
+      parts.push(isZh ? `未还原：${skipText}` : `not restored: ${skipText}`);
+    }
+    if (unrestorable.length > 0) {
+      const unrestorableText = unrestorable
+        .map((item) => `${item.tool}×${item.count}`)
+        .join(isZh ? "、" : ", ");
+      parts.push(isZh ? `无版本链改动（未还原）：${unrestorableText}` : `no version chain (not restored): ${unrestorableText}`);
+    }
+    return parts.length === 0 ? base : `${base}${isZh ? "；" : "; "}${parts.join(isZh ? "；" : "; ")}`;
+  };
+
+  const handleConfirmRollback = async () => {
+    if (!sessionId || !rollbackTarget) return;
+    setRolling(true);
+    setError(null);
+    setRollbackNotice(null);
+    try {
+      const result = await rollbackTurn(sessionId, turnIndexOf(rollbackTarget));
+      setRollbackNotice(formatRollbackNotice(result, isZh));
+      setRollbackTarget(null);
+      await loadPoints(sessionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setRollbackTarget(null);
+    } finally {
+      setRolling(false);
     }
   };
 
@@ -148,48 +212,70 @@ export function SessionBranchSwitcher({
               points.map((point, index) => {
                 const isCurrent = point.seq === currentSeq;
                 return (
-                  <button
+                  <div
                     key={point.seq}
-                    type="button"
-                    data-slot="session-branch-point"
-                    disabled={isCurrent || switching}
-                    onClick={() => setConfirmTarget(point)}
-                    className={`w-full rounded-xl border px-3 py-2 text-left transition-all ${
+                    className={`rounded-xl border transition-all ${
                       isCurrent
                         ? "border-primary/40 bg-primary/5"
                         : "border-transparent hover:border-primary/30 hover:bg-secondary/35"
-                    } disabled:cursor-default`}
+                    }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-foreground">
-                        {isZh ? `第 ${points.length - index} 轮` : `Round ${points.length - index}`}
-                      </span>
-                      {isCurrent ? (
-                        <span
-                          data-slot="session-branch-current"
-                          className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-primary"
-                        >
-                          {isZh ? "当前" : "current"}
+                    <button
+                      type="button"
+                      data-slot="session-branch-point"
+                      disabled={isCurrent || switching}
+                      onClick={() => setConfirmTarget(point)}
+                      className="w-full rounded-xl px-3 py-2 text-left disabled:cursor-default"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-foreground">
+                          {isZh ? `第 ${points.length - index} 轮` : `Round ${points.length - index}`}
                         </span>
-                      ) : !point.onActiveChain ? (
-                        <span
-                          data-slot="session-branch-abandoned"
-                          className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                        >
-                          {isZh ? "已弃用分支" : "abandoned"}
+                        {isCurrent ? (
+                          <span
+                            data-slot="session-branch-current"
+                            className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-primary"
+                          >
+                            {isZh ? "当前" : "current"}
+                          </span>
+                        ) : !point.onActiveChain ? (
+                          <span
+                            data-slot="session-branch-abandoned"
+                            className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                          >
+                            {isZh ? "已弃用分支" : "abandoned"}
+                          </span>
+                        ) : null}
+                        <span className="ml-auto shrink-0 text-[11px] text-foreground/70">
+                          {formatRelative(point.timestamp)}
                         </span>
-                      ) : null}
-                      <span className="ml-auto shrink-0 text-[11px] text-foreground/70">
-                        {formatRelative(point.timestamp)}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate text-xs leading-5 text-muted-foreground">
-                      {previewText(point, isZh)}
-                    </p>
-                  </button>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs leading-5 text-muted-foreground">
+                        {previewText(point, isZh)}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      data-slot="session-rollback-turn"
+                      disabled={rolling || switching}
+                      onClick={() => setRollbackTarget(point)}
+                      title={isZh
+                        ? "撤销该轮及其后的对话，并把章文件字节面还原到该轮之前（章版本链写回；无法还原的改动会逐条列出）"
+                        : "Revoke this round and later ones; restore chapter files to their state before it (via the version chain; unrestorable changes are listed)"}
+                      className="mx-3 mb-2 flex items-center gap-1 rounded-lg bg-secondary/50 px-2 py-1 text-[11px] font-medium text-foreground/70 transition-colors hover:bg-primary/10 hover:text-primary disabled:opacity-40"
+                    >
+                      <RotateCcw size={11} />
+                      {isZh ? `回到第 ${points.length - index} 轮之前（含文件还原）` : `Restore files to before round ${points.length - index}`}
+                    </button>
+                  </div>
                 );
               })
             )}
+            {rollbackNotice ? (
+              <div className="mt-1 rounded-xl bg-primary/10 px-3 py-2 text-xs text-primary" data-slot="session-rollback-notice">
+                {rollbackNotice}
+              </div>
+            ) : null}
             {error ? (
               <div className="mt-1 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive" data-slot="session-branch-error">
                 {error}
@@ -213,6 +299,22 @@ export function SessionBranchSwitcher({
         cancelLabel={isZh ? "取消" : "Cancel"}
         onConfirm={() => void handleConfirmSwitch()}
         onCancel={() => { if (!switching) setConfirmTarget(null); }}
+      />
+
+      <ConfirmDialog
+        open={rollbackTarget !== null}
+        title={isZh ? "回到本轮之前（含文件还原）" : "Restore to before this round (with files)"}
+        message={
+          rollbackTarget
+            ? (isZh
+              ? `撤销第 ${points.findIndex((candidate) => candidate.seq === rollbackTarget.seq) + 1} 轮及其后的全部对话（不删除、可切回），并把章文件字节面还原到该轮之前：章文件从版本链写回；无版本可还原的改动会逐条列出、不会静默跳过。`
+              : `Revoke round ${points.findIndex((candidate) => candidate.seq === rollbackTarget.seq) + 1} and later (kept, switchable), and restore chapter files to their state before it: chapters are written back from the version chain; unrestorable changes are listed explicitly.`)
+            : ""
+        }
+        confirmLabel={isZh ? "回退并还原文件" : "Roll back and restore"}
+        cancelLabel={isZh ? "取消" : "Cancel"}
+        onConfirm={() => void handleConfirmRollback()}
+        onCancel={() => { if (!rolling) setRollbackTarget(null); }}
       />
     </div>
   );

@@ -6,6 +6,7 @@ import type {
   ChatSessionKind,
   ChatStore,
   MessageActions,
+  RollbackTurnResult,
   SendMessageOptions,
   SessionResponse,
   SessionSummary,
@@ -555,6 +556,22 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     );
     await get().loadSessionDetail(sessionId, { forceReplace: true });
     return { head: result.head, branchCount: result.branchCount };
+  },
+
+  rollbackTurn: async (sessionId, turnIndex) => {
+    // R87 批三（1765 号）：「回到本轮之前」含文件字节面还原（execute:true）。
+    // 会话回退面与 branchSession 同底座（branch_moved append-only），强替
+    // 重拉同款；文件面 = 章版本链写回，降级备案在 unrestorableMutations。
+    const result = await fetchJson<RollbackTurnResult>(
+      `/sessions/${encodeURIComponent(sessionId)}/rollback-turn`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ turnIndex, execute: true }),
+      },
+    );
+    await get().loadSessionDetail(sessionId, { forceReplace: true });
+    return result;
   },
 
   sendMessage: async (sessionId, text, options?: SendMessageOptions) => {

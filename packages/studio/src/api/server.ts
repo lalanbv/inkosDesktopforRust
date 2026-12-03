@@ -8283,15 +8283,23 @@ function yamlScalar(value: unknown): string {
   // 会话回退 = R36 branch 底座复用（branch_moved append-only，弃用路径可切
   // 回）；轮锚 = activeChain 上 `request_started` 事件（一轮提交的起点）。
   // touchedFiles 仅**列出**受影响改动（施工图风险对策「回退前列出受影响的
-  // 改动」）；文件字节面还原（章版本链写回）留批三——filesRolledBack 恒
-  // false 显式备案，不静默假装还原。
+  // 改动」）。
+  // 批三/1765 号：`execute: true` = 同时还原文件字节面（缺省 false = 批二
+  // 行为零变化）。章文件走章版本链写回（.versions 按「本轮编辑次数」计数
+  // 取改前版，见 turnRollbackRestorePlan）；白名单外写工具逐条降级备案
+  // （unrestorableMutations），未知突变工具（表外名）显式 400 不猜不执行。
+  // R61 互不干扰：还原只写章文件本体——不 archive（链长不变）、不碰
+  // structure-ops / chapters/.trash / story/snapshots。
   app.post("/api/v1/sessions/:sessionId/rollback-turn", async (c) => {
     const sessionId = c.req.param("sessionId");
-    const body = await c.req.json<{ turnIndex?: unknown }>().catch(() => ({}) as { turnIndex?: unknown });
+    const body = await c.req.json<{ turnIndex?: unknown; execute?: unknown }>().catch(
+      () => ({}) as { turnIndex?: unknown; execute?: unknown },
+    );
     const turnIndex = body.turnIndex;
     if (typeof turnIndex !== "number" || !Number.isInteger(turnIndex) || turnIndex < 0) {
       throw new ApiError(400, "INVALID_TURN_INDEX", "turnIndex must be a non-negative integer");
     }
+    const execute = body.execute === true;
     // 忙判定：与 branch 同判据（轮进行中不回退——单请求事件整体在同一链上）。
     if (chatRequests.has(sessionId)) {
       throw new ApiError(409, "SESSION_BUSY", "Session has an in-flight request; abort it before rolling back");
@@ -8329,6 +8337,116 @@ function yamlScalar(value: unknown): string {
     if (!plan) {
       return c.json({ error: { code: "TURN_NOT_FOUND", message: `turnIndex ${turnIndex} out of range (${turnAnchors.length} turns)` } }, 404);
     }
+
+    // 批三：文件字节面还原执行（先文件后会话——还原失败时会话未动）。
+    type RollbackFileAction = {
+      bookId: string;
+      chapterNumber: number;
+      action: "restore" | "skip";
+      versionId?: string;
+      reason?: string;
+      path?: string;
+    };
+    let fileActions: RollbackFileAction[] = [];
+    let unrestorableMutations: ReadonlyArray<{ tool: string; reason: string; count: number }> = [];
+    let filesRolledBack: number | false = false;
+    if (execute) {
+      if (plan.hasUnknownMutation) {
+        throw new ApiError(
+          400,
+          "UNSUPPORTED_ROLLBACK",
+          "Rolled-back turns contain unknown mutating tools; file restore is not attempted (use execute=false to roll back the conversation only)",
+        );
+      }
+      // 会话绑定书（缺省 activeBookId 补全源）。derive 对损坏/简化 transcript
+      // 会抛 schema 校验错（1763 同族纪律：损坏数据降级不炸端点）——失败按
+      // 无绑定书处理（工具 args 缺 bookId 时逐条 no-active-book 备案）。
+      const session = await core.deriveBookSessionFromTranscript(root, sessionId).catch(() => null);
+      const sessionBookId = session?.bookId ?? null;
+      // 白名单章编辑工具（章版本链底座覆盖面）：replace/patch——每次执行
+      // 恰插一档「改前内容」；其余写工具（delete 走 .trash 复合回滚、
+      // write_truth_file 真值文件无版本链、import 新增章无改前版等）逐条
+      // 降级备案，不猜不执行。
+      const chapterEditTools = new Set(["replace_chapter_text", "patch_chapter_text"]);
+      const perChapter = new Map<string, { bookId: string; chapterNumber: number; editCount: number }>();
+      const unrestorable = new Map<string, { tool: string; reason: string; count: number }>();
+      const bump = (tool: string, reason: string) => {
+        const key = `${tool}:${reason}`;
+        const found = unrestorable.get(key);
+        if (found) found.count += 1;
+        else unrestorable.set(key, { tool, reason, count: 1 });
+      };
+      for (const message of messages.slice(plan.keepMessageCount)) {
+        for (const execution of message.toolExecutions) {
+          const kind = core.mutationKindOf(execution.tool);
+          if (kind === null || kind === "ReadOnly") continue;
+          if (!chapterEditTools.has(execution.tool)) {
+            bump(execution.tool, "no-version-chain");
+            continue;
+          }
+          const args = execution.args as { chapterNumber?: unknown; bookId?: unknown } | undefined;
+          const chapterNumber = args?.chapterNumber;
+          if (typeof chapterNumber !== "number" || !Number.isInteger(chapterNumber) || chapterNumber < 1) {
+            bump(execution.tool, "unresolvable-chapter");
+            continue;
+          }
+          const bookId = typeof args?.bookId === "string" && args.bookId.length > 0 ? args.bookId : sessionBookId;
+          if (!bookId) {
+            bump(execution.tool, "no-active-book");
+            continue;
+          }
+          const key = `${bookId}:${chapterNumber}`;
+          const entry = perChapter.get(key) ?? { bookId, chapterNumber, editCount: 0 };
+          entry.editCount += 1;
+          perChapter.set(key, entry);
+        }
+      }
+      const state = new StateManager(root);
+      const chains: Record<string, ReadonlyArray<{ id: string }>> = {};
+      for (const entry of perChapter.values()) {
+        const versions = await core.listChapterVersions(state.bookDir(entry.bookId), entry.chapterNumber);
+        chains[core.chapterVersionChainKey(entry.bookId, entry.chapterNumber)] = versions.map((version) => ({
+          id: version.id,
+        }));
+      }
+      const restorePlan = core.turnRollbackRestorePlan({ editedChapters: [...perChapter.values()], chains });
+      let restored = 0;
+      for (const action of restorePlan.actions) {
+        if (action.action !== "restore") {
+          fileActions.push({ ...action });
+          continue;
+        }
+        const bookDir = state.bookDir(action.bookId);
+        const chaptersDir = join(bookDir, "chapters");
+        const entries = await readdir(chaptersDir).catch(() => [] as string[]);
+        const chapterFile = core.findChapterFileByNumber(entries, action.chapterNumber);
+        if (!chapterFile) {
+          fileActions.push({
+            bookId: action.bookId,
+            chapterNumber: action.chapterNumber,
+            action: "skip",
+            reason: "chapter-file-missing",
+          });
+          continue;
+        }
+        const content = await core.readChapterVersion(bookDir, action.chapterNumber, action.versionId!);
+        // R61 互不干扰：直接写回章文件本体——不 archiveChapterVersion（链
+        // 长不变是 R61「最近一笔 structure 永不清除」判定面前提），不碰
+        // structure-ops / chapters/.trash / story/snapshots。
+        await writeTextAtomic(join(chaptersDir, chapterFile), content);
+        restored += 1;
+        fileActions.push({
+          bookId: action.bookId,
+          chapterNumber: action.chapterNumber,
+          action: "restore",
+          versionId: action.versionId,
+          path: `works/${action.bookId}/source/chapters/${chapterFile}`,
+        });
+      }
+      unrestorableMutations = [...unrestorable.values()];
+      filesRolledBack = restored;
+    }
+
     // 会话回退 = branch 到该轮 request_started 之前（新 head = 锚前一事件；
     // 该轮及其后事件全部弃链，append-only 可再切回）。
     const rawToSeq = turnAnchors[turnIndex]!.seq - 1;
@@ -8350,8 +8468,10 @@ function yamlScalar(value: unknown): string {
       touchedFiles: plan.touchedFiles,
       hasMutatingTools: plan.hasMutatingTools,
       hasUnknownMutation: plan.hasUnknownMutation,
-      filesRolledBack: false,
-      filesNote: "文件字节面还原（章版本链写回）在批三端点面；本响应仅列出受影响改动。",
+      filesRolledBack,
+      ...(execute
+        ? { fileActions, unrestorableMutations }
+        : { filesNote: "文件字节面还原未执行（execute 未开启）；本响应仅列出受影响改动。" }),
     });
   });
 

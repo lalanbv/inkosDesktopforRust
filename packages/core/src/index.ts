@@ -372,6 +372,14 @@ export {
   type RollbackTurnMessage,
   type TurnRollbackPlan,
 } from "./utils/turn-rollback.js";
+export {
+  chapterVersionChainKey,
+  turnRollbackRestorePlan,
+  TurnRollbackRestoreParamsError,
+  type TurnRollbackRestoreAction,
+  type TurnRollbackRestoreChapter,
+  type TurnRollbackRestorePlan,
+} from "./utils/turn-rollback-restore.js";
 export { toPosixPath } from "./utils/posix-path.js";
 export {
   ActionSourceSchema,

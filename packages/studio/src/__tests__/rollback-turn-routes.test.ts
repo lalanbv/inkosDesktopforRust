@@ -1,9 +1,14 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createStudioServer } from "../api/server.js";
-import { transcriptPath } from "@actalk/inkos-core";
+import {
+  archiveChapterVersion,
+  listChapterVersions,
+  transcriptPath,
+  writeTextAtomic,
+} from "@actalk/inkos-core";
 
 /**
  * R87 批二：聊天轮次检查点「回到本轮之前」端点（1760 数据面 + 1762 端点接线；
@@ -137,5 +142,238 @@ describe("session rollback-turn route (R87 批二)", () => {
     expect(body.rolledBackTurns).toBe(2);
     expect(body.touchedFiles).toEqual(["chapters/0001_风起.md"]);
     expect(body.hasMutatingTools).toBe(true);
+  });
+});
+
+/**
+ * R87 批三/1765 号：execute:true 文件字节面还原活体——施工图验收场景
+ * 「一轮改三章 → 回退 → 三章逐字节还原」。落盘面 = 章版本链
+ * works/<id>/source/chapters/.versions/<NNNN>/（archiveChapterVersion 每次
+ * 编辑恰存一档「改前内容」）；还原判定 = 链长计数（turnRollbackRestorePlan）；
+ * R61 互不干扰 = 还原后链长不变（不插档）。
+ */
+describe("session rollback-turn execute:true (R87 批三 文件还原活体)", () => {
+  const BOOK = "bkrestore";
+  const CHAPTERS: ReadonlyArray<{ readonly number: number; readonly file: string; readonly before: string; readonly after: string }> = [
+    { number: 1, file: "0001_风起.md", before: "第一章改前正文。", after: "第一章被本轮改写。结尾不同。" },
+    { number: 2, file: "0002_云涌.md", before: "第二章改前正文。", after: "第二章被本轮改写。" },
+    { number: 3, file: "0003_雷鸣.md", before: "第三章改前正文。", after: "第三章被本轮改写。" },
+  ];
+  let root: string;
+  const SESSION = "sess-rollback-execute";
+  let sourceDir: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "rollback-turn-exec-"));
+    // 章文件 + 改前版本档（模拟既有书在轮内被编辑一次的落盘效果：每次编辑
+    // 先 archive 改前内容、再覆写章文件本体——edit-controller 同序）。
+    sourceDir = join(root, "works", BOOK, "source");
+    await mkdir(join(sourceDir, "chapters"), { recursive: true });
+    for (const chapter of CHAPTERS) {
+      await writeTextAtomic(join(sourceDir, "chapters", chapter.file), chapter.after);
+      await archiveChapterVersion(sourceDir, chapter.number, chapter.before, "agent", new Date(1_700_000_000_000));
+    }
+    // 会话：第 0 轮纯对话；第 1 轮 replace 三章（白名单工具、带 bookId）。
+    await mkdir(join(root, ".inkos", "sessions"), { recursive: true });
+    const base = { version: 1 as const, sessionId: SESSION };
+    const events = [
+      { ...base, type: "session_created", seq: 0, timestamp: 1_000, bookId: BOOK, title: null, createdAt: 1_000, updatedAt: 1_000 },
+      { ...base, type: "request_started", seq: 1, timestamp: 1_001, requestId: "r0", input: "先聊聊" },
+      { ...base, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "u0", parentUuid: null, role: "user", message: { text: "先聊聊" } },
+      { ...base, type: "message", seq: 3, timestamp: 1_001, requestId: "r0", uuid: "u0a", parentUuid: "u0", role: "assistant",
+        display: { completion: { status: "answered", message: "好。" } }, message: { text: "好。" } },
+      { ...base, type: "request_committed", seq: 4, timestamp: 1_002, requestId: "r0" },
+      { ...base, type: "request_started", seq: 5, timestamp: 1_003, requestId: "r1", input: "改三章" },
+      { ...base, type: "message", seq: 6, timestamp: 1_003, requestId: "r1", uuid: "u1", parentUuid: "u0a", role: "user", message: { text: "改三章" } },
+      { ...base, type: "message", seq: 7, timestamp: 1_003, requestId: "r1", uuid: "u1a", parentUuid: "u1", role: "assistant",
+        display: {
+          completion: { status: "delivered", message: "改好了。" },
+          toolExecutions: CHAPTERS.map((chapter, executionIndex) => ({
+            id: `te1-${executionIndex}`,
+            tool: "replace_chapter_text",
+            label: `replace 第${chapter.number}章`,
+            status: "completed" as const,
+            args: { bookId: BOOK, chapterNumber: chapter.number, fullText: chapter.after },
+            result: "ok",
+            startedAt: 1_003,
+            completedAt: 1_004,
+          })),
+        }, message: { text: "改好了。" } },
+      { ...base, type: "request_committed", seq: 8, timestamp: 1_004, requestId: "r1" },
+    ];
+    await writeFile(
+      transcriptPath(root, SESSION),
+      events.map((e) => JSON.stringify(e)).join("\n") + "\n",
+      "utf-8",
+    );
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("验收活体：一轮改三章 execute:true 回退后三章逐字节还原，且版本链长度不变（R61 互不干扰）", async () => {
+    const app = createStudioServer({} as never, root);
+    const rolled = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 1, execute: true }),
+    });
+    expect(rolled.status).toBe(200);
+    const body = await rolled.json() as {
+      ok: boolean; head: number | null; rolledBackTurns: number;
+      filesRolledBack: number; filesNote?: string;
+      fileActions: ReadonlyArray<{ bookId: string; chapterNumber: number; action: string; versionId?: string; reason?: string; path?: string }>;
+      unrestorableMutations: ReadonlyArray<{ tool: string; reason: string; count: number }>;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.rolledBackTurns).toBe(1);
+    expect(body.filesRolledBack).toBe(3);
+    expect(body.fileActions).toHaveLength(3);
+    for (const [index, action] of body.fileActions.entries()) {
+      expect(action.bookId).toBe(BOOK);
+      expect(action.chapterNumber).toBe(CHAPTERS[index]!.number);
+      expect(action.action).toBe("restore");
+      expect(action.versionId).toMatch(/_agent_/);
+      expect(action.path).toBe(`works/${BOOK}/source/chapters/${CHAPTERS[index]!.file}`);
+    }
+    expect(body.unrestorableMutations).toEqual([]);
+
+    // 验收核心：三章逐字节还原 = 改前正文。
+    for (const chapter of CHAPTERS) {
+      const content = await readFile(join(sourceDir, "chapters", chapter.file), "utf-8");
+      expect(content, `第 ${chapter.number} 章字节面`).toBe(chapter.before);
+    }
+
+    // R61 互不干扰：还原不插档——每章版本链长度不变（仍各 1 条）。
+    for (const chapter of CHAPTERS) {
+      const versions = await listChapterVersions(sourceDir, chapter.number);
+      expect(versions, `第 ${chapter.number} 章版本链`).toHaveLength(1);
+      expect(versions[0]!.source).toBe("agent");
+    }
+
+    // 会话面：回退生效（head = 第 0 轮 committed）。
+    const after = await app.request(`/api/v1/sessions/${SESSION}`);
+    const derived = ((await after.json()) as { session: { head: unknown } }).session;
+    expect(derived.head).toBe(4);
+  });
+
+  it("execute 缺省（批二契约零变化）与白名单外工具逐条降级、未知突变工具 400 不执行", async () => {
+    // ① execute 缺省：filesRolledBack 恒 false + filesNote，文件面零触碰。
+    const app = createStudioServer({} as never, root);
+    const plain = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 1 }),
+    });
+    expect(plain.status).toBe(200);
+    const plainBody = await plain.json() as { filesRolledBack: boolean; filesNote?: string; fileActions?: unknown };
+    expect(plainBody.filesRolledBack).toBe(false);
+    expect(typeof plainBody.filesNote).toBe("string");
+    expect(plainBody.fileActions).toBeUndefined();
+    const untouched = await readFile(join(sourceDir, "chapters", CHAPTERS[0]!.file), "utf-8");
+    expect(untouched).toBe(CHAPTERS[0]!.after);
+
+    // ② 白名单外写工具：降级备案不执行（write_truth_file 无版本链）。
+    const mixedBase = { version: 1 as const, sessionId: "sess-rollback-mixed" };
+    const mixedEvents = [
+      { ...mixedBase, type: "session_created", seq: 0, timestamp: 1_000, bookId: BOOK, title: null, createdAt: 1_000, updatedAt: 1_000 },
+      { ...mixedBase, type: "request_started", seq: 1, timestamp: 1_001, requestId: "r0", input: "改一章加真值" },
+      { ...mixedBase, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "v0", parentUuid: null, role: "user", message: { text: "改一章加真值" } },
+      { ...mixedBase, type: "message", seq: 3, timestamp: 1_001, requestId: "r0", uuid: "v0a", parentUuid: "v0", role: "assistant",
+        display: {
+          completion: { status: "delivered", message: "完成。" },
+          toolExecutions: [
+            { id: "te0-0", tool: "replace_chapter_text", label: "replace 第1章", status: "completed" as const, args: { bookId: BOOK, chapterNumber: 1, fullText: "x" }, result: "ok", startedAt: 1_001, completedAt: 1_002 },
+            { id: "te0-1", tool: "write_truth_file", label: "write 真值", status: "completed" as const, args: { bookId: BOOK, fileName: "current_focus.md", content: "新焦点" }, result: "ok", startedAt: 1_001, completedAt: 1_002 },
+          ],
+        }, message: { text: "完成。" } },
+      { ...mixedBase, type: "request_committed", seq: 4, timestamp: 1_002, requestId: "r0" },
+    ];
+    await writeFile(transcriptPath(root, "sess-rollback-mixed"), mixedEvents.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf-8");
+    const mixed = await app.request("/api/v1/sessions/sess-rollback-mixed/rollback-turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 0, execute: true }),
+    });
+    expect(mixed.status).toBe(200);
+    const mixedBody = await mixed.json() as {
+      filesRolledBack: number;
+      fileActions: ReadonlyArray<{ chapterNumber: number; action: string; versionId?: string; reason?: string }>;
+      unrestorableMutations: ReadonlyArray<{ tool: string; reason: string; count: number }>;
+    };
+    expect(mixedBody.filesRolledBack).toBe(1);
+    expect(mixedBody.fileActions).toEqual([
+      { bookId: BOOK, chapterNumber: 1, action: "restore", versionId: expect.stringMatching(/_agent_/), path: `works/${BOOK}/source/chapters/${CHAPTERS[0]!.file}` },
+    ]);
+    expect(mixedBody.unrestorableMutations).toEqual([
+      { tool: "write_truth_file", reason: "no-version-chain", count: 1 },
+    ]);
+
+    // ③ 未知突变工具（表外名）：400 UNSUPPORTED_ROLLBACK——不猜不执行。
+    const unknownBase = { version: 1 as const, sessionId: "sess-rollback-unknown" };
+    const unknownEvents = [
+      { ...unknownBase, type: "session_created", seq: 0, timestamp: 1_000, bookId: BOOK, title: null, createdAt: 1_000, updatedAt: 1_000 },
+      { ...unknownBase, type: "request_started", seq: 1, timestamp: 1_001, requestId: "r0", input: "神秘工具" },
+      { ...unknownBase, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "w0", parentUuid: null, role: "user", message: { text: "神秘工具" } },
+      { ...unknownBase, type: "message", seq: 3, timestamp: 1_001, requestId: "r0", uuid: "w0a", parentUuid: "w0", role: "assistant",
+        display: {
+          completion: { status: "delivered", message: "完成。" },
+          toolExecutions: [{ id: "un-0", tool: "totally_unknown_tool", label: "未知", status: "completed" as const, args: {}, result: "ok", startedAt: 1_001, completedAt: 1_002 }],
+        }, message: { text: "完成。" } },
+      { ...unknownBase, type: "request_committed", seq: 4, timestamp: 1_002, requestId: "r0" },
+    ];
+    await writeFile(transcriptPath(root, "sess-rollback-unknown"), unknownEvents.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf-8");
+    const unknown = await app.request("/api/v1/sessions/sess-rollback-unknown/rollback-turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 0, execute: true }),
+    });
+    expect(unknown.status).toBe(400);
+    const unknownBody = await unknown.json() as { code?: string } | { error?: { code?: string } };
+    expect(JSON.stringify(unknownBody)).toContain("UNSUPPORTED_ROLLBACK");
+    // 会话未动（先文件后会话的序：400 在 branch 之前抛出）。
+    const stillThere = await app.request("/api/v1/sessions/sess-rollback-unknown");
+    expect(stillThere.status).toBe(200);
+  });
+
+  it("链长不足与新增章降级：version-pruned / no-versions 显式 skip，不猜不还原", async () => {
+    // 第 2 章清空版本链（新增章语义：本轮之前不存在）；第 3 章链仅 1 档
+    //（beforeEach 的 agent 档）而本轮记 2 次 patch——1 < 2 → version-pruned。
+    const versionsDir2 = join(sourceDir, "chapters", ".versions", "0002");
+    await rm(versionsDir2, { recursive: true, force: true });
+    const base = { version: 1 as const, sessionId: "sess-rollback-degraded" };
+    const events = [
+      { ...base, type: "session_created", seq: 0, timestamp: 1_000, bookId: BOOK, title: null, createdAt: 1_000, updatedAt: 1_000 },
+      { ...base, type: "request_started", seq: 1, timestamp: 1_001, requestId: "r0", input: "改章" },
+      { ...base, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "d0", parentUuid: null, role: "user", message: { text: "改章" } },
+      { ...base, type: "message", seq: 3, timestamp: 1_001, requestId: "r0", uuid: "d0a", parentUuid: "d0", role: "assistant",
+        display: {
+          completion: { status: "delivered", message: "完成。" },
+          toolExecutions: [
+            { id: "de-0", tool: "patch_chapter_text", label: "patch 第2章", status: "completed" as const, args: { bookId: BOOK, chapterNumber: 2, targetText: "a", replacementText: "b" }, result: "ok", startedAt: 1_001, completedAt: 1_002 },
+            { id: "de-1", tool: "patch_chapter_text", label: "patch 第3章 a→b", status: "completed" as const, args: { bookId: BOOK, chapterNumber: 3, targetText: "a", replacementText: "b" }, result: "ok", startedAt: 1_001, completedAt: 1_002 },
+            { id: "de-2", tool: "patch_chapter_text", label: "patch 第3章 c→d", status: "completed" as const, args: { bookId: BOOK, chapterNumber: 3, targetText: "c", replacementText: "d" }, result: "ok", startedAt: 1_001, completedAt: 1_002 },
+          ],
+        }, message: { text: "完成。" } },
+      { ...base, type: "request_committed", seq: 4, timestamp: 1_002, requestId: "r0" },
+    ];
+    await writeFile(transcriptPath(root, "sess-rollback-degraded"), events.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf-8");
+    const app = createStudioServer({} as never, root);
+    const rolled = await app.request("/api/v1/sessions/sess-rollback-degraded/rollback-turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 0, execute: true }),
+    });
+    expect(rolled.status).toBe(200);
+    const body = await rolled.json() as {
+      filesRolledBack: number;
+      fileActions: ReadonlyArray<{ chapterNumber: number; action: string; reason?: string }>;
+    };
+    // 第 2 章链空 → no-versions；第 3 章链 2 档 ≤ 2 次编辑 → version-pruned。
+    expect(body.filesRolledBack).toBe(0);
+    expect(body.fileActions).toEqual([
+      { bookId: BOOK, chapterNumber: 2, action: "skip", reason: "no-versions" },
+      { bookId: BOOK, chapterNumber: 3, action: "skip", reason: "version-pruned" },
+    ]);
   });
 });
