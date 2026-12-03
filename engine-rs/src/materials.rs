@@ -229,6 +229,7 @@ async fn read_url_material(
     if !allow_private_egress {
         crate::utils::web_search::assert_public_egress_host(url).await?;
     }
+    crate::utils::loopback_proxy::ensure_rustls_ring_provider();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .no_proxy()

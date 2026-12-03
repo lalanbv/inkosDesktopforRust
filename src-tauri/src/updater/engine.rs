@@ -210,6 +210,7 @@ impl EngineChannel {
     }
 
     fn new_unchecked(repo: String, current_version: String) -> Self {
+        crate::ensure_rustls_ring_provider();
         // H3：总超时 300s（下载 + 校验预算）；防 mirror 慢流永久挂起。
         let client = reqwest::Client::builder()
             .user_agent("inkosDesktop-updater")

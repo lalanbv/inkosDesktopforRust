@@ -33,6 +33,7 @@ fn find_server_bin() -> Option<PathBuf> {
 }
 
 fn probe_client() -> reqwest::Client {
+    inkos_desktop::ensure_rustls_ring_provider();
     reqwest::Client::builder()
         // 1583 号：默认构造无条件读 env/系统代理（auto_sys_proxy→macOS
         // SCDynamicStore，不读 ExceptionsList）——probe 过（health_probe 谓词

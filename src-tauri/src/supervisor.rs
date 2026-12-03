@@ -210,6 +210,7 @@ pub fn kill_tree(child: &std::process::Child) -> anyhow::Result<()> {
 /// `127.0.0.1`（只写 `localhost` 时不覆盖字面 IP），探活请求会被送进代理——代理无法
 /// 回连本机临时端口 → 恒超时 → 启动门误判 sidecar 不健康（1572 号实证）。
 pub async fn health_probe(port: u16, timeout: std::time::Duration, probe_path: &str) -> bool {
+    crate::ensure_rustls_ring_provider();
     let url = format!("http://127.0.0.1:{port}{probe_path}");
     let deadline = std::time::Instant::now() + timeout;
     let client = match reqwest::Client::builder()
@@ -266,6 +267,7 @@ pub async fn health_probe(port: u16, timeout: std::time::Duration, probe_path: &
 /// `.no_proxy()` 同 [`health_probe`]：回环目标被系统代理劫持时，watcher 会把
 /// 健康 sidecar 恒判为死 → 误触发 kill/重启风暴。
 pub async fn probe_once(port: u16, probe_path: &str) -> bool {
+    crate::ensure_rustls_ring_provider();
     let url = format!("http://127.0.0.1:{port}{probe_path}");
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))

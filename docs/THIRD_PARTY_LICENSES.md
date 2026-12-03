@@ -1,8 +1,8 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T19:30:44.511Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T20:39:47.888Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=31f072b0486f9b3899fc27864bc8deb90a5e0beef612621de2213c5c2012f685 pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
+<!-- inkos:licenses-fingerprint cargo-lock=9ea209dc76c68f467757aef7389b0dac92099ce83574abad50a37fb9ab17bb0d pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
 
 ## npm 依赖（1058 包）
 
@@ -1129,6 +1129,7 @@
 - ciborium-io 0.2.2
 - ciborium-ll 0.2.2
 - ciborium 0.2.2
+- rustls-platform-verifier 0.7.1
 ## 许可证 Apache License 2.0
 
 - ipnet 2.12.2
@@ -1147,6 +1148,7 @@
 - crc32fast 1.5.5
 - fallible-iterator 0.3.0
 - fallible-streaming-iterator 0.1.9
+- jni-sys 0.4.1
 - predicates-core 1.0.10
 - predicates-tree 1.0.13
 - predicates 3.1.4
@@ -1165,7 +1167,7 @@
 - typenum 1.20.1
 ## 许可证 Apache License 2.0
 
-- reqwest 0.12.28
+- reqwest 0.13.5
 ## 许可证 Apache License 2.0
 
 - http 1.5.0
@@ -1199,6 +1201,7 @@
 - cff-parser 0.2.0
 - cfg-if 1.0.5
 - core-foundation-sys 0.8.7
+- core-foundation 0.10.1
 - criterion-plot 0.8.2
 - criterion 0.8.2
 - crossbeam-channel 0.5.17
@@ -1214,6 +1217,7 @@
 - filetime 0.2.30
 - find-msvc-tools 0.1.15
 - flate2 1.1.11
+- fnv 1.0.7
 - form_urlencoded 1.2.3
 - hashbrown 0.17.1
 - httparse 1.10.1
@@ -1230,6 +1234,7 @@
 - mime 0.3.18
 - num-traits 0.2.19
 - once_cell 1.21.4
+- openssl-probe 0.2.2
 - parking_lot 0.12.5
 - parking_lot_core 0.9.12
 - percent-encoding 2.3.2
@@ -1240,10 +1245,15 @@
 - regex-syntax 0.8.12
 - regex 1.13.2
 - ring 0.17.14
+- rustc_version 0.4.1
 - rustix 1.1.6
+- rustls-native-certs 0.8.5
 - rustls 0.23.46
 - scopeguard 1.2.0
+- security-framework-sys 2.17.0
+- security-framework 3.7.0
 - signal-hook-registry 1.4.8
+- simd_cesu8 1.2.0
 - smallvec 1.16.6
 - socket2 0.6.5
 - stable_deref_trait 1.2.1
@@ -1327,6 +1337,9 @@
 - constant_time_eq 0.6.1
 - half 2.7.1
 - itoa 1.0.19
+- jni-macros 0.22.4
+- jni-sys-macros 0.4.1
+- jni 0.22.4
 - libc 0.2.191
 - miniz_oxide 0.9.1
 - num-conv 0.2.2
@@ -1338,8 +1351,10 @@
 - quote 1.0.47
 - r-efi 6.0.0
 - rand 0.10.4
+- rustls-platform-verifier-android 0.2.0
 - rustversion 1.0.23
 - ryu 1.0.23
+- semver 1.0.28
 - serde 1.0.229
 - serde_core 1.0.229
 - serde_derive 1.0.229
@@ -1359,7 +1374,7 @@
 - time 0.3.55
 - typed-path 0.13.0
 - unicode-ident 1.0.27
-- wasm-streams 0.4.2
+- wasm-streams 0.5.0
 - winapi-i686-pc-windows-gnu 0.4.0
 - winapi-x86_64-pc-windows-gnu 0.4.0
 ## 许可证 Apache License 2.0
@@ -1379,7 +1394,7 @@
 - encoding_rs 0.8.44
 ## 许可证 Community Data License Agreement Permissive 2.0
 
-- webpki-roots 1.0.12
+- webpki-root-certs 1.0.12
 ## 许可证 ISC License
 
 - ring 0.17.14
@@ -1470,7 +1485,13 @@
 - hyper 1.12.0
 ## 许可证 MIT License
 
+- schannel 0.1.30
+## 许可证 MIT License
+
 - redox_syscall 0.5.18
+## 许可证 MIT License
+
+- h2 0.4.21
 ## 许可证 MIT License
 
 - bytes 1.12.2
@@ -1591,6 +1612,9 @@
 ## 许可证 MIT License
 
 - nix 0.32.0
+## 许可证 MIT License
+
+- combine 4.6.9
 ## 许可证 MIT License
 
 - same-file 1.0.6

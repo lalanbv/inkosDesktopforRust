@@ -407,6 +407,7 @@ impl NoRedirectClient {
     /// SSRF 的域名解析层校验在 [`http_fetch`] 内用 [`check_resolved_addrs_public`]
     /// 完成（见其文档说明为何不用 reqwest 的 resolver 钩子）。
     pub fn new(timeout: std::time::Duration) -> Result<Self> {
+        crate::ensure_rustls_ring_provider();
         let client = reqwest::Client::builder()
             .timeout(timeout.max(std::time::Duration::from_secs(1)))
             // SSRF 防护：禁止跟随重定向。注册表条目的 download_url 应直接指向最终

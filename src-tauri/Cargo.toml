@@ -22,7 +22,11 @@ tauri-plugin-window-state = "2"
 # 222 号：单实例锁——双开会起第二个引擎对同一 project_root 双写（数据竞争）。
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", features = ["blocking", "stream", "json"] }
+# R77 件四/1771 号：升 reqwest 0.13 与 tauri-plugin-updater 2.14.1 同源去重
+# （净消除 reqwest 0.12 + native-tls 重复树，裁剪未用 blocking 特性）；走
+# rustls-no-provider + rustls/ring 与 engine-rs 及 updater 同源。
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "stream", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio-stream = "0.1"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }

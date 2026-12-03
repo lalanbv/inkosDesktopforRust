@@ -47,6 +47,7 @@ async fn loopback_embed_and_detection_endpoints_bypass_dead_proxy() {
 
     // ── 控制红：默认 reqwest::Client（外网语义）必走死代理 ─────────
     // 证明 env 代理在本进程真实在效（旁路不是「环境恰好无代理」假绿）。
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     let plain = reqwest::Client::new();
     let control = plain
         .post(format!("http://{addr}/embeddings"))

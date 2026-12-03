@@ -76,6 +76,7 @@ impl SseClient {
     /// `127.0.0.1` 时连接被送进代理 → SSE 恒连不上（1572 号同族实证，见
     /// [`crate::supervisor::health_probe`] 文档）。
     pub fn new(url: String) -> Self {
+        crate::ensure_rustls_ring_provider();
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()

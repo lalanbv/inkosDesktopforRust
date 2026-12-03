@@ -294,6 +294,7 @@ fn build_main_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn main() {
+    inkos_desktop::ensure_rustls_ring_provider();
     // M4a：可观测性初始化（tracing 日志 + panic hook）
     let log_dir = dirs::data_dir()
         .map(|d| d.join(config::APP_DATA_DIR_NAME).join("logs"))

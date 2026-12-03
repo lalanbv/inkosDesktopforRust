@@ -62,6 +62,7 @@ const FANQIE_RANK_TYPES: &[(u32, &str)] = &[(10, "热门榜"), (13, "黑马榜")
 /// 番茄小说：JSON 榜单 API（side_type 10 热门 / 13 黑马，各 15 条）。
 /// 5s 预算客户端：榜单源慢/不可达时跳过（TS 单源容错语义 + 显式超时防挂起）。
 fn radar_client() -> reqwest::Client {
+    crate::utils::loopback_proxy::ensure_rustls_ring_provider();
     reqwest::Client::builder()
         // 禁系统代理探测（WPAD/PAC 可挂数十秒且不受请求超时覆盖）；外网源
         // 按直连 + 5s 总预算，超时即跳过该源。

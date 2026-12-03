@@ -281,6 +281,7 @@ async fn shutdown_signal(hub: Arc<BroadcastHub>) {
 
 #[tokio::main]
 async fn main() -> Result<(), std::io::Error> {
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     // R70：诊断日志订阅者——进程内唯一装配点（674 号：lib/bench 永不装配，
     // bench 面 callsite 兴趣恒 never、零格式化成本）。落点 {root}/.inkos/logs/。
     // 「显式根」= INKOS_PROJECT_ROOT env 存在（壳生产路径恒注入）；未注入

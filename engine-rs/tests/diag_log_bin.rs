@@ -87,6 +87,7 @@ fn wait_exit(handle: std::thread::JoinHandle<std::process::Output>) -> std::proc
 /// 就绪探测：书架接口 200 即就绪；每请求自带限时（「收 TCP 不应答」类
 /// 故障下截止断言必须还能执行——1435/1666 号纪律）。
 async fn wait_ready(port: u16) {
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     let client = reqwest::Client::new();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

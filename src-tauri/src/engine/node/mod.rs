@@ -193,6 +193,7 @@ pub struct BootstrappingResolver {
 
 impl BootstrappingResolver {
     pub fn new(cache_dir: PathBuf, selector: Box<dyn MirrorSelector>) -> Self {
+        crate::ensure_rustls_ring_provider();
         // H3 审计修复：总超时 300s（tarball ~30MB + 解压预算）；防 mirror 慢流永久挂起 / 巨包 DoS。
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(2))

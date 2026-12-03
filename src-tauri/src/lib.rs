@@ -17,3 +17,14 @@ pub mod supervisor;
 pub mod updater;
 pub mod util;
 pub mod workspace;
+
+/// 幂等安装进程级 rustls `ring` CryptoProvider（R77 件四/1771 号）。
+///
+/// reqwest 0.13 启用 `rustls-no-provider` 后，`ClientBuilder::build()` 依赖进程默认
+/// `CryptoProvider`（未安装时直接 panic）。与 `tauri-plugin-updater 2.14.1` 及
+/// `engine-rs` 保持同一纯 Rust `ring` TLS 后端；稳态仅一次原子读，零分配。
+pub fn ensure_rustls_ring_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}

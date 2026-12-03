@@ -70,6 +70,7 @@ fn pick_ephemeral_port() -> u16 {
 
 /// 带每请求限时的 GET 探测（1666 号纪律：截止断言必须可执行）。
 async fn get_with_deadline(url: &str, deadline: Duration) -> (u16, String) {
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     let client = reqwest::Client::new();
     let start = Instant::now();
     loop {

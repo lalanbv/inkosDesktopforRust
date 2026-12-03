@@ -46,6 +46,7 @@ pub async fn search_web(
         .filter(|v| !v.is_empty())
         .unwrap_or("https://api.tavily.com/search")
         .to_string();
+    crate::utils::loopback_proxy::ensure_rustls_ring_provider();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .no_proxy()
@@ -116,6 +117,7 @@ pub async fn fetch_url(
             .await
             .map_err(|reason| format!("Fetch blocked: {reason}"))?;
     }
+    crate::utils::loopback_proxy::ensure_rustls_ring_provider();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .no_proxy()

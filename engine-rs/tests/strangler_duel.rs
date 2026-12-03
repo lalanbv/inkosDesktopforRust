@@ -603,6 +603,7 @@ async fn spawn_ts_sidecar_ready(root: &Path) -> TsSidecar {
 /// mock/引擎都在 127.0.0.1：恒直连（同 src-tauri health_probe 1572 号谓词语
 /// 义，1594 口诀「探活本机 no_proxy」）。
 fn loopback_client() -> reqwest::Client {
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     reqwest::Client::builder()
         .no_proxy()
         .build()

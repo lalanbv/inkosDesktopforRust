@@ -66,6 +66,7 @@ async fn loopback_llm_endpoint_bypasses_dead_proxy_and_streams() {
     // ── 控制红：默认 builder（未旁路）必须真走死代理而失败────────
     // 若此请求意外成功，说明 env 代理未被 reqwest 采纳（上游行为漂移
     // 或环境异常）——旁路测试的前提失效，必须红着退出强制复核。
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     let control = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()

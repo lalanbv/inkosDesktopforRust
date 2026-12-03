@@ -49,9 +49,13 @@ tower-http = { version = "0.6", features = ["cors"] }
 # URL 解析：guessServiceFromBaseUrl 提取 hostname，须与 TS new URL().hostname 同源（避免手写解析分歧）
 url = "2"
 # HTTP 客户端：流式 LLM 客户端用（chat completions SSE 流）。
-# 用 rustls-tls 避免系统 OpenSSL 依赖；streaming 取 bytes_stream。
+# R77 件四/1771 号：升 reqwest 0.13，用 rustls-no-provider + rustls/ring 与
+# src-tauri（tauri-plugin-updater 2.14.1）保持同一纯 Rust TLS 栈，避免
+# aws-lc-sys 的 CMake/OpenSSL 许可引入；不启 system-proxy（保留 env 代理、
+# 回环经 loopback_proxy::no_proxy_if_loopback 旁路）。
 # multipart（893 号）：封面 2.0 参考图编辑路由（images/edits FormData）。
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "json", "stream", "multipart"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 futures-util = "0.3"
 # 类型同步：Rust→TS 单向生成（见 src/models.rs 的 PoC）
 # 默认 optional（feature 门控），保证骨架零额外依赖即可编译
@@ -121,4 +125,4 @@ tower = { version = "0.5", features = ["util"] }
 assert_cmd = "2.0"
 # 1575 号回环旁路活体：控制红直接构造默认 reqwest::Client 证 env 代理在效
 # （与主依赖同 spec，不引入第二版本）
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "json"] }

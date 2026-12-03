@@ -57,12 +57,25 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
     false
 }
 
+/// 幂等安装进程级 rustls `ring` CryptoProvider（R77 件四/1771 号）。
+///
+/// reqwest 0.13 启用 `rustls-no-provider` 后，`ClientBuilder::build()` 依赖进程默认
+/// `CryptoProvider`（未安装时直接 panic）。本函数在稳态下仅一次原子读
+/// `CryptoProvider::get_default()`（零分配），与 `src-tauri`（`tauri-plugin-updater`
+/// 2.14.1）保持同一纯 Rust `ring` TLS 后端。
+pub fn ensure_rustls_ring_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
 /// 在既有 builder 上施加回环旁路：目标为回环/未指定地址 → `.no_proxy()`，
-/// 其余原样返回（外网保留 env/系统代理）。
+/// 其余原样返回（外网保留 env/系统代理）。同时确保 rustls ring provider 已就位。
 pub fn no_proxy_if_loopback(
     builder: reqwest::ClientBuilder,
     base_url: &str,
 ) -> reqwest::ClientBuilder {
+    ensure_rustls_ring_provider();
     if is_loopback_base_url(base_url) {
         builder.no_proxy()
     } else {
@@ -73,6 +86,15 @@ pub fn no_proxy_if_loopback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ensure_rustls_ring_provider_is_idempotent_and_builds_client() {
+        ensure_rustls_ring_provider();
+        ensure_rustls_ring_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let client = reqwest::Client::builder().no_proxy().build();
+        assert!(client.is_ok(), "ring provider 就位后 Client 构建必须成功");
+    }
 
     /// 表驱动：旁路集合与边界锁定（私网/外网/解析失败不旁路），与 TS 腿
     /// `proxy-fetch.test.ts` 边界镜像。

@@ -300,6 +300,7 @@ fn router_runtime(root: &std::path::Path, llm: &str) -> axum::Router {
 /// 目标被劫持去本机代理——代理转发成功时绿（劫持不可见），代理对回环 RST
 /// 时假红。目标恒回环：恒直连（同 health_probe 1572 号谓词语义）。
 fn loopback_client() -> reqwest::Client {
+    inkos_engine::utils::loopback_proxy::ensure_rustls_ring_provider();
     reqwest::Client::builder()
         .no_proxy()
         .build()
