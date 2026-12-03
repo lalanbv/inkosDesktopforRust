@@ -1,5 +1,5 @@
 {
-  "comment": "R87/1760 号：turnRollbackPlan 回退计划 golden（TS turn-rollback.test.ts 与 Rust turn_rollback::tests::golden_locks_turn_rollback 双端同读锁定）。kindOf 语义=mutationKindOf（表见 mutation-kind-table.json）；messages 为最小结构化输入（role/toolExecutions[].{tool,args,result}）。",
+  "comment": "R87/1760 号：turnRollbackPlan 回退计划 golden（TS turn-rollback.test.ts 与 Rust turn_rollback::tests::golden_locks_turn_rollback 双端同读锁定）。kindOf 语义=mutationKindOf（表见 mutation-kind-table.json）；messages 为最小结构化输入（role/toolExecutions[].{tool,args,result}）。1761/1762 号复验扩契约：末轮追加畸形元素（非对象/null/缺 tool/tool 非字符串）——双端跳过无痕迹且不置 hasUnknownMutation（各 cases 期望值不变即锁定该健壮性契约；修复前 TS 对这些形态抛 TypeError=Rust 跨腿分叉）。",
   "messages": [
     { "role": "system", "content": "" },
     { "role": "user", "content": "" },
@@ -14,28 +14,45 @@
     { "role": "assistant", "content": "正文应答" },
     { "role": "user", "content": "" },
     { "role": "assistant", "content": "", "toolExecutions": [
-      { "tool": "retired_tool_from_history", "args": { "path": "books/b9/x.md" } }
+      { "tool": "retired_tool_from_history", "args": { "path": "books/b9/x.md" } },
+      "corrupted-execution-string",
+      null,
+      { "args": { "path": "books/b9/y.md" } },
+      { "tool": 42, "args": { "path": "books/b9/z.md" } }
+    ] },
+    { "role": "assistant", "content": "", "toolExecutions": 42 },
+    { "role": "user", "content": "" },
+    { "role": "assistant", "content": "", "toolExecutions": [
+      { "tool": "write_truth_file", "args": { "file": "story/truth/pact.md" } },
+      "corrupted-execution-string",
+      { "args": { "path": "books/b7/x.md" } },
+      { "tool": 7, "args": { "path": "books/b7/y.md" } }
     ] }
   ],
   "cases": [
     {
       "name": "rollback-to-turn-0",
       "turnIndex": 0,
-      "expected": { "keepMessageCount": 1, "rolledBackMessageCount": 7, "touchedFiles": ["books/b2/", "books/b2/chapters/0003.md", "story/truth/roles/林动.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
+      "expected": { "keepMessageCount": 1, "rolledBackMessageCount": 10, "touchedFiles": ["books/b2/", "books/b2/chapters/0003.md", "story/truth/roles/林动.md", "story/truth/pact.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
     },
     {
       "name": "rollback-to-turn-1",
       "turnIndex": 1,
-      "expected": { "keepMessageCount": 3, "rolledBackMessageCount": 5, "touchedFiles": ["books/b2/", "books/b2/chapters/0003.md", "story/truth/roles/林动.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
+      "expected": { "keepMessageCount": 3, "rolledBackMessageCount": 8, "touchedFiles": ["books/b2/", "books/b2/chapters/0003.md", "story/truth/roles/林动.md", "story/truth/pact.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
     },
     {
       "name": "rollback-to-turn-2-last-turn-pure-chat",
       "turnIndex": 2,
-      "expected": { "keepMessageCount": 6, "rolledBackMessageCount": 2, "touchedFiles": [], "hasUnknownMutation": true, "hasMutatingTools": false }
+      "expected": { "keepMessageCount": 6, "rolledBackMessageCount": 5, "touchedFiles": ["story/truth/pact.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
+    },
+    {
+      "name": "rollback-to-turn-3-pure-corruption-turn",
+      "turnIndex": 3,
+      "expected": { "keepMessageCount": 9, "rolledBackMessageCount": 2, "touchedFiles": ["story/truth/pact.md"], "hasUnknownMutation": false, "hasMutatingTools": true }
     },
     {
       "name": "out-of-range-turn-index",
-      "turnIndex": 3,
+      "turnIndex": 4,
       "expected": null
     }
   ]

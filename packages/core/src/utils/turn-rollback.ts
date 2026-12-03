@@ -79,15 +79,21 @@ export function turnRollbackPlan(
   let hasUnknownMutation = false;
   let hasMutatingTools = false;
   for (const message of messages.slice(cutAt)) {
-    for (const execution of message.toolExecutions ?? []) {
-      const kind = kindOf(execution.tool);
+    // 1761/1762 号复验补同构防御：toolExecutions 非数组、execution 非对象、
+    // tool 非字符串均为损坏会话数据——跳过不抛（Rust as_array/get("tool")
+    // 同构），且不置 hasUnknownMutation（缺名元素非「未知工具」而是无记录）。
+    const executions = Array.isArray(message.toolExecutions) ? message.toolExecutions : [];
+    for (const execution of executions) {
+      const tool = (execution as { tool?: unknown } | null | undefined)?.tool;
+      if (typeof tool !== "string") continue;
+      const kind = kindOf(tool);
       if (kind === null) {
         if (!hasUnknownMutation) hasUnknownMutation = true;
         continue;
       }
       if (kind === "ReadOnly") continue;
       hasMutatingTools = true;
-      for (const file of touchedFilesOfTool(execution.tool, execution.args)) {
+      for (const file of touchedFilesOfTool(tool, execution?.args)) {
         if (!touched.includes(file)) touched.push(file);
       }
     }
