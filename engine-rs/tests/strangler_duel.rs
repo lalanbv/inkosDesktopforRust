@@ -1629,6 +1629,152 @@ async fn strangler_session_domain_duel() {
     );
 }
 
+/// R87 批二/1763 号：聊天轮次「回到本轮之前」双腿对跑——三轮 mock 聊天后
+/// 双腿 POST rollback-turn：200 响应逐键全等（branch 底座 head/branchCount +
+/// rolledBackTurns + 触碰面〔mock 纯问答轮=空〕+ filesRolledBack=false 显式
+/// 备案）+ 双腿读面只剩已保留轮；越界 turnIndex=5 双腿 404 TURN_NOT_FOUND
+/// 错误体逐键全等；非法 -1 双腿 400 INVALID_TURN_INDEX；回退后再聊一轮 →
+/// branch 链续写。
+#[tokio::test]
+async fn rollback_turn_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let client = loopback_client();
+
+    // A) TS 建会话 + 三轮 mock 聊天；双腿各建一份同形会话（回退各自独立打，
+    //    避免第一腿回退后第二腿同 turnIndex 的锚数漂移）。
+    let mut sessions: Vec<(String, String)> = Vec::new();
+    for (index, base) in [&*rust, &*ts.base].into_iter().enumerate() {
+        let session = format!("1783099000014-r87{index}");
+        let response = client
+            .post(format!("{base}/api/v1/sessions"))
+            .header("content-type", "application/json")
+            .body(format!(r#"{{"sessionId":"{session}"}}"#))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{base} 建会话失败");
+        for question in ["第一问", "第二问", "第三问"] {
+            chat_turn(&client, base, &session, question).await;
+        }
+        let commits = committed_seqs(&root, &session);
+        assert_eq!(commits.len(), 3, "{base} 三轮各一个提交点：{commits:?}");
+        sessions.push((session, (*base).to_string()));
+    }
+
+    // B) 双腿各回退到第二问之前（turnIndex=1）：200 响应逐键全等 + 读面只剩第一轮。
+    for (session, base) in &sessions {
+        let response = client
+            .post(format!("{base}/api/v1/sessions/{session}/rollback-turn"))
+            .header("content-type", "application/json")
+            .body(r#"{"turnIndex":1}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{base} rollback-turn 失败");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["ok"], true, "{base}: {body}");
+        assert_eq!(body["rolledBackTurns"], 2, "{base}: {body}");
+        assert_eq!(
+            body["touchedFiles"],
+            json!([]),
+            "mock 纯问答轮触碰面应空：{body}"
+        );
+        assert_eq!(body["hasMutatingTools"], false, "{base}: {body}");
+        assert_eq!(body["hasUnknownMutation"], false, "{base}: {body}");
+        assert_eq!(body["filesRolledBack"], false, "{base}: {body}");
+        assert_eq!(
+            session_face(&rust, &ts, session).await,
+            Face::Equal,
+            "rollback 后双端会话读面不等价"
+        );
+        for view in [&*rust, &*ts.base] {
+            let (_, body) = get_json(view, &format!("/api/v1/sessions/{session}")).await;
+            assert_eq!(
+                turn_texts(&body["session"]["messages"]),
+                vec![
+                    ("user".to_string(), "第一问".to_string()),
+                    ("assistant".to_string(), "OK".to_string()),
+                ],
+                "view={view} 回退后仍带弃用轮次"
+            );
+            assert_eq!(
+                body["session"]["head"],
+                commits_first(&root, session),
+                "view={view}"
+            );
+            assert_eq!(body["session"]["branchCount"], 1, "view={view}");
+        }
+    }
+
+    // C) 越界（turnIndex=5）与非法（-1）：双腿状态码与错误体逐键全等。
+    for (payload, expected_status, expected_code) in [
+        (r#"{"turnIndex":5}"#, 404u16, "TURN_NOT_FOUND"),
+        (r#"{"turnIndex":-1}"#, 400u16, "INVALID_TURN_INDEX"),
+    ] {
+        let (rust_status, rust_err, ts_status, ts_err) = duel_pair(
+            &client,
+            &rust,
+            &ts.base,
+            reqwest::Method::POST,
+            &format!("/api/v1/sessions/{}/rollback-turn", sessions[0].0),
+            Some(payload),
+        )
+        .await;
+        assert_eq!(
+            (rust_status, ts_status),
+            (expected_status, expected_status),
+            "rust={rust_err} ts={ts_err}"
+        );
+        assert_eq!(rust_err, ts_err, "{expected_code} 错误体两腿分歧");
+        assert_eq!(rust_err["error"]["code"], expected_code);
+    }
+
+    // D) 回退后再聊一轮：branch 链续写（第一轮 + 新轮），双端读面等价。
+    let (session, _) = &sessions[0];
+    chat_turn(&client, &ts.base, session, "回退后的新问").await;
+    assert_eq!(
+        session_face(&rust, &ts, session).await,
+        Face::Equal,
+        "回退后新聊一轮双端读面不等价"
+    );
+    for view in [&*rust, &*ts.base] {
+        let (_, body) = get_json(view, &format!("/api/v1/sessions/{session}")).await;
+        assert_eq!(
+            turn_texts(&body["session"]["messages"]),
+            vec![
+                ("user".to_string(), "第一问".to_string()),
+                ("assistant".to_string(), "OK".to_string()),
+                ("user".to_string(), "回退后的新问".to_string()),
+                ("assistant".to_string(), "OK".to_string()),
+            ],
+            "view={view} 回退后新轮读面"
+        );
+    }
+
+    eprintln!(
+        "R87 rollback-turn 对跑通过：双腿 {{turnIndex:1}} 响应逐键/读面只剩第一轮 + 越界 404 TURN_NOT_FOUND 与 \
+         非法 -1 400 INVALID_TURN_INDEX 双腿逐键全等 + 回退后新聊 branch 链续写"
+    );
+}
+
+/// 首个提交点 seq（回退到 turnIndex=1 后 head 应落此）。
+fn commits_first(root: &Path, session_id: &str) -> u64 {
+    committed_seqs(root, session_id)
+        .first()
+        .copied()
+        .expect("至少一个提交点")
+}
+
 /// 会话 transcript 里的提交点 seq（按出现序）。
 fn committed_seqs(root: &Path, session_id: &str) -> Vec<u64> {
     let path = root
@@ -4560,7 +4706,17 @@ async fn destructive_operations_trash_duel() {
     let mut ts_book = std::collections::BTreeMap::new();
     for (rel, bytes) in tree_files(&ts_entry) {
         let Some(stripped) = rel.strip_prefix("source/") else {
-            assert_eq!(rel, "work.json", "Node 腿的回收站条目里只该多出清单：{rel}");
+            // R78 复验/1763 号对齐上游：`revisions/<artifactId>/<rev>.<ext>` 是
+            // 2.0 harness source-sync 的修订快照面（c19d970c 上游引入，
+            // works/<id>/revisions/ 顶层）——随作品目录进回收站属合法新增，
+            // 不参与 source/ 对拍（Rust 腿书目录无该面）。
+            if rel.starts_with("revisions/") || rel == "work.json" {
+                continue;
+            }
+            assert_eq!(
+                rel, "work.json",
+                "Node 腿的回收站条目里只该多出清单与修订快照：{rel}"
+            );
             continue;
         };
         ts_book.insert(normalize_batch(stripped, &ts_batch_name), bytes);
