@@ -359,10 +359,86 @@ function pruneSelfCheck() {
   return results;
 }
 
+// 1770 号：R68 schema-export 新鲜度正向确认解析器（封堵 1726→1769 潜伏 43 轮
+// 的 maxInFlight 漂移——verify:engine-bindings 不在五关主链里 = 无人看）。
+// 正向确认：退出码 0 + 解析到 `test result: ok. N passed` 且 N >= 地板
+// （杜绝过滤词漂移后 `0 passed; 1923 filtered out` 伪绿，848 号纪律）。
+const SCHEMA_EXPORT_MIN_PASSED = 2;
+
+function checkSchemaExportResult(status, output) {
+  const lines = String(output ?? "").split("\n").filter((l) => /^test result: /.test(l));
+  const failedLines = lines.filter((l) => l.includes("FAILED"));
+  const passed = lines.reduce(
+    (sum, l) => sum + Number(/^test result: ok\.\s+(\d+) passed/.exec(l)?.[1] ?? 0),
+    0,
+  );
+  if (status !== 0 || failedLines.length > 0) {
+    return {
+      ok: false,
+      passed,
+      reason: `schema-export 新鲜度失败（exit=${status ?? "null"}，FAILED=${failedLines.length}）——serde 面改了未重导出，请跑 INKOS_SCHEMA_EXPORT_WRITE=1 cargo test --manifest-path engine-rs/Cargo.toml --features=schema-export --lib -- schema_export`,
+    };
+  }
+  if (passed < SCHEMA_EXPORT_MIN_PASSED) {
+    return {
+      ok: false,
+      passed,
+      reason: `schema-export 正向确认不足（passed=${passed} < ${SCHEMA_EXPORT_MIN_PASSED}）——过滤器或测试名漂移，拒绝 0 passed 假绿`,
+    };
+  }
+  return { ok: true, passed };
+}
+
+function schemaExportSelfCheck() {
+  const cases = [
+    {
+      label: "正常 2 passed 放行",
+      status: 0,
+      output: "test result: ok. 2 passed; 0 failed; 0 ignored; 1921 filtered out",
+      wantOk: true,
+    },
+    {
+      label: "0 passed 过滤漂移假绿拦截",
+      status: 0,
+      output: "test result: ok. 0 passed; 0 failed; 0 ignored; 1923 filtered out",
+      wantOk: false,
+    },
+    {
+      label: "新鲜度漂移 FAILED 拦截",
+      status: 101,
+      output: "test result: FAILED. 1 passed; 1 failed; 0 ignored; 1921 filtered out",
+      wantOk: false,
+    },
+    {
+      label: "非零退出码无 result 行拦截",
+      status: 101,
+      output: "error[E0433]: failed to compile schema_export",
+      wantOk: false,
+    },
+  ];
+  let okAll = true;
+  for (const c of cases) {
+    const r = checkSchemaExportResult(c.status, c.output);
+    const pass = r.ok === c.wantOk;
+    if (pass) {
+      console.log(`✓ 自检：${c.label}`);
+    } else {
+      okAll = false;
+      console.error(`✗ 自检失败：${c.label}（got ok=${r.ok}, want ${c.wantOk}）`);
+    }
+  }
+  return okAll;
+}
+
 {
   console.log("== 必红自检（duel 真跑地板解析器） ==");
   if (!duelSelfCheck()) {
     console.error("✗ duel 解析器自检失败——检测器失效，门禁结论不可信，拒绝放行");
+    process.exit(1);
+  }
+  console.log("== 必红自检（schema-export 新鲜度正向确认解析器） ==");
+  if (!schemaExportSelfCheck()) {
+    console.error("✗ schema-export 解析器自检失败——检测器失效，拒绝放行");
     process.exit(1);
   }
   console.log("== 必红自检（门禁日志清理器） ==");
@@ -486,6 +562,25 @@ for (const crate of crates) {
       continue;
     }
     console.log(`  duel 真跑 ${parsed.executed} / 豁免 ${parsed.exempted.length}（地板 ${DUEL_EXECUTED_FLOOR} / 上限 ${DUEL_EXEMPT_CEILING}）${roster}`);
+
+    // 1770 号：R68 schema-export 新鲜度守卫常驻入主门禁（增量 ~0.1s；
+    // 终结 1726→1769 潜伏 43 轮未重导出 golden/schema-parity/*.json 的盲区）。
+    const schemaRun = spawnSync(
+      "cargo",
+      ["test", "--features", "schema-export", "--lib", "--", "schema_export"],
+      { cwd: dir, encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 },
+    );
+    const schemaOutput = `${schemaRun.stdout ?? ""}\n${schemaRun.stderr ?? ""}`;
+    const schemaVerdict = checkSchemaExportResult(schemaRun.status, schemaOutput);
+    if (!schemaVerdict.ok) {
+      const schemaLines = schemaOutput.split("\n");
+      const schemaPicked = schemaLines.filter((l) => /panicked|FAILED|assertion|error/.test(l));
+      console.error(schemaPicked.slice(0, 30).join("\n") || schemaLines.slice(-30).join("\n"));
+      console.error(`✗ ${crate}: ${schemaVerdict.reason}`);
+      failed = true;
+      continue;
+    }
+    console.log(`  schema-export 新鲜度全绿（${schemaVerdict.passed} passed，≥ 地板 ${SCHEMA_EXPORT_MIN_PASSED}）`);
   }
 
   console.log(`✓ ${crate}: ${oks} 个目标全绿，累计 ${passedTotal} passed（日志 ${logFile}）`);

@@ -63,8 +63,12 @@ const steps = [
   // workspace 折算/双 target/快照软链/verifySupply 假绿退化——四测纯函数面）。
   ["dev-worktree:test", ["node", ["scripts/dev-worktree.test.mjs"]]],
   // R78 件四/1759 号：第三方许可证清单聚合器测试入常驻（npm 聚合三形态/
-  // 合成排序/新鲜度三态；清单本体新鲜度由 release-check --self-test 夹具钉）。
+  // 合成排序/新鲜度三态）。
   ["generate-licenses:test", ["node", ["scripts/generate-licenses.test.mjs"]]],
+  // 1770 号：第三方许可证清单本体两锁 sha256 指纹校验入常驻（1761 已内容指纹化、
+  // 纯文件读 ~0.1s 零外部依赖，--fast 亦跑；此前仅 release-check 调 --check，
+  // 改锁忘刷清单在日常门禁无拦）。
+  ["check-licenses", ["node", ["scripts/generate-licenses.mjs", "--check"]]],
   ...(fast
     ? []
     : [
