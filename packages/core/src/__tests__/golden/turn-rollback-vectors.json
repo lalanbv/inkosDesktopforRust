@@ -1,0 +1,42 @@
+{
+  "comment": "R87/1760 号：turnRollbackPlan 回退计划 golden（TS turn-rollback.test.ts 与 Rust turn_rollback::tests::golden_locks_turn_rollback 双端同读锁定）。kindOf 语义=mutationKindOf（表见 mutation-kind-table.json）；messages 为最小结构化输入（role/toolExecutions[].{tool,args,result}）。",
+  "messages": [
+    { "role": "system", "content": "" },
+    { "role": "user", "content": "" },
+    { "role": "assistant", "content": "", "toolExecutions": [{ "tool": "read", "args": { "path": "books/b1/chapters/0001.md" } }] },
+    { "role": "user", "content": "" },
+    { "role": "assistant", "content": "", "toolExecutions": [
+      { "tool": "import_chapters", "args": { "bookId": "b2" } },
+      { "tool": "resync_chapter_state", "args": { "path": "books/b2/chapters/0003.md" } },
+      { "tool": "write_truth_file", "args": { "file": "story/truth/roles/林动.md" } },
+      { "tool": "read", "args": { "path": "books/b2/chapters/0003.md" } }
+    ] },
+    { "role": "assistant", "content": "正文应答" },
+    { "role": "user", "content": "" },
+    { "role": "assistant", "content": "", "toolExecutions": [
+      { "tool": "retired_tool_from_history", "args": { "path": "books/b9/x.md" } }
+    ] }
+  ],
+  "cases": [
+    {
+      "name": "rollback-to-turn-0",
+      "turnIndex": 0,
+      "expected": { "keepMessageCount": 1, "rolledBackMessageCount": 7, "touchedFiles": ["books/b2/", "books/b2/chapters/0003.md", "story/truth/roles/林动.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
+    },
+    {
+      "name": "rollback-to-turn-1",
+      "turnIndex": 1,
+      "expected": { "keepMessageCount": 3, "rolledBackMessageCount": 5, "touchedFiles": ["books/b2/", "books/b2/chapters/0003.md", "story/truth/roles/林动.md"], "hasUnknownMutation": true, "hasMutatingTools": true }
+    },
+    {
+      "name": "rollback-to-turn-2-last-turn-pure-chat",
+      "turnIndex": 2,
+      "expected": { "keepMessageCount": 6, "rolledBackMessageCount": 2, "touchedFiles": [], "hasUnknownMutation": true, "hasMutatingTools": false }
+    },
+    {
+      "name": "out-of-range-turn-index",
+      "turnIndex": 3,
+      "expected": null
+    }
+  ]
+}

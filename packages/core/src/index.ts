@@ -360,6 +360,18 @@ export {
   normalizeCacheUsage,
   type CacheUsageSplit,
 } from "./utils/cache-usage.js";
+// R87/1760 号：聊天工具突变分类与轮次回退计划（registry MutationKind 镜像；
+// golden 双端锁定）。
+export {
+  mutationKindOf,
+  mutationKindTableKeys,
+  type MutationKind,
+} from "./utils/mutation-kind.js";
+export {
+  turnRollbackPlan,
+  type RollbackTurnMessage,
+  type TurnRollbackPlan,
+} from "./utils/turn-rollback.js";
 export { toPosixPath } from "./utils/posix-path.js";
 export {
   ActionSourceSchema,

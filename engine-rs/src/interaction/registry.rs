@@ -468,6 +468,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// R87/1760 号：mutation 全表 golden 生成器（`cargo test -- --ignored
+    /// export_mutation_kind_table` 一次性写 golden；常驻测试
+    /// `mutation_kind_table_matches_golden` 逐键锁漂移）。表 = registry
+    /// 真源运行时导出（非源码文本提取）——TS 腿 mutationKindOf 同读该 golden
+    /// 对齐（跨语言工具突变分类单源）。
+    #[test]
+    #[ignore]
+    fn export_mutation_kind_table() {
+        let mut rows: Vec<(String, String)> = ToolRegistry::global()
+            .all()
+            .map(|def| (def.name().to_string(), format!("{:?}", def.mutation_kind())))
+            .collect();
+        rows.sort();
+        let json = serde_json::to_string_pretty(&rows).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../packages/core/src/__tests__/golden/mutation-kind-table.json"
+            ),
+            json,
+        )
+        .unwrap();
+        println!("exported {} tools", rows.len());
+    }
+
+    /// R87/1760 号：registry 全表与 golden 逐键一致（防漂移；golden 变更须
+    /// 经 export 重生成并在变更记录备案）。
+    #[test]
+    fn mutation_kind_table_matches_golden() {
+        const GOLDEN: &str =
+            include_str!("../../../packages/core/src/__tests__/golden/mutation-kind-table.json");
+        let golden: Vec<(String, String)> =
+            serde_json::from_str(GOLDEN).expect("golden 是合法 JSON");
+        let mut actual: Vec<(String, String)> = ToolRegistry::global()
+            .all()
+            .map(|def| (def.name().to_string(), format!("{:?}", def.mutation_kind())))
+            .collect();
+        actual.sort();
+        assert_eq!(actual, golden, "registry mutation 全表漂移——TS 腿同读该表，变更须双腿同步");
+    }
+
+
     /// 测试轻量 runtime（books_routes 测试 runtime_for 同法——registry 测试
     /// 只需要引用在场，router 不出网）。
     fn runtime_for(root: &Path) -> BooksRuntime {

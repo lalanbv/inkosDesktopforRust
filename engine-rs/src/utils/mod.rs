@@ -25,6 +25,8 @@ pub mod chapter_cadence;
 pub mod chapter_memo_parser;
 pub mod chapter_splitter;
 pub mod chinese_text;
+pub mod mutation_kind;
+pub mod turn_rollback;
 pub mod context_assembly;
 pub mod context_filter;
 pub mod context_lens;
