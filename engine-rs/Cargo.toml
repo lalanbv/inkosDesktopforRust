@@ -55,7 +55,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 futures-util = "0.3"
 # 类型同步：Rust→TS 单向生成（见 src/models.rs 的 PoC）
 # 默认 optional（feature 门控），保证骨架零额外依赖即可编译
-ts-rs = { version = "10", optional = true, features = ["serde-json-impl"] }
+ts-rs = { version = "12", optional = true, features = ["serde-json-impl"] }
 # R68：serde 结构→JSON Schema（draft 2020-12）。仅 schema-export feature；
 # 与 TS zod→JSON Schema（zod-to-json-schema devDep）机械对拍（键面矩阵单源守卫）。
 schemars = { version = "1", optional = true }
@@ -111,7 +111,7 @@ name = "hot_paths"
 harness = false
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
 # 差分测试：Rust 实现 vs TS golden 向量（Phase 0.4 产出）
 serde_json = "1"
 # HTTP handler 单测（oneshot，不绑端口）

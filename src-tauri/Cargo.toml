@@ -120,7 +120,7 @@ predicates = "3.0"
 rand = "0.10"
 # 性能精细 bench（async_tokio：scanner.scan 是 async）。
 # perf_scanner/perf_plugin_wasm 提供回归断言；criterion 提供统计分析（最优解）。
-criterion = { version = "0.5", features = ["async_tokio"] }
+criterion = { version = "0.8", features = ["async_tokio"] }
 # 1741 号：渲染进程诊断命令的 IPC 层活体验证（tauri::test mock 运行时 +
 # get_ipc_response）。`test` 是 tauri 的空 feature（零新增依赖，锁文件不变），
 # 只在测试构建里并入——非测试构建的 tauri feature 面不受影响。

@@ -1,8 +1,8 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T18:59:25.689Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T19:30:44.511Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=566749b96e06a12182409cf524e1cfa817a1cb6ff1b7cd793c5b239c0c4f62e8 pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
+<!-- inkos:licenses-fingerprint cargo-lock=31f072b0486f9b3899fc27864bc8deb90a5e0beef612621de2213c5c2012f685 pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
 
 ## npm 依赖（1058 包）
 
@@ -1139,6 +1139,9 @@
 - clap_lex 1.1.2
 ## 许可证 Apache License 2.0
 
+- winapi 0.3.9
+## 许可证 Apache License 2.0
+
 - anstyle 1.0.14
 - assert_cmd 2.2.2
 - crc32fast 1.5.5
@@ -1179,6 +1182,7 @@
 ## 许可证 Apache License 2.0
 
 - core_detect 1.0.0
+- page_size 0.6.0
 - weezl 0.1.12
 - weezl 0.2.1
 ## 许可证 Apache License 2.0
@@ -1195,8 +1199,8 @@
 - cff-parser 0.2.0
 - cfg-if 1.0.5
 - core-foundation-sys 0.8.7
-- criterion-plot 0.5.0
-- criterion 0.5.1
+- criterion-plot 0.8.2
+- criterion 0.8.2
 - crossbeam-channel 0.5.17
 - crossbeam-deque 0.8.8
 - crossbeam-epoch 0.9.21
@@ -1212,13 +1216,12 @@
 - flate2 1.1.11
 - form_urlencoded 1.2.3
 - hashbrown 0.17.1
-- hermit-abi 0.5.3
 - httparse 1.10.1
 - hyper-rustls 0.27.10
 - idna 1.1.0
 - idna_adapter 1.2.2
 - indexmap 2.14.2
-- itertools 0.10.5
+- itertools 0.13.0
 - js-sys 0.3.107
 - lazy_static 1.5.1
 - linux-raw-sys 0.12.1
@@ -1357,6 +1360,8 @@
 - typed-path 0.13.0
 - unicode-ident 1.0.27
 - wasm-streams 0.4.2
+- winapi-i686-pc-windows-gnu 0.4.0
+- winapi-x86_64-pc-windows-gnu 0.4.0
 ## 许可证 Apache License 2.0
 
 - chrono 0.4.45
@@ -1533,6 +1538,9 @@
 - cfg_aliases 0.2.2
 ## 许可证 MIT License
 
+- alloca 0.4.0
+## 许可证 MIT License
+
 - matchit 0.8.4
 ## 许可证 MIT License
 
@@ -1565,12 +1573,8 @@
 - ecb 0.1.2
 ## 许可证 MIT License
 
-- is-terminal 0.4.17
 - unsafe-libyaml 0.2.11
 - zmij 1.0.23
-## 许可证 MIT License
-
-- is-terminal 0.4.17
 ## 许可证 MIT License
 
 - tracing-core 0.1.36

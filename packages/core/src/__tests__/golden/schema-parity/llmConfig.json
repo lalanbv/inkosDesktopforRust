@@ -72,6 +72,15 @@
               "null"
             ]
           },
+          "maxInFlight": {
+            "description": "R79/1726 号：服务级在途上限（缺省不限——None = 服务键不入并发表）。",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
