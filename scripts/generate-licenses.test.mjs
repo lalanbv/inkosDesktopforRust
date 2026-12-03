@@ -3,12 +3,12 @@
 // （node 直跑；临时目录夹具）。
 //   node scripts/generate-licenses.test.mjs
 // R78 件四/1759 号：npm 聚合三形态（@scope/普通/许可缺省 UNKNOWN）、
-// 合成排序稳定、新鲜度三态（缺清单红/旧于锁红/新鲜绿）。
+// 合成排序稳定、新鲜度指纹四态（缺清单红/缺指纹头红/双锁不匹配各自独立红/新鲜绿）。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkFreshness, collectNpmLicenses, renderLicensesMarkdown } from "./generate-licenses.mjs";
+import { checkFreshness, collectNpmLicenses, lockFingerprintOf, renderFingerprintLine, renderLicensesMarkdown } from "./generate-licenses.mjs";
 
 const roots = [];
 process.on("exit", () => {
@@ -71,7 +71,21 @@ function testRenderSortStable() {
   ]);
   assert.ok(markdown.includes("## Rust crates（cargo-about）"));
   assert.ok(markdown.includes("cargo-about 0.9.3"));
-  console.log("✓ renderLicensesMarkdown：码点序稳定排序 + cargo 段合成");
+  // 指纹头：传入 lockFingerprints 时清单带指纹行（checkFreshness 读回判定
+  // 的数据源）；缺省不插行（旧测试夹具兼容）。
+  const withFingerprint = renderLicensesMarkdown({
+    npmRows: [],
+    cargoSection: "| demo | 1.0 | MIT |",
+    generatedAtIso: "2026-12-03T00:00:00.000Z",
+    toolVersions: "cargo-about 0.9.3",
+    lockFingerprints: { cargoLockHash: "a".repeat(64), pnpmLockHash: "b".repeat(64) },
+  });
+  assert.ok(
+    withFingerprint.includes(renderFingerprintLine({ cargoLockHash: "a".repeat(64), pnpmLockHash: "b".repeat(64) })),
+    "清单须带指纹头行",
+  );
+  assert.ok(!markdown.includes("inkos:licenses-fingerprint"), "缺省不插指纹行");
+  console.log("✓ renderLicensesMarkdown：码点序稳定排序 + cargo 段合成 + 指纹头行");
 }
 
 function testCheckFreshnessThreeStates() {
@@ -79,34 +93,40 @@ function testCheckFreshnessThreeStates() {
   roots.push(root);
   mkdirSync(join(root, "docs"), { recursive: true });
   mkdirSync(join(root, "engine-rs"), { recursive: true });
-  const mtime = new Map();
-  const stat = (p) => {
-    const key = p.slice(root.length);
-    if (!mtime.has(key)) mtime.set(key, 1_000);
-    return mtime.get(key);
-  };
+  const manifestPath = join(root, "docs", "L.md");
+  const cargoLock = join(root, "Cargo.lock");
+  const pnpmLock = join(root, "P.lock");
+  const writeManifest = (cargoLockHash, pnpmLockHash) =>
+    writeFileSync(manifestPath, `# L\n\n${renderFingerprintLine({ cargoLockHash, pnpmLockHash })}\n`);
   // ① 缺清单红。
-  const missing = checkFreshness({ output: join(root, "docs", "L.md"), locks: [join(root, "Cargo.lock"), join(root, "P.lock")], stat });
+  const missing = checkFreshness({ output: manifestPath, cargoLock, pnpmLock });
   assert.equal(missing.ok, false);
-  assert.ok(missing.reason.includes("清单不存在"));
-  // ② 旧于锁红（任一把锁晚于清单；锁文件本体必须真实存在——exists 走真实 fs）。
-  writeFileSync(join(root, "docs", "L.md"), "x");
-  writeFileSync(join(root, "Cargo.lock"), "lock");
-  writeFileSync(join(root, "P.lock"), "lock");
-  mtime.set("/docs/L.md", 100);
-  mtime.set("/Cargo.lock", 200);
-  mtime.set("/P.lock", 100);
-  const stale = checkFreshness({ output: join(root, "docs", "L.md"), locks: [join(root, "Cargo.lock"), join(root, "P.lock")], stat });
+  assert.ok(missing.problems[0].includes("清单不存在"));
+  // ② 旧格式清单（无指纹头）红——mtime 判据时代的合法形态现在必须重生成。
+  writeFileSync(manifestPath, "x");
+  writeFileSync(cargoLock, "cargo-v1");
+  writeFileSync(pnpmLock, "pnpm-v1");
+  const noHeader = checkFreshness({ output: manifestPath, cargoLock, pnpmLock });
+  assert.equal(noHeader.ok, false);
+  assert.ok(noHeader.problems[0].includes("缺指纹头"));
+  // ③ 指纹不匹配红（Cargo.lock 内容已变；两把锁各自独立判定）。
+  writeManifest(lockFingerprintOf("cargo-v0"), lockFingerprintOf("pnpm-v1"));
+  const stale = checkFreshness({ output: manifestPath, cargoLock, pnpmLock });
   assert.equal(stale.ok, false);
-  assert.ok(stale.reason.includes("早于锁文件"));
-  // ③ 新鲜绿（清单 ≥ 全部锁——含恰等边界：854 号「断言宽度≥变异形状」，
-  //    >=/> 边界反转变异在此咬合）。
-  mtime.set("/docs/L.md", 400);
-  writeFileSync(join(root, "Q.lock"), "lock");
-  mtime.set("/Q.lock", 400);
-  const fresh = checkFreshness({ output: join(root, "docs", "L.md"), locks: [join(root, "Cargo.lock"), join(root, "P.lock"), join(root, "Q.lock")], stat });
+  assert.equal(stale.problems.length, 1);
+  assert.ok(stale.problems[0].includes("指纹与 Cargo.lock 不符"));
+  // ④ 锁内容变但清单同步重生成=新鲜绿（真实 sha256 hash 路径）。
+  writeManifest(lockFingerprintOf("cargo-v1"), lockFingerprintOf("pnpm-v1"));
+  const fresh = checkFreshness({ output: manifestPath, cargoLock, pnpmLock });
   assert.equal(fresh.ok, true);
-  console.log("✓ checkFreshness：缺清单红/旧于锁红/新鲜绿三态（含恰等边界）");
+  assert.deepEqual(fresh.problems, []);
+  // ⑤ 两把锁各自独立：第二把不匹配时第一条仍红 + 第一条恢复后仍报第二条
+  //    （854 号「断言宽度≥变异形状」——单数漏配与双数漏配都咬）。
+  writeManifest(lockFingerprintOf("cargo-v1"), lockFingerprintOf("pnpm-v0"));
+  const pnpmStale = checkFreshness({ output: manifestPath, cargoLock, pnpmLock });
+  assert.equal(pnpmStale.ok, false);
+  assert.ok(pnpmStale.problems[0].includes("指纹与 pnpm-lock.yaml 不符"));
+  console.log("✓ checkFreshness：缺清单红/缺指纹头红/双锁指纹不匹配各自独立红/新鲜绿");
 }
 
 testCollectNpmLicenses();

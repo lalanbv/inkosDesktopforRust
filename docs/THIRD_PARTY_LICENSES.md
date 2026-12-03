@@ -1,7 +1,8 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
 > 由 `scripts/generate-licenses.mjs` 生成于 2026-12-02T19:58:38.261Z（cargo-about 0.9.3）。
-> 依赖树变更后必须重生成——发版脚本断言本清单 mtime 不早于 Cargo.lock 与 pnpm-lock.yaml。
+> 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
+<!-- inkos:licenses-fingerprint cargo-lock=59a4394cb632d441dd83bdd1b2a696374dcb7a15532feafcd82d19bb87fabdce pnpm-lock=a19ca5cc9afc993896c1d63276069dedfe1b3c085424ab7255fbd9091e314018 -->
 
 ## npm 依赖（1010 包）
 

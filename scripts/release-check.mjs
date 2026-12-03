@@ -31,11 +31,12 @@
 // 用法：node scripts/release-check.mjs [--tag vX.Y.Z --artifacts-dir DIR --manifest FILE]
 //       node scripts/release-check.mjs --self-test   （必红夹具自检，临时目录夹具）
 // 退出码：0 全过 / 1 有失败项 / 2 参数错误。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import process from "node:process";
+import { checkFreshness, lockFingerprintOf, renderFingerprintLine } from "./generate-licenses.mjs";
 import { isValidVersion, packageVersionOf } from "./sync-versions.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -64,28 +65,18 @@ function stripLeadingV(version) {
 
 /** 三处版本一致（可导入：单测/门禁复用）。返回不一致清单（空=一致）。 */
 /**
- * R78 件四/1759 号：第三方许可证清单新鲜度——存在且 mtime 不早于
- * Cargo.lock 与 pnpm-lock.yaml（依赖树变更后必须重生成）。deps.stat/exists
- * 可注入（self-test 必红夹具走临时目录同一路径）。
+ * R78 件四/1759 号 + 1761 号复验改判据：第三方许可证清单新鲜度——内容
+ * 指纹单源（`generate-licenses.mjs` `checkFreshness` 薄委托）：清单存在、
+ * 带指纹头、指纹与 Cargo.lock / pnpm-lock.yaml 的 sha256 逐对一致。
+ * mtime 先后在全新 clone/worktree 随机红（git 检出序不定），内容指纹与
+ * 检出/归档无关。
  */
-export function checkLicensesFresh(
-  { rootDir = root, stat = (p) => statSync(p).mtimeMs, exists = existsSync } = {},
-) {
-  const output = join(rootDir, "docs", "THIRD_PARTY_LICENSES.md");
-  const locks = [join(rootDir, "engine-rs", "Cargo.lock"), join(rootDir, "pnpm-lock.yaml")];
-  if (!exists(output)) {
-    return [`第三方许可证清单不存在（先跑 node scripts/generate-licenses.mjs）: docs/THIRD_PARTY_LICENSES.md`];
-  }
-  const licensesMtime = stat(output);
-  for (const lock of locks) {
-    if (!exists(lock)) {
-      return [`锁文件不存在: ${lock}`];
-    }
-    if (stat(lock) > licensesMtime) {
-      return [`第三方许可证清单早于锁文件 ${lock}——依赖树已变，重跑 node scripts/generate-licenses.mjs`];
-    }
-  }
-  return [];
+export function checkLicensesFresh({ rootDir = root } = {}) {
+  return checkFreshness({
+    output: join(rootDir, "docs", "THIRD_PARTY_LICENSES.md"),
+    cargoLock: join(rootDir, "engine-rs", "Cargo.lock"),
+    pnpmLock: join(rootDir, "pnpm-lock.yaml"),
+  }).problems;
 }
 
 export function checkVersions({ rootDir = root, tag } = {}) {
@@ -605,36 +596,52 @@ export function selfTest({ errorLog = console.error, log = console.log } = {}) {
   } finally {
     rmSync(artifacts, { recursive: true, force: true });
   }
-  // ⑥' R78 件四/1759 号：第三方许可证清单新鲜度（临时根目录夹具走
-  //    checkLicensesFresh 同一路径）——缺清单红 / 清单旧于锁红 / 新鲜绿。
+  // ⑥' R78 件四/1759 号 + 1761 号复验改判据：第三方许可证清单内容指纹
+  //    新鲜度（真实 sha256 路径，checkLicensesFresh 薄委托同一路径）——
+  //    缺清单红 / 缺指纹头红（旧格式）/ 指纹不匹配红 / 新鲜绿。
   const licensesRoot = mkdtempSync(join(tmpdir(), "release-check-licenses-"));
   try {
     mkdirSync(join(licensesRoot, "docs"), { recursive: true });
     mkdirSync(join(licensesRoot, "engine-rs"), { recursive: true });
-    const mtimeTable = new Map();
-    const statOf = (p) => {
-      const key = p.slice(licensesRoot.length);
-      if (!mtimeTable.has(key)) mtimeTable.set(key, 1_000);
-      return mtimeTable.get(key);
-    };
+    const licenseManifest = join(licensesRoot, "docs", "THIRD_PARTY_LICENSES.md");
+    const cargoLockPath = join(licensesRoot, "engine-rs", "Cargo.lock");
+    const pnpmLockPath = join(licensesRoot, "pnpm-lock.yaml");
     checkIncludes(
       "许可证清单缺失夹具",
-      checkLicensesFresh({ rootDir: licensesRoot, stat: statOf }),
+      checkLicensesFresh({ rootDir: licensesRoot }),
       "第三方许可证清单不存在",
     );
-    writeFileSync(join(licensesRoot, "docs", "THIRD_PARTY_LICENSES.md"), "# licenses");
-    writeFileSync(join(licensesRoot, "engine-rs", "Cargo.lock"), "lock");
-    writeFileSync(join(licensesRoot, "pnpm-lock.yaml"), "lock");
-    mtimeTable.set("/docs/THIRD_PARTY_LICENSES.md", 100);
-    mtimeTable.set("/engine-rs/Cargo.lock", 200);
-    mtimeTable.set("/pnpm-lock.yaml", 300);
+    writeFileSync(cargoLockPath, "cargo-lock-v1");
+    writeFileSync(pnpmLockPath, "pnpm-lock-v1");
+    // 旧格式清单（无指纹头）——mtime 判据时代合法的清单现在必须重生成。
+    writeFileSync(licenseManifest, "# licenses\n");
     checkIncludes(
-      "许可证清单早于锁文件夹具",
-      checkLicensesFresh({ rootDir: licensesRoot, stat: statOf }),
-      "第三方许可证清单早于锁文件",
+      "许可证清单缺指纹头夹具",
+      checkLicensesFresh({ rootDir: licensesRoot }),
+      "缺指纹头",
     );
-    mtimeTable.set("/docs/THIRD_PARTY_LICENSES.md", 400);
-    check("许可证清单新鲜正形态", checkLicensesFresh({ rootDir: licensesRoot, stat: statOf }), "empty");
+    // 指纹不匹配（清单指纹对的是旧锁内容，Cargo.lock 已变）。
+    writeFileSync(
+      licenseManifest,
+      `# licenses\n\n${renderFingerprintLine({
+        cargoLockHash: lockFingerprintOf("cargo-lock-v0"),
+        pnpmLockHash: lockFingerprintOf("pnpm-lock-v1"),
+      })}\n`,
+    );
+    checkIncludes(
+      "许可证清单指纹不匹配夹具",
+      checkLicensesFresh({ rootDir: licensesRoot }),
+      "指纹与 Cargo.lock 不符",
+    );
+    // 新鲜绿：指纹行按当前锁内容实算（真实 hash 路径）。
+    writeFileSync(
+      licenseManifest,
+      `# licenses\n\n${renderFingerprintLine({
+        cargoLockHash: lockFingerprintOf("cargo-lock-v1"),
+        pnpmLockHash: lockFingerprintOf("pnpm-lock-v1"),
+      })}\n`,
+    );
+    check("许可证清单指纹新鲜正形态", checkLicensesFresh({ rootDir: licensesRoot }), "empty");
   } finally {
     rmSync(licensesRoot, { recursive: true, force: true });
   }
@@ -670,13 +677,19 @@ export function selfTest({ errorLog = console.error, log = console.log } = {}) {
       }),
     );
     writeFileSync(join(repoDir, "src-tauri", "Cargo.toml"), '[package]\nname = "fixture"\nversion = "2.0.0"\n');
-    // R78 件四/1759 号：夹具仓补许可证清单三件（先两把锁后清单——清单 mtime
-    // 必须晚于锁，新鲜度断言的时序前提）。
+    // R78 件四/1759 号 + 1761 号复验改判据：夹具仓补许可证清单三件——
+    // 清单带按两把锁内容实算的指纹头（内容寻址，与写入时序无关）。
     mkdirSync(join(repoDir, "docs"), { recursive: true });
     mkdirSync(join(repoDir, "engine-rs"), { recursive: true });
     writeFileSync(join(repoDir, "engine-rs", "Cargo.lock"), "lock");
     writeFileSync(join(repoDir, "pnpm-lock.yaml"), "lock");
-    writeFileSync(join(repoDir, "docs", "THIRD_PARTY_LICENSES.md"), "# licenses");
+    writeFileSync(
+      join(repoDir, "docs", "THIRD_PARTY_LICENSES.md"),
+      `# licenses\n\n${renderFingerprintLine({
+        cargoLockHash: lockFingerprintOf("lock"),
+        pnpmLockHash: lockFingerprintOf("lock"),
+      })}\n`,
+    );
     check("夹具仓基础项全过", collectProblems({}, { rootDir: repoDir }), "empty");
     const outDir = join(repoDir, "out");
     mkdirSync(outDir);
