@@ -1097,7 +1097,7 @@ mod tests {
         ]}}]})
         .to_string();
         let app = axum::Router::new().route(
-            "/models/:model",
+            "/models/{model}",
             axum::routing::post(move || async move {
                 (
                     [(axum::http::header::CONTENT_TYPE, "application/json")],

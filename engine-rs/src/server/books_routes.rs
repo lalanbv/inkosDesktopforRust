@@ -351,12 +351,12 @@ fn invalid_book_id_response(id: &str) -> (StatusCode, Json<serde_json::Value>) {
 pub async fn plan(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-    body: Option<Json<PlanBody>>,
+    body: crate::server::OptionalJson<PlanBody>,
 ) -> impl IntoResponse {
     if book_id_is_unsafe(&book_id) {
         return invalid_book_id_response(&book_id);
     }
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
     match run_plan(&runtime, &book_id, body.context.as_deref()).await {
         Ok(result) => (
             StatusCode::OK,
@@ -520,12 +520,12 @@ pub struct DraftResponse {
 pub async fn draft(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-    body: Option<Json<DraftBody>>,
+    body: crate::server::OptionalJson<DraftBody>,
 ) -> axum::response::Response {
     if book_id_is_unsafe(&book_id) {
         return invalid_book_id_response(&book_id).into_response();
     }
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
     runtime
         .hub
         .broadcast("draft:start", &serde_json::json!({ "bookId": book_id }));
@@ -618,9 +618,9 @@ pub struct ReviseBody {
 pub async fn revise(
     State(runtime): State<BooksRuntime>,
     Path((book_id, chapter)): Path<(String, String)>,
-    body: Option<Json<ReviseBody>>,
+    body: crate::server::OptionalJson<ReviseBody>,
 ) -> impl IntoResponse {
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
     let Ok(chapter_number) = chapter.parse::<u32>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -676,11 +676,9 @@ pub async fn revise(
 pub async fn rewrite(
     State(runtime): State<BooksRuntime>,
     Path((book_id, chapter)): Path<(String, String)>,
-    body: Option<Json<serde_json::Value>>,
+    body: crate::server::OptionalJson<serde_json::Value>,
 ) -> impl IntoResponse {
-    let parsed = body
-        .map(|Json(value)| value)
-        .unwrap_or_else(|| serde_json::json!({}));
+    let parsed = body.into_inner().unwrap_or_else(|| serde_json::json!({}));
     let broadcast_error = |runtime: &BooksRuntime, book_id: &str, message: String| {
         runtime.hub.broadcast(
             "rewrite:error",
@@ -1429,12 +1427,12 @@ pub struct ComposeChapterResult {
 pub async fn compose(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-    body: Option<Json<ComposeBody>>,
+    body: crate::server::OptionalJson<ComposeBody>,
 ) -> impl IntoResponse {
     if book_id_is_unsafe(&book_id) {
         return invalid_book_id_response(&book_id);
     }
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
     match run_compose(&runtime, &book_id, body.context.as_deref()).await {
         Ok(result) => (
             StatusCode::OK,
@@ -1981,7 +1979,7 @@ pub struct ResyncResult {
 pub async fn resync(
     State(runtime): State<BooksRuntime>,
     Path((book_id, chapter)): Path<(String, String)>,
-    body: Option<Json<ReviseBody>>,
+    body: crate::server::OptionalJson<ReviseBody>,
 ) -> impl IntoResponse {
     // TS parseInt NaN → findIndex 无命中 → 500 逐字文案；body（externalContext）
     // 仅进 governed 输入（暂缓件），此处容忍解析。
@@ -2447,12 +2445,12 @@ pub fn sensitive_check_payload(
 pub async fn check(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-    body: Option<Json<CheckBody>>,
+    body: crate::server::OptionalJson<CheckBody>,
 ) -> impl IntoResponse {
     if book_id_is_unsafe(&book_id) {
         return invalid_book_id_response(&book_id).into_response();
     }
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
     // 校验先于存在性判定（fork 惯例——workspace brief 1668 同序；TS 腿同序）。
     let Some(content) = body.content else {
         return (
@@ -2934,21 +2932,24 @@ mod tests {
 
     fn app(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
-            .route("/api/v1/books/:id/plan", axum::routing::post(plan))
-            .route("/api/v1/books/:id/settle", axum::routing::post(settle))
-            .route("/api/v1/books/:id/draft", axum::routing::post(draft))
+            .route("/api/v1/books/{id}/plan", axum::routing::post(plan))
+            .route("/api/v1/books/{id}/settle", axum::routing::post(settle))
+            .route("/api/v1/books/{id}/draft", axum::routing::post(draft))
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .route(
-                "/api/v1/books/:id/repair-state/:chapter",
+                "/api/v1/books/{id}/repair-state/{chapter}",
                 axum::routing::post(repair_state),
             )
-            .route("/api/v1/books/:id/analytics", axum::routing::get(analytics))
-            .route("/api/v1/books/:id/eval", axum::routing::get(eval))
-            .route("/api/v1/books/:id/export", axum::routing::get(export))
-            .route("/api/v1/books/:id/check", axum::routing::post(check))
+            .route(
+                "/api/v1/books/{id}/analytics",
+                axum::routing::get(analytics),
+            )
+            .route("/api/v1/books/{id}/eval", axum::routing::get(eval))
+            .route("/api/v1/books/{id}/export", axum::routing::get(export))
+            .route("/api/v1/books/{id}/check", axum::routing::post(check))
             .with_state(runtime)
     }
 

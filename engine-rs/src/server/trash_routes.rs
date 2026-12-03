@@ -318,15 +318,15 @@ mod tests {
                 axum::routing::post(purge_trashed_book),
             )
             .route(
-                "/api/v1/books/:id/trash",
+                "/api/v1/books/{id}/trash",
                 axum::routing::get(list_chapter_trash_route),
             )
             .route(
-                "/api/v1/books/:id/trash/restore",
+                "/api/v1/books/{id}/trash/restore",
                 axum::routing::post(restore_trashed_chapter),
             )
             .route(
-                "/api/v1/books/:id/trash/purge",
+                "/api/v1/books/{id}/trash/purge",
                 axum::routing::post(purge_trashed_chapter),
             )
             .with_state(runtime)

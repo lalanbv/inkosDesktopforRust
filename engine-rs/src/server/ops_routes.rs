@@ -926,10 +926,10 @@ pub struct RadarAnalyzeBody {
 
 pub async fn post_radar_analyze(
     State(runtime): State<BooksRuntime>,
-    body: Option<Json<RadarAnalyzeBody>>,
+    body: crate::server::OptionalJson<RadarAnalyzeBody>,
 ) -> impl IntoResponse {
     runtime.hub.broadcast("radar:start", &json!({}));
-    let selection = body.and_then(|Json(b)| b.selection);
+    let selection = body.into_inner().and_then(|b| b.selection);
     let result = async {
         let rankings = crate::agents::radar::fetch_rankings().await;
         crate::agents::radar::run_radar_analyze(
@@ -2678,7 +2678,7 @@ mod tests {
         index.close();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/hybrid-search",
+                "/api/v1/books/{id}/hybrid-search",
                 axum::routing::post(post_hybrid_search),
             )
             .with_state(runtime_for(dir.path()));
@@ -2888,7 +2888,7 @@ mod tests {
         std::fs::write(dir.path().join("inkos.json"), "{}").unwrap();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/style-binding",
+                "/api/v1/books/{id}/style-binding",
                 axum::routing::put(save_style_binding),
             )
             .with_state(runtime_for(dir.path()));
@@ -2916,7 +2916,7 @@ mod tests {
         let app = || {
             axum::Router::new()
                 .route(
-                    "/api/v1/books/:id/deconstruct",
+                    "/api/v1/books/{id}/deconstruct",
                     axum::routing::post(post_deconstruct),
                 )
                 .with_state(runtime_for(dir.path()))

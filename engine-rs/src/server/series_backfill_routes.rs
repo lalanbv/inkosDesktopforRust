@@ -400,9 +400,9 @@ mod tests {
 
     fn app(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
-            .route("/api/v1/books/:id/series-backfill/apply", post(apply))
+            .route("/api/v1/books/{id}/series-backfill/apply", post(apply))
             .route(
-                "/api/v1/books/:id/series-backfill/existing",
+                "/api/v1/books/{id}/series-backfill/existing",
                 axum::routing::get(existing),
             )
             .with_state(runtime)

@@ -112,10 +112,10 @@ mod tests {
         Router::new()
             .route("/api/v1/books", get(|| async { "list" }))
             .route("/api/v1/books/create", post(|| async { "create" }))
-            .route("/api/v1/books/:id", get(|| async { "book" }))
-            .route("/api/v1/books/:id/timeline", get(|| async { "timeline" }))
+            .route("/api/v1/books/{id}", get(|| async { "book" }))
+            .route("/api/v1/books/{id}/timeline", get(|| async { "timeline" }))
             .route(
-                "/api/v1/projects/:id/story-graph",
+                "/api/v1/projects/{id}/story-graph",
                 get(|| async { "graph" }),
             )
             .route("/api/v1/health", get(|| async { "health" }))

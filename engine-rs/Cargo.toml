@@ -42,7 +42,8 @@ tracing-appender = "0.2"
 # regex crate 配合 OnceLock 编译一次，零运行时多余分配。
 regex = "1"
 # HTTP 服务（strangler 切换面）：让已移植函数作为 /api/v1/* 端点服务，逐步替换 Node sidecar。
-axum = "0.7"
+# R77 件一/1767 号：升 axum 0.8（路由语法迁 `{param}`/`{*rest}`；tower-http 0.5 兼容）。
+axum = "0.8"
 tower-http = { version = "0.5", features = ["cors", "trace"] }
 # URL 解析：guessServiceFromBaseUrl 提取 hostname，须与 TS new URL().hostname 同源（避免手写解析分歧）
 url = "2"

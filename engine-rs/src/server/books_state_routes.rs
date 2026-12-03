@@ -3109,7 +3109,7 @@ mod tests {
         axum::Router::new()
             .route("/api/v1/books", axum::routing::get(list_books))
             .route(
-                "/api/v1/books/:id",
+                "/api/v1/books/{id}",
                 axum::routing::get(book_detail)
                     .put(update_book)
                     .delete(delete_book),
@@ -3117,75 +3117,75 @@ mod tests {
             // R96 批二/1741 号：出稿清单端点（R91 教训：测试 router 必须真实
             // 注册被测路由，否则 405 假红）。
             .route(
-                "/api/v1/books/:id/export-manifest",
+                "/api/v1/books/{id}/export-manifest",
                 axum::routing::get(export_manifest),
             )
             // R84 批一/1745 号：AI 参与度报告端点。
             .route(
-                "/api/v1/books/:id/ai-provenance",
+                "/api/v1/books/{id}/ai-provenance",
                 axum::routing::get(ai_provenance),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num",
+                "/api/v1/books/{id}/chapters/{num}",
                 axum::routing::get(read_chapter).put(put_chapter),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/approve",
+                "/api/v1/books/{id}/chapters/{num}/approve",
                 axum::routing::post(approve_chapter),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/reject",
+                "/api/v1/books/{id}/chapters/{num}/reject",
                 axum::routing::post(reject_chapter),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/versions/:versionId",
+                "/api/v1/books/{id}/chapters/{num}/versions/{versionId}",
                 axum::routing::get(get_chapter_version),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/versions/:versionId/restore",
+                "/api/v1/books/{id}/chapters/{num}/versions/{versionId}/restore",
                 axum::routing::post(restore_chapter_version),
             )
             .route(
-                "/api/v1/books/:id/versions/stats",
+                "/api/v1/books/{id}/versions/stats",
                 axum::routing::get(versions_stats),
             )
             .route(
-                "/api/v1/books/:id/versions/prune",
+                "/api/v1/books/{id}/versions/prune",
                 axum::routing::post(versions_prune),
             )
-            .route("/api/v1/books/:id/truth", axum::routing::get(truth_list))
+            .route("/api/v1/books/{id}/truth", axum::routing::get(truth_list))
             .route(
-                "/api/v1/books/:id/timeline",
+                "/api/v1/books/{id}/timeline",
                 axum::routing::get(get_timeline).put(put_timeline),
             )
             .route(
-                "/api/v1/books/:id/series-backfill/extract",
+                "/api/v1/books/{id}/series-backfill/extract",
                 axum::routing::post(crate::server::series_backfill_routes::extract),
             )
             .route(
-                "/api/v1/books/:id/series-backfill/apply",
+                "/api/v1/books/{id}/series-backfill/apply",
                 axum::routing::post(crate::server::series_backfill_routes::apply),
             )
             .route(
-                "/api/v1/books/:id/series-backfill/existing",
+                "/api/v1/books/{id}/series-backfill/existing",
                 axum::routing::get(crate::server::series_backfill_routes::existing),
             )
             .route(
-                "/api/v1/books/:id/truth/*file",
+                "/api/v1/books/{id}/truth/{*file}",
                 axum::routing::get(truth_file),
             )
             .route(
-                "/api/v1/books/:id/chapter-review-mode",
+                "/api/v1/books/{id}/chapter-review-mode",
                 axum::routing::get(get_review_mode).put(put_review_mode),
             )
             .route(
-                "/api/v1/books/:id/timeline-auto-beats",
+                "/api/v1/books/{id}/timeline-auto-beats",
                 axum::routing::get(get_timeline_auto_beats).put(put_timeline_auto_beats),
             )
             // 1681 号：export-save 源一致性 409 测试用（生产装配见主路由表；
             // 此处测试面单独挂载）。
             .route(
-                "/api/v1/books/:id/export-save",
+                "/api/v1/books/{id}/export-save",
                 axum::routing::post(export_save),
             )
             .with_state(runtime)

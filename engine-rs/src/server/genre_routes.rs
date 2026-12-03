@@ -343,7 +343,7 @@ mod tests {
 
     fn genre_app(root: &std::path::Path) -> axum::Router {
         axum::Router::new().route(
-            "/api/v1/genres/:id",
+            "/api/v1/genres/{id}",
             axum::routing::get(genre_detail).with_state(runtime_for(root)),
         )
     }

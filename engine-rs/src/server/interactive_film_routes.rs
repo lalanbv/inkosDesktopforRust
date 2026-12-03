@@ -692,8 +692,9 @@ pub struct NodeImageBody {
 pub async fn post_node_image(
     State(runtime): State<BooksRuntime>,
     AxumPath((id, node_id)): AxumPath<(String, String)>,
-    body: Option<Json<NodeImageBody>>,
+    body: crate::server::OptionalJson<NodeImageBody>,
 ) -> impl IntoResponse {
+    let body = body.into_inner();
     if !is_safe_book_id(&id) {
         return invalid_id(&id);
     }

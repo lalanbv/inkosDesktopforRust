@@ -86,9 +86,9 @@ pub struct WriteNextResponse {
 pub async fn write_next(
     State(runtime): State<WriteNextRuntime>,
     Path(book_id): Path<String>,
-    body: Option<Json<WriteNextBody>>,
+    body: crate::server::OptionalJson<WriteNextBody>,
 ) -> impl IntoResponse {
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
 
     runtime
         .hub
@@ -297,7 +297,7 @@ mod tests {
     fn app_for(runtime: WriteNextRuntime) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/books/:id/write-next",
+                "/api/v1/books/{id}/write-next",
                 axum::routing::post(write_next),
             )
             .with_state(runtime)

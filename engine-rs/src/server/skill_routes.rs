@@ -999,7 +999,7 @@ async fn visit_skill_documents(
 pub async fn put_skill_documents(
     State(runtime): State<BooksRuntime>,
     AxumPath(skill_id): AxumPath<String>,
-    body: Option<Json<Value>>,
+    body: crate::server::OptionalJson<Value>,
 ) -> impl IntoResponse {
     let root = runtime.state.project_root();
     let id = match normalize_studio_skill_id(&skill_id, "skillId") {
@@ -1007,7 +1007,7 @@ pub async fn put_skill_documents(
         Err(response) => return response,
     };
     // TS body.documents 缺失 → TypeError 无局部 catch → 500 固定文案。
-    let Some(Json(body)) = body else {
+    let Some(body) = body.into_inner() else {
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",

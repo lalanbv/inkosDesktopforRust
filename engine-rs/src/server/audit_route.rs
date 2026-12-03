@@ -65,9 +65,9 @@ pub struct AuditBody {
 pub async fn audit_chapter(
     State(runtime): State<AuditRuntime>,
     Path((book_id, chapter)): Path<(String, String)>,
-    body: Option<Json<AuditBody>>,
+    body: crate::server::OptionalJson<AuditBody>,
 ) -> impl IntoResponse {
-    let Json(body) = body.unwrap_or_default();
+    let body = body.unwrap_or_default();
     let Ok(chapter_number) = chapter.parse::<u32>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -244,7 +244,7 @@ mod tests {
         let runtime = fixture_with_empty_chapters(dir.path());
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/audit/:chapter",
+                "/api/v1/books/{id}/audit/{chapter}",
                 axum::routing::post(audit_chapter),
             )
             .with_state(runtime);
@@ -310,7 +310,7 @@ mod tests {
         let mut subscriber = hub.subscribe();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/audit/:chapter",
+                "/api/v1/books/{id}/audit/{chapter}",
                 axum::routing::post(audit_chapter),
             )
             .with_state(runtime);

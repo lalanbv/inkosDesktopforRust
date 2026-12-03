@@ -1,10 +1,10 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T05:19:32.939Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T18:07:25.377Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=59a4394cb632d441dd83bdd1b2a696374dcb7a15532feafcd82d19bb87fabdce pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
+<!-- inkos:licenses-fingerprint cargo-lock=a4eca126788b2d86eb76a46344360fcb884ca57f941981bbbe0cdd039c8904ad pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
 
-## npm 依赖（1207 包）
+## npm 依赖（1058 包）
 
 | 包 | 版本 | 许可证 |
 | --- | --- | --- |
@@ -134,85 +134,8 @@
 | @earendil-works/pi-schema | 1.6.0 | MIT |
 | @earendil-works/pi-telemetry | 1.6.0 | MIT |
 | @ecies/ciphers | 0.2.6 | MIT |
-| @emnapi/runtime | 1.11.3 | MIT |
-| @esbuild/aix-ppc64 | 0.25.12 | MIT |
-| @esbuild/aix-ppc64 | 0.27.3 | MIT |
-| @esbuild/aix-ppc64 | 0.28.2 | MIT |
-| @esbuild/android-arm | 0.25.12 | MIT |
-| @esbuild/android-arm | 0.27.3 | MIT |
-| @esbuild/android-arm | 0.28.2 | MIT |
-| @esbuild/android-arm64 | 0.25.12 | MIT |
-| @esbuild/android-arm64 | 0.27.3 | MIT |
-| @esbuild/android-arm64 | 0.28.2 | MIT |
-| @esbuild/android-x64 | 0.25.12 | MIT |
-| @esbuild/android-x64 | 0.27.3 | MIT |
-| @esbuild/android-x64 | 0.28.2 | MIT |
 | @esbuild/darwin-arm64 | 0.25.12 | MIT |
-| @esbuild/darwin-arm64 | 0.27.3 | MIT |
 | @esbuild/darwin-arm64 | 0.28.2 | MIT |
-| @esbuild/darwin-x64 | 0.25.12 | MIT |
-| @esbuild/darwin-x64 | 0.27.3 | MIT |
-| @esbuild/darwin-x64 | 0.28.2 | MIT |
-| @esbuild/freebsd-arm64 | 0.25.12 | MIT |
-| @esbuild/freebsd-arm64 | 0.27.3 | MIT |
-| @esbuild/freebsd-arm64 | 0.28.2 | MIT |
-| @esbuild/freebsd-x64 | 0.25.12 | MIT |
-| @esbuild/freebsd-x64 | 0.27.3 | MIT |
-| @esbuild/freebsd-x64 | 0.28.2 | MIT |
-| @esbuild/linux-arm | 0.25.12 | MIT |
-| @esbuild/linux-arm | 0.27.3 | MIT |
-| @esbuild/linux-arm | 0.28.2 | MIT |
-| @esbuild/linux-arm64 | 0.25.12 | MIT |
-| @esbuild/linux-arm64 | 0.27.3 | MIT |
-| @esbuild/linux-arm64 | 0.28.2 | MIT |
-| @esbuild/linux-ia32 | 0.25.12 | MIT |
-| @esbuild/linux-ia32 | 0.27.3 | MIT |
-| @esbuild/linux-ia32 | 0.28.2 | MIT |
-| @esbuild/linux-loong64 | 0.25.12 | MIT |
-| @esbuild/linux-loong64 | 0.27.3 | MIT |
-| @esbuild/linux-loong64 | 0.28.2 | MIT |
-| @esbuild/linux-mips64el | 0.25.12 | MIT |
-| @esbuild/linux-mips64el | 0.27.3 | MIT |
-| @esbuild/linux-mips64el | 0.28.2 | MIT |
-| @esbuild/linux-ppc64 | 0.25.12 | MIT |
-| @esbuild/linux-ppc64 | 0.27.3 | MIT |
-| @esbuild/linux-ppc64 | 0.28.2 | MIT |
-| @esbuild/linux-riscv64 | 0.25.12 | MIT |
-| @esbuild/linux-riscv64 | 0.27.3 | MIT |
-| @esbuild/linux-riscv64 | 0.28.2 | MIT |
-| @esbuild/linux-s390x | 0.25.12 | MIT |
-| @esbuild/linux-s390x | 0.27.3 | MIT |
-| @esbuild/linux-s390x | 0.28.2 | MIT |
-| @esbuild/linux-x64 | 0.25.12 | MIT |
-| @esbuild/linux-x64 | 0.27.3 | MIT |
-| @esbuild/linux-x64 | 0.28.2 | MIT |
-| @esbuild/netbsd-arm64 | 0.25.12 | MIT |
-| @esbuild/netbsd-arm64 | 0.27.3 | MIT |
-| @esbuild/netbsd-arm64 | 0.28.2 | MIT |
-| @esbuild/netbsd-x64 | 0.25.12 | MIT |
-| @esbuild/netbsd-x64 | 0.27.3 | MIT |
-| @esbuild/netbsd-x64 | 0.28.2 | MIT |
-| @esbuild/openbsd-arm64 | 0.25.12 | MIT |
-| @esbuild/openbsd-arm64 | 0.27.3 | MIT |
-| @esbuild/openbsd-arm64 | 0.28.2 | MIT |
-| @esbuild/openbsd-x64 | 0.25.12 | MIT |
-| @esbuild/openbsd-x64 | 0.27.3 | MIT |
-| @esbuild/openbsd-x64 | 0.28.2 | MIT |
-| @esbuild/openharmony-arm64 | 0.25.12 | MIT |
-| @esbuild/openharmony-arm64 | 0.27.3 | MIT |
-| @esbuild/openharmony-arm64 | 0.28.2 | MIT |
-| @esbuild/sunos-x64 | 0.25.12 | MIT |
-| @esbuild/sunos-x64 | 0.27.3 | MIT |
-| @esbuild/sunos-x64 | 0.28.2 | MIT |
-| @esbuild/win32-arm64 | 0.25.12 | MIT |
-| @esbuild/win32-arm64 | 0.27.3 | MIT |
-| @esbuild/win32-arm64 | 0.28.2 | MIT |
-| @esbuild/win32-ia32 | 0.25.12 | MIT |
-| @esbuild/win32-ia32 | 0.27.3 | MIT |
-| @esbuild/win32-ia32 | 0.28.2 | MIT |
-| @esbuild/win32-x64 | 0.25.12 | MIT |
-| @esbuild/win32-x64 | 0.27.3 | MIT |
-| @esbuild/win32-x64 | 0.28.2 | MIT |
 | @exodus/bytes | 1.16.0 | MIT |
 | @floating-ui/core | 1.8.0 | MIT |
 | @floating-ui/dom | 1.8.0 | MIT |
@@ -226,31 +149,7 @@
 | @iconify/utils | 3.1.0 | MIT |
 | @img/colour | 1.1.0 | MIT |
 | @img/sharp-darwin-arm64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-darwin-x64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-freebsd-wasm32 | 0.35.5 | Apache-2.0 |
 | @img/sharp-libvips-darwin-arm64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-darwin-x64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linux-arm | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linux-arm64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linux-ppc64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linux-riscv64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linux-s390x | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linux-x64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linuxmusl-arm64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-libvips-linuxmusl-x64 | 1.3.4 | LGPL-3.0-or-later |
-| @img/sharp-linux-arm | 0.35.5 | Apache-2.0 |
-| @img/sharp-linux-arm64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-linux-ppc64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-linux-riscv64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-linux-s390x | 0.35.5 | Apache-2.0 |
-| @img/sharp-linux-x64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-linuxmusl-arm64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-linuxmusl-x64 | 0.35.5 | Apache-2.0 |
-| @img/sharp-wasm32 | 0.35.5 | Apache-2.0 AND LGPL-3.0-or-later AND MIT |
-| @img/sharp-webcontainers-wasm32 | 0.35.5 | Apache-2.0 |
-| @img/sharp-win32-arm64 | 0.35.5 | Apache-2.0 AND LGPL-3.0-or-later |
-| @img/sharp-win32-ia32 | 0.35.5 | Apache-2.0 AND LGPL-3.0-or-later |
-| @img/sharp-win32-x64 | 0.35.5 | Apache-2.0 AND LGPL-3.0-or-later |
 | @inquirer/ansi | 1.0.2 | MIT |
 | @inquirer/confirm | 5.1.21 | MIT |
 | @inquirer/core | 10.3.2 | MIT |
@@ -316,31 +215,7 @@
 | @radix-ui/react-use-layout-effect | 1.1.1 | MIT |
 | @radix-ui/react-use-layout-effect | 1.1.4 | MIT |
 | @rolldown/pluginutils | 1.0.0-beta.27 | MIT |
-| @rollup/rollup-android-arm-eabi | 4.59.0 | MIT |
-| @rollup/rollup-android-arm64 | 4.59.0 | MIT |
 | @rollup/rollup-darwin-arm64 | 4.59.0 | MIT |
-| @rollup/rollup-darwin-x64 | 4.59.0 | MIT |
-| @rollup/rollup-freebsd-arm64 | 4.59.0 | MIT |
-| @rollup/rollup-freebsd-x64 | 4.59.0 | MIT |
-| @rollup/rollup-linux-arm-gnueabihf | 4.59.0 | MIT |
-| @rollup/rollup-linux-arm-musleabihf | 4.59.0 | MIT |
-| @rollup/rollup-linux-arm64-gnu | 4.59.0 | MIT |
-| @rollup/rollup-linux-arm64-musl | 4.59.0 | MIT |
-| @rollup/rollup-linux-loong64-gnu | 4.59.0 | MIT |
-| @rollup/rollup-linux-loong64-musl | 4.59.0 | MIT |
-| @rollup/rollup-linux-ppc64-gnu | 4.59.0 | MIT |
-| @rollup/rollup-linux-ppc64-musl | 4.59.0 | MIT |
-| @rollup/rollup-linux-riscv64-gnu | 4.59.0 | MIT |
-| @rollup/rollup-linux-riscv64-musl | 4.59.0 | MIT |
-| @rollup/rollup-linux-s390x-gnu | 4.59.0 | MIT |
-| @rollup/rollup-linux-x64-gnu | 4.59.0 | MIT |
-| @rollup/rollup-linux-x64-musl | 4.59.0 | MIT |
-| @rollup/rollup-openbsd-x64 | 4.59.0 | MIT |
-| @rollup/rollup-openharmony-arm64 | 4.59.0 | MIT |
-| @rollup/rollup-win32-arm64-msvc | 4.59.0 | MIT |
-| @rollup/rollup-win32-ia32-msvc | 4.59.0 | MIT |
-| @rollup/rollup-win32-x64-gnu | 4.59.0 | MIT |
-| @rollup/rollup-win32-x64-msvc | 4.59.0 | MIT |
 | @sec-ant/readable-stream | 0.4.1 | MIT |
 | @shadcn/registry | 0.2.2 | MIT |
 | @shikijs/core | 3.23.0 | MIT |
@@ -429,18 +304,8 @@
 | @streamdown/mermaid | 1.0.4 | Apache-2.0 |
 | @tailwindcss/node | 4.3.5 | MIT |
 | @tailwindcss/oxide | 4.3.5 | MIT |
-| @tailwindcss/oxide-android-arm64 | 4.3.5 | MIT |
 | @tailwindcss/oxide-darwin-arm64 | 4.3.5 | MIT |
-| @tailwindcss/oxide-darwin-x64 | 4.3.5 | MIT |
-| @tailwindcss/oxide-freebsd-x64 | 4.3.5 | MIT |
-| @tailwindcss/oxide-linux-arm-gnueabihf | 4.3.5 | MIT |
-| @tailwindcss/oxide-linux-arm64-gnu | 4.3.5 | MIT |
-| @tailwindcss/oxide-linux-arm64-musl | 4.3.5 | MIT |
-| @tailwindcss/oxide-linux-x64-gnu | 4.3.5 | MIT |
-| @tailwindcss/oxide-linux-x64-musl | 4.3.5 | MIT |
 | @tailwindcss/oxide-wasm32-wasi | 4.3.5 | MIT |
-| @tailwindcss/oxide-win32-arm64-msvc | 4.3.5 | MIT |
-| @tailwindcss/oxide-win32-x64-msvc | 4.3.5 | MIT |
 | @tailwindcss/vite | 4.3.5 | MIT |
 | @testing-library/dom | 10.4.2 | MIT |
 | @testing-library/react | 16.3.3 | MIT |
@@ -694,7 +559,6 @@
 | es6-iterator | 2.0.3 | MIT |
 | es6-symbol | 3.1.4 | ISC |
 | esbuild | 0.25.12 | MIT |
-| esbuild | 0.27.3 | MIT |
 | esbuild | 0.28.2 | MIT |
 | escalade | 3.2.0 | MIT |
 | escape-string-regexp | 2.0.0 | MIT |
@@ -779,7 +643,6 @@
 | human-signals | 8.0.1 | Apache-2.0 |
 | iconv-lite | 0.6.3 | MIT |
 | ignore | 5.3.2 | MIT |
-| image-size | 2.0.2 | MIT |
 | image-size | 2.3.0 | MIT |
 | immediate | 3.0.6 | MIT |
 | indent-string | 5.0.0 | MIT |
@@ -844,17 +707,7 @@
 | layout-base | 2.0.1 | MIT |
 | lie | 3.3.0 | MIT |
 | lightningcss | 1.33.0 | MPL-2.0 |
-| lightningcss-android-arm64 | 1.33.0 | MPL-2.0 |
 | lightningcss-darwin-arm64 | 1.33.0 | MPL-2.0 |
-| lightningcss-darwin-x64 | 1.33.0 | MPL-2.0 |
-| lightningcss-freebsd-x64 | 1.33.0 | MPL-2.0 |
-| lightningcss-linux-arm-gnueabihf | 1.33.0 | MPL-2.0 |
-| lightningcss-linux-arm64-gnu | 1.33.0 | MPL-2.0 |
-| lightningcss-linux-arm64-musl | 1.33.0 | MPL-2.0 |
-| lightningcss-linux-x64-gnu | 1.33.0 | MPL-2.0 |
-| lightningcss-linux-x64-musl | 1.33.0 | MPL-2.0 |
-| lightningcss-win32-arm64-msvc | 1.33.0 | MPL-2.0 |
-| lightningcss-win32-x64-msvc | 1.33.0 | MPL-2.0 |
 | lodash-es | 4.18.1 | MIT |
 | lodash.isequal | 4.5.0 | MIT |
 | log-symbols | 6.0.0 | MIT |
@@ -1125,7 +978,6 @@
 | tldts | 7.0.26 | MIT |
 | tldts-core | 7.0.26 | MIT |
 | to-regex-range | 5.0.1 | MIT |
-| tough-cookie | 6.0.1 | BSD-3-Clause |
 | tough-cookie | 6.1.0 | BSD-3-Clause |
 | tr46 | 0.0.3 | MIT |
 | tr46 | 7.0.0 | MIT |
@@ -1176,7 +1028,6 @@
 | vfile-location | 5.0.3 | MIT |
 | vfile-message | 4.0.3 | MIT |
 | vite | 6.4.6 | MIT |
-| vite | 7.3.1 | MIT |
 | vite | 7.3.8 | MIT |
 | vitest | 5.1.2 | MIT |
 | w3c-xmlserializer | 6.0.0 | MIT |
@@ -1514,7 +1365,7 @@
 - encoding_rs 0.8.44
 ## 许可证 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License
 
-- matchit 0.7.3
+- matchit 0.8.4
 ## 许可证 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License
 
 - subtle 2.6.1
@@ -1626,9 +1477,6 @@
 - try-lock 0.2.5
 ## 许可证 MIT License
 
-- axum 0.7.9
-## 许可证 MIT License
-
 - slab 0.4.12
 ## 许可证 MIT License
 
@@ -1652,6 +1500,9 @@
 - tower 0.5.3
 ## 许可证 MIT License
 
+- axum 0.8.9
+## 许可证 MIT License
+
 - tower-http 0.5.2
 - tower-http 0.6.11
 ## 许可证 MIT License
@@ -1669,9 +1520,6 @@
 - synstructure 0.14.0
 ## 许可证 MIT License
 
-- axum-core 0.4.5
-## 许可证 MIT License
-
 - lopdf 0.42.0
 - lopdf 0.44.0
 - pom 1.1.0
@@ -1680,10 +1528,13 @@
 - tokio-macros 2.7.2
 ## 许可证 MIT License
 
+- axum-core 0.5.6
+## 许可证 MIT License
+
 - cfg_aliases 0.2.2
 ## 许可证 MIT License
 
-- matchit 0.7.3
+- matchit 0.8.4
 ## 许可证 MIT License
 
 - core_maths 0.1.1

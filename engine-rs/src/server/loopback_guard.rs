@@ -371,7 +371,7 @@ mod tests {
         // 859 号：855 惯用形——常量间接（apiKey 字段名+字面量同现即报，与值无关）。
         const LEAKED_KEY: &str = "test-key-secret";
         let inner = Router::new().route(
-            "/api/v1/services/:service/secret",
+            "/api/v1/services/{service}/secret",
             get(|| async { axum::Json(serde_json::json!({ "apiKey": LEAKED_KEY })) }),
         );
         let guarded = with_loopback_guard(inner, LoopbackGuardConfig::default());

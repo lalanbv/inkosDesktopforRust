@@ -106,15 +106,15 @@ fn fixture(root: &std::path::Path) {
 fn app(runtime: BooksRuntime) -> axum::Router {
     axum::Router::new()
         .route(
-            "/api/v1/books/:id/chapters/:num/workspace/brief",
+            "/api/v1/books/{id}/chapters/{num}/workspace/brief",
             axum::routing::put(put_workspace_brief),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/versions/:versionId",
+            "/api/v1/books/{id}/chapters/{num}/versions/{versionId}",
             axum::routing::get(get_chapter_version),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/versions/:versionId/restore",
+            "/api/v1/books/{id}/chapters/{num}/versions/{versionId}/restore",
             axum::routing::post(restore_chapter_version),
         )
         .with_state(runtime)

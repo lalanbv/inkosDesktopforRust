@@ -234,12 +234,12 @@ pub async fn get_artifact_revision(
 pub async fn post_adopt_work_revision(
     State(runtime): State<BooksRuntime>,
     AxumPath((work_id, artifact_id, revision_id)): AxumPath<(String, String, String)>,
-    body: Option<Json<AdoptRequestBody>>,
+    body: crate::server::OptionalJson<AdoptRequestBody>,
 ) -> Response {
     let root = runtime.state.project_root();
     // TS `await c.req.json()` 无 body 时抛错 → 500 固定文案；缺 expectedCurrent
     // 字段与 null 语义不同（strict !== 比较）——double option 保真。
-    let Some(Json(body)) = body else {
+    let Some(body) = body.into_inner() else {
         return internal_error_response();
     };
     let expected = flatten_double_option(body.expected_current_revision_id);
@@ -379,9 +379,9 @@ pub async fn list_profiles(State(runtime): State<BooksRuntime>) -> Response {
 /// 重复 id（内置或自定义，registry 全集判断）→ 409 PROFILE_EXISTS。
 pub async fn post_profile(
     State(runtime): State<BooksRuntime>,
-    body: Option<Json<Value>>,
+    body: crate::server::OptionalJson<Value>,
 ) -> Response {
-    let Some(Json(body)) = body else {
+    let Some(body) = body.into_inner() else {
         return internal_error_response();
     };
     let root = runtime.state.project_root();
@@ -419,9 +419,9 @@ pub async fn post_profile(
 pub async fn put_profile(
     State(runtime): State<BooksRuntime>,
     AxumPath(profile_id): AxumPath<String>,
-    body: Option<Json<Value>>,
+    body: crate::server::OptionalJson<Value>,
 ) -> Response {
-    let Some(Json(body)) = body else {
+    let Some(body) = body.into_inner() else {
         return internal_error_response();
     };
     let root = runtime.state.project_root();

@@ -6,11 +6,14 @@
 //   node scripts/check-route-parity.mjs --self-check   # 四夹具自检（847 号精神）
 //
 // 解析：TS `app.<method>("字面")`（1693 实测 .on/.route/反引号零别形）；Rust
-// `mod.rs` 的 `.route("字面", <method>(...))`。通配符归一：`:x{.+}` ≡ `*x`。
+// `mod.rs` 的 `.route("字面", <method>(...))`（1767 号升 axum 0.8 迁 `{param}`/
+// `{*rest}`）。归一：`/{*x}` ≡ `:x{.+}` → `/*WILDCARD`、`/{x}` → `/:x`。
 // 不对称基线表 = golden/route-parity-baseline.json（1693 定性：9 惰性路由 +
 // 2 单腿设计有消费面；通配符 3 对归一后消除）——新不对称 exit 1。
-// 自检四夹具：必红（注入 TS 单腿假路由必须检出）/吞尾（大文件截断不得误报
-// 全缺）/绿（两腿一致必须 0 新不对称）/解析死链哨（源文件缺失 → exit 3 作废）。
+// 自检八夹具：必红（注入 TS 单腿假路由必须检出）/吞尾（大文件截断不得误报
+// 全缺）/绿（两腿一致含 axum 0.8 `{param}`+`{*rest}` 归一必须 0 新不对称）/
+// 注释容忍/stale/解析死链哨/axum 0.7 旧语法残渣必红哨（源中混入 `/:x` 或 `/*x`
+// 将在 axum 0.8 运行期 panic，提前静态拦下）。
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
@@ -24,10 +27,28 @@ const args = process.argv.slice(2);
 const updateMode = args.includes("--update");
 const selfCheck = args.includes("--self-check");
 
-/** 路径归一：通配段（`:x{.+}` ≡ `*x`）整段收成统一占位符——段名只是占位语义，
- * 两腿通配段名不同名也是等价路由（1693 实测 truth/artifacts/files 三对）。 */
+/** 路径归一：通配段（TS `:x{.+}` ≡ Rust axum 0.8 `{*x}`）整段收成统一占位符
+ * `/*WILDCARD`（段名只是占位语义，1693 实测 truth/artifacts/files 三对）；
+ * Rust axum 0.8 命名段 `/{x}` 归一成 Hono `/:x` 对齐 TS 腿与基线表。
+ * 顺序：先归一 TS `:x{.+}` 与 Rust `/{*x}`，再归一 Rust `/{x}`（`\w+` 不含 `.+`，
+ * 绝不误伤 Hono 正则段）。 */
 const normalize = (routePath) =>
-  routePath.replace(/:\w+\{\.\+\}/gu, "*WILDCARD").replace(/\/\*\w+/gu, "/*WILDCARD");
+  routePath
+    .replace(/\/:\w+\{\.\+\}/gu, "/*WILDCARD")
+    .replace(/\/\{\*\w+\}/gu, "/*WILDCARD")
+    .replace(/\/\{(\w+)\}/gu, "/:$1");
+
+/** axum 0.7 旧语法检测（1767 号升 axum 0.8 守卫）：`/:param` 或 `/*rest` 在
+ * axum 0.8 注册期直接 panic，静态提前拦截（不依赖是否恰好跑到该路由的单测）。 */
+function findLegacyAxum07Routes(source) {
+  const legacy = [];
+  const re = /\.route\(\s*(?:\/\/[^\n]*\n\s*)*"([^"]+)",/gu;
+  for (const match of source.matchAll(re)) {
+    const p = match[1];
+    if (/\/:[A-Za-z_]|\/\*[A-Za-z_]/u.test(p)) legacy.push(p);
+  }
+  return legacy;
+}
 
 /** 解析 TS：`app.<method>("字面")` → 路径集合（方法不参与 parity——Rust 大量
  * 路由的 method 位是 handler 变量名非字面，路径集合才是稳定可比面）。 */
@@ -40,15 +61,25 @@ function parseTs(source) {
   return routes;
 }
 
+/** 截断 Rust `#[cfg(test)]` 之后的测试代码：测试模块里的临时 mini-router
+ * （如 `/probe`）不是生产路由，不参与跨腿路由 parity（1767 号修 `mod.rs`
+ * `OptionalJson` 单测触发的假不对称）。旧语法哨 `findLegacyAxum07Routes`
+ * 仍扫全文，确保测试里的路由同样不残留 axum 0.7 语法。 */
+function stripRustTestSection(source) {
+  const match = source.match(/^#\[cfg\(test\)\]/mu);
+  return match ? source.slice(0, match.index) : source;
+}
+
 /** 解析 Rust mod.rs：`.route("字面", <handler>)`（多行容忍；method 位可以是
  * 变量名——同样只收路径）。1696 号补强：容忍 .route( 与路径字面量之间的整行
  * // 注释——sessions branch/branches 的「R36 会话树化（636 号）」注释行此前
  * `\s*` 不吃注释漏抓两条→被误判「TS 单腿双打」收进基线成静默假绿（1695 号
  * 实测：Rust=189 vs 真值 191）。1576 号教训：基线不许收解析器误报产物。 */
 function parseRust(source) {
+  const prod = stripRustTestSection(source);
   const routes = new Set();
   const re = /\.route\(\s*(?:\/\/[^\n]*\n\s*)*"([^"]+)",/gu;
-  for (const match of source.matchAll(re)) {
+  for (const match of prod.matchAll(re)) {
     routes.add(normalize(match[1]));
   }
   return routes;
@@ -76,13 +107,13 @@ function diffAgainstBaseline(rustRoutes, tsRoutes, baseline) {
 // 手动 --self-check 改入主跑前置；--self-check 保留为独立调用形态）──
 function runSelfcheck() {
   const fixturesTsClean = 'app.get("/api/v1/ok", async (c) => {});\napp.get("/api/v1/books/:id/chapters/:chapters{.+}", async (c) => {});';
-  const fixturesRust = '.route("/api/v1/ok", get(ok_handler))\n.route("/api/v1/books/:id/chapters/*chapters", get(wild_handler))';
+  const fixturesRust = '.route("/api/v1/ok", get(ok_handler))\n.route("/api/v1/books/{id}/chapters/{*chapters}", get(wild_handler))';
   const fixturesTsGhost = 'app.get("/api/v1/ts-ghost", async (c) => {});';
   const fail = (msg) => {
     console.error(`[route-parity] 自检失败——本次结论作废（847 号语义）：${msg}`);
     process.exit(3);
   };
-  // 绿：两腿一致 + 通配符归一后无差。
+  // 绿：两腿一致 + axum 0.8 `{param}`/`{*rest}` 与 Hono `:param`/`:x{.+}` 归一后无差。
   const clean = diffAgainstBaseline(parseRust(fixturesRust), parseTs(fixturesTsClean), { rustOnly: [], tsOnly: [] });
   if (clean.rustOnly.length !== 0 || clean.tsOnly.length !== 0) fail(`绿例失败：一致输入报不对称 ${JSON.stringify(clean)}`);
   // 必红：TS 单腿假路由（不在 Rust、不在基线）必须检出。
@@ -101,7 +132,16 @@ function runSelfcheck() {
   // stale 例（1696 号）：基线条目两腿都有（已配对）必须报失效——基线只许收缩。
   const staled = diffAgainstBaseline(parseRust('.route("/api/v1/paired", get(x))'), parseTs('app.get("/api/v1/paired", (c) => {});'), { rustOnly: ["/api/v1/paired"], tsOnly: [] });
   if (staled.stale.length !== 1 || staled.rustOnly.length !== 0) fail(`stale 例失败：${JSON.stringify(staled)}`);
-  console.log("[route-parity] 自检七夹具全过（绿/必红/解析活体/注释容忍/吞尾/stale/通配归一）。");
+  // axum 0.7 旧语法必红例（1767 号）：`:id` 与 `*rest` 必须双双检出、0.8 新语法必须 0 误报。
+  const legacyHit = findLegacyAxum07Routes('.route("/api/v1/books/:id", get(h))\n.route("/api/v1/files/*path", get(f))');
+  if (legacyHit.length !== 2) fail(`axum 0.7 旧语法哨失败：期望检出 2 条，实得 ${JSON.stringify(legacyHit)}`);
+  const modernClean = findLegacyAxum07Routes(fixturesRust);
+  if (modernClean.length !== 0) fail(`axum 0.8 新语法误报：${JSON.stringify(modernClean)}`);
+  // #[cfg(test)] 隔离例（1767 号）：测试模块里的临时路由不进生产 parity，
+  // 且之前的生产路由不漏抓。
+  const testFiltered = parseRust('.route("/api/v1/prod", get(h))\n#[cfg(test)]\nmod tests { fn t() { Router::new().route("/probe", post(p)); } }');
+  if (testFiltered.size !== 1 || !testFiltered.has("/api/v1/prod")) fail(`cfg(test) 隔离例失败：${JSON.stringify([...testFiltered])}`);
+  console.log("[route-parity] 自检九夹具全过（绿/必红/解析活体/注释容忍/吞尾/stale/通配归一/axum0.7旧语法哨/cfg(test)隔离）。");
 }
 
 if (selfCheck) {
@@ -123,6 +163,11 @@ const TS_ALIAS_RE = /\bapp\.(?:route|on)\(/;
 if (TS_ALIAS_RE.test(tsSource)) {
   console.error("[route-parity] TS 腿出现解析器覆盖外的注册形态（app.route(/app.on()——解析失效，结论作废（exit 3）");
   process.exit(3);
+}
+const legacyRustRoutes = findLegacyAxum07Routes(rustSource);
+if (legacyRustRoutes.length > 0) {
+  console.error(`[route-parity] Rust mod.rs 出现 axum 0.7 旧语法（运行期将 panic）：${legacyRustRoutes.join(", ")}`);
+  process.exit(1);
 }
 const tsRoutes = parseTs(tsSource);
 const rustRoutes = parseRust(rustSource);

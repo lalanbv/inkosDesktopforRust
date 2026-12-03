@@ -277,7 +277,7 @@ async fn e2e_write_next_contract_matches_node_shape() {
     };
     let app = axum::Router::new()
         .route(
-            "/api/v1/books/:id/write-next",
+            "/api/v1/books/{id}/write-next",
             axum::routing::post(write_next),
         )
         .with_state(runtime);
@@ -522,7 +522,7 @@ async fn e2e_llm_unreachable_pushes_write_error() {
     };
     let app = axum::Router::new()
         .route(
-            "/api/v1/books/:id/write-next",
+            "/api/v1/books/{id}/write-next",
             axum::routing::post(write_next),
         )
         .with_state(runtime);
@@ -633,7 +633,7 @@ mod audit_e2e {
         };
         let route_app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/audit/:chapter",
+                "/api/v1/books/{id}/audit/{chapter}",
                 axum::routing::post(audit_chapter),
             )
             .with_state(runtime);
@@ -752,7 +752,7 @@ mod books_e2e {
         let llm = spawn_mock().await;
         let runtime = books_runtime(&root, &llm);
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/plan", axum::routing::post(plan))
+            .route("/api/v1/books/{id}/plan", axum::routing::post(plan))
             .with_state(runtime);
 
         let response = app
@@ -809,7 +809,7 @@ mod books_e2e {
         let mut subscriber = hub.subscribe();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .with_state(runtime);
@@ -938,7 +938,7 @@ mod books46_e2e {
         let llm = spawn_mock46().await;
         let runtime = rt(&root, &llm);
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/compose", axum::routing::post(compose))
+            .route("/api/v1/books/{id}/compose", axum::routing::post(compose))
             .with_state(runtime);
 
         let response = app
@@ -1006,7 +1006,7 @@ mod books46_e2e {
         let mut subscriber = hub.subscribe();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/consolidate",
+                "/api/v1/books/{id}/consolidate",
                 axum::routing::post(consolidate_endpoint),
             )
             .with_state(runtime);
@@ -1055,7 +1055,7 @@ mod books46_e2e {
         let runtime = rt(&root, &llm);
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/repair-state/:chapter",
+                "/api/v1/books/{id}/repair-state/{chapter}",
                 axum::routing::post(repair_state),
             )
             .with_state(runtime);
@@ -1096,7 +1096,7 @@ mod books46_e2e {
         let mut subscriber = hub.subscribe();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .with_state(runtime);
@@ -1254,7 +1254,10 @@ mod books47_e2e {
         fixture47(&root);
         let runtime = rt47(&root, "http://127.0.0.1:9");
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/analytics", axum::routing::get(analytics))
+            .route(
+                "/api/v1/books/{id}/analytics",
+                axum::routing::get(analytics),
+            )
             .with_state(runtime);
         let response = get(app, "/api/v1/books/b1/analytics").await;
         assert_eq!(response.status(), 200);
@@ -1290,7 +1293,7 @@ mod books47_e2e {
         fixture47(&root);
         let runtime = rt47(&root, "http://127.0.0.1:9");
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/eval", axum::routing::get(eval))
+            .route("/api/v1/books/{id}/eval", axum::routing::get(eval))
             .with_state(runtime);
         let response = get(app, "/api/v1/books/b1/eval").await;
         assert_eq!(response.status(), 200);
@@ -1312,7 +1315,7 @@ mod books47_e2e {
         // 区间过滤。
         let runtime = rt47(&root, "http://127.0.0.1:9");
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/eval", axum::routing::get(eval))
+            .route("/api/v1/books/{id}/eval", axum::routing::get(eval))
             .with_state(runtime);
         let response = get(app, "/api/v1/books/b1/eval?chapters=1").await;
         assert_eq!(response.status(), 200);
@@ -1335,7 +1338,7 @@ mod books47_e2e {
 
         // txt。
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/export", axum::routing::get(export))
+            .route("/api/v1/books/{id}/export", axum::routing::get(export))
             .with_state(runtime.clone());
         let response = get(app, "/api/v1/books/b1/export?format=txt").await;
         assert_eq!(response.status(), 200);
@@ -1359,7 +1362,7 @@ mod books47_e2e {
 
         // md。
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/export", axum::routing::get(export))
+            .route("/api/v1/books/{id}/export", axum::routing::get(export))
             .with_state(runtime.clone());
         let response = get(app, "/api/v1/books/b1/export?format=md").await;
         assert_eq!(response.status(), 200);
@@ -1375,7 +1378,7 @@ mod books47_e2e {
 
         // epub：zip 魔数 + epub content-type。
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/export", axum::routing::get(export))
+            .route("/api/v1/books/{id}/export", axum::routing::get(export))
             .with_state(runtime.clone());
         let response = get(app, "/api/v1/books/b1/export?format=epub").await;
         assert_eq!(response.status(), 200);
@@ -1395,7 +1398,7 @@ mod books47_e2e {
         // R50/1652 号：docx——OOXML content-type + zip 魔数 + 4-part 条目名
         // （stored 条目名 local header 明文，按字节断言）。
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/export", axum::routing::get(export))
+            .route("/api/v1/books/{id}/export", axum::routing::get(export))
             .with_state(runtime.clone());
         let response = get(app, "/api/v1/books/b1/export?format=docx").await;
         assert_eq!(response.status(), 200);
@@ -1429,7 +1432,7 @@ mod books47_e2e {
             use tower::ServiceExt;
             let app = axum::Router::new()
                 .route(
-                    "/api/v1/books/:id",
+                    "/api/v1/books/{id}",
                     axum::routing::put(inkos_engine::server::books_state_routes::update_book),
                 )
                 .with_state(runtime);
@@ -1469,7 +1472,7 @@ mod books47_e2e {
 
         // approvedOnly=true：仅 approved 的第 1 章。
         let app = axum::Router::new()
-            .route("/api/v1/books/:id/export", axum::routing::get(export))
+            .route("/api/v1/books/{id}/export", axum::routing::get(export))
             .with_state(runtime);
         let response = get(app, "/api/v1/books/b1/export?approvedOnly=true").await;
         assert_eq!(response.status(), 200);
@@ -1490,7 +1493,7 @@ mod books47_e2e {
         let runtime = rt47(&root, &llm);
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .with_state(runtime);
@@ -1564,7 +1567,7 @@ mod books47_e2e {
         let runtime = rt47(&root, &llm);
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .with_state(runtime);
@@ -1707,28 +1710,28 @@ mod books48_e2e {
         axum::Router::new()
             .route("/api/v1/books", axum::routing::get(list_books))
             .route(
-                "/api/v1/books/:id",
+                "/api/v1/books/{id}",
                 axum::routing::get(book_detail).delete(delete_book),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num",
+                "/api/v1/books/{id}/chapters/{num}",
                 axum::routing::get(read_chapter),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/approve",
+                "/api/v1/books/{id}/chapters/{num}/approve",
                 axum::routing::post(approve_chapter),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/reject",
+                "/api/v1/books/{id}/chapters/{num}/reject",
                 axum::routing::post(reject_chapter),
             )
-            .route("/api/v1/books/:id/truth", axum::routing::get(truth_list))
+            .route("/api/v1/books/{id}/truth", axum::routing::get(truth_list))
             .route(
-                "/api/v1/books/:id/truth/*file",
+                "/api/v1/books/{id}/truth/{*file}",
                 axum::routing::get(truth_file),
             )
             .route(
-                "/api/v1/books/:id/chapter-review-mode",
+                "/api/v1/books/{id}/chapter-review-mode",
                 axum::routing::get(get_review_mode).put(put_review_mode),
             )
             .with_state(runtime)
@@ -2163,46 +2166,46 @@ mod books49_e2e {
     fn app49(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/books/:id/chapters/:num",
+                "/api/v1/books/{id}/chapters/{num}",
                 axum::routing::get(read_chapter)
                     .put(put_chapter)
                     .delete(delete_chapter),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/workspace",
+                "/api/v1/books/{id}/chapters/{num}/workspace",
                 axum::routing::get(chapter_workspace),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/workspace/brief",
+                "/api/v1/books/{id}/chapters/{num}/workspace/brief",
                 axum::routing::put(put_workspace_brief),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/versions/:versionId",
+                "/api/v1/books/{id}/chapters/{num}/versions/{versionId}",
                 axum::routing::get(get_chapter_version),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/versions/:versionId/restore",
+                "/api/v1/books/{id}/chapters/{num}/versions/{versionId}/restore",
                 axum::routing::post(restore_chapter_version),
             )
             // R48a/1641 号：章节结构操作三事务 HTTP 契约。
             .route(
-                "/api/v1/books/:id/chapters/:num/split",
+                "/api/v1/books/{id}/chapters/{num}/split",
                 axum::routing::post(split_chapter_route),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/merge",
+                "/api/v1/books/{id}/chapters/{num}/merge",
                 axum::routing::post(merge_chapter_route),
             )
             .route(
-                "/api/v1/books/:id/chapters/reorder",
+                "/api/v1/books/{id}/chapters/reorder",
                 axum::routing::post(reorder_chapters_route),
             )
             .route(
-                "/api/v1/books/:id/volumes",
+                "/api/v1/books/{id}/volumes",
                 axum::routing::get(get_volumes).put(put_volumes),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/volume",
+                "/api/v1/books/{id}/chapters/{num}/volume",
                 axum::routing::put(put_chapter_volume),
             )
             .with_state(runtime)
@@ -3000,11 +3003,11 @@ mod books50_e2e {
     fn app50(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/books/:id/export-save",
+                "/api/v1/books/{id}/export-save",
                 axum::routing::post(export_save),
             )
             .route(
-                "/api/v1/books/:id/chapters/:num/workspace/inspiration",
+                "/api/v1/books/{id}/chapters/{num}/workspace/inspiration",
                 axum::routing::post(post_workspace_inspiration),
             )
             .with_state(runtime)
@@ -3352,7 +3355,7 @@ mod books51_e2e {
         let mut subscriber = runtime.hub.subscribe();
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/rewrite/:chapter",
+                "/api/v1/books/{id}/rewrite/{chapter}",
                 axum::routing::post(rewrite),
             )
             .with_state(runtime);
@@ -3400,7 +3403,7 @@ mod books51_e2e {
         let (status, parsed) = call(
             axum::Router::new()
                 .route(
-                    "/api/v1/books/:id/rewrite/:chapter",
+                    "/api/v1/books/{id}/rewrite/{chapter}",
                     axum::routing::post(rewrite),
                 )
                 .with_state(runtime2),
@@ -3430,7 +3433,7 @@ mod books51_e2e {
         let runtime = rt51(&root, &llm);
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/resync/:chapter",
+                "/api/v1/books/{id}/resync/{chapter}",
                 axum::routing::post(resync),
             )
             .with_state(runtime);
@@ -3463,7 +3466,7 @@ mod books51_e2e {
         let (status, parsed) = call(
             axum::Router::new()
                 .route(
-                    "/api/v1/books/:id/resync/:chapter",
+                    "/api/v1/books/{id}/resync/{chapter}",
                     axum::routing::post(resync),
                 )
                 .with_state(rt51(&root, &llm)),
@@ -3477,7 +3480,7 @@ mod books51_e2e {
         let (status, parsed) = call(
             axum::Router::new()
                 .route(
-                    "/api/v1/books/:id/resync/:chapter",
+                    "/api/v1/books/{id}/resync/{chapter}",
                     axum::routing::post(resync),
                 )
                 .with_state(rt51(&root, &llm)),
@@ -3557,7 +3560,7 @@ mod books51_e2e {
         let (status, parsed) = call(
             axum::Router::new()
                 .route(
-                    "/api/v1/books/:id/resync/:chapter",
+                    "/api/v1/books/{id}/resync/{chapter}",
                     axum::routing::post(resync),
                 )
                 .with_state(rt51(&root, &llm)),
@@ -3579,7 +3582,7 @@ mod books51_e2e {
         let (status, parsed) = call(
             axum::Router::new()
                 .route(
-                    "/api/v1/books/:id/resync/:chapter",
+                    "/api/v1/books/{id}/resync/{chapter}",
                     axum::routing::post(resync),
                 )
                 .with_state(rt51(&root, &llm)),
@@ -3655,15 +3658,15 @@ mod books52_e2e {
     fn app52(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/books/:id/detect-all",
+                "/api/v1/books/{id}/detect-all",
                 axum::routing::post(detect_all),
             )
             .route(
-                "/api/v1/books/:id/detect/stats",
+                "/api/v1/books/{id}/detect/stats",
                 axum::routing::get(detect_stats),
             )
             .route(
-                "/api/v1/books/:id/detect/:chapter",
+                "/api/v1/books/{id}/detect/{chapter}",
                 axum::routing::post(detect_chapter),
             )
             .with_state(runtime)
@@ -3853,22 +3856,22 @@ mod books53_e2e {
     fn app53(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/books/:id/truth/*file",
+                "/api/v1/books/{id}/truth/{*file}",
                 axum::routing::get(truth_file).put(write_truth_file),
             )
             .route(
-                "/api/v1/books/:id/create-status",
+                "/api/v1/books/{id}/create-status",
                 axum::routing::get(create_status),
             )
             .route("/api/v1/genres", axum::routing::get(list_genres))
             .route("/api/v1/genres/create", axum::routing::post(create_genre))
             .route(
-                "/api/v1/genres/:id",
+                "/api/v1/genres/{id}",
                 axum::routing::get(genre_detail)
                     .put(update_genre)
                     .delete(delete_genre),
             )
-            .route("/api/v1/genres/:id/copy", axum::routing::post(copy_genre))
+            .route("/api/v1/genres/{id}/copy", axum::routing::post(copy_genre))
             .with_state(runtime)
     }
 
@@ -4589,14 +4592,14 @@ mod style55_e2e {
         axum::Router::new()
             .route("/api/v1/style/analyze", axum::routing::post(style_analyze))
             .route(
-                "/api/v1/books/:id/style/import",
+                "/api/v1/books/{id}/style/import",
                 axum::routing::post(style_import),
             )
             .route(
-                "/api/v1/books/:id/import/canon",
+                "/api/v1/books/{id}/import/canon",
                 axum::routing::post(import_canon_endpoint),
             )
-            .route("/api/v1/books/:id/fanfic", axum::routing::get(fanfic_show))
+            .route("/api/v1/books/{id}/fanfic", axum::routing::get(fanfic_show))
             .with_state(runtime)
     }
 
@@ -5355,11 +5358,11 @@ name: 林动
         axum::Router::new()
             .route("/api/v1/books/create", axum::routing::post(create_book))
             .route(
-                "/api/v1/books/:id/import/chapters",
+                "/api/v1/books/{id}/import/chapters",
                 axum::routing::post(import_chapters_endpoint),
             )
             .route(
-                "/api/v1/books/:id/create-status",
+                "/api/v1/books/{id}/create-status",
                 axum::routing::get(create_status),
             )
             .with_state(runtime)
@@ -5747,7 +5750,7 @@ name: 萧炎
         axum::Router::new()
             .route("/api/v1/fanfic/init", axum::routing::post(fanfic_init))
             .route(
-                "/api/v1/books/:id/fanfic/refresh",
+                "/api/v1/books/{id}/fanfic/refresh",
                 axum::routing::post(fanfic_refresh),
             )
             .route("/api/v1/spinoff/init", axum::routing::post(spinoff_init))
@@ -6079,7 +6082,7 @@ mod skills60_e2e {
                 axum::routing::post(skill_routes::import_skill),
             )
             .route(
-                "/api/v1/skills/:skillId",
+                "/api/v1/skills/{skillId}",
                 axum::routing::delete(skill_routes::delete_skill),
             )
             .route(
@@ -6087,16 +6090,16 @@ mod skills60_e2e {
                 axum::routing::get(skill_routes::list_prompt_packs),
             )
             .route(
-                "/api/v1/prompt-packs/:promptId",
+                "/api/v1/prompt-packs/{promptId}",
                 axum::routing::put(skill_routes::put_prompt_pack)
                     .delete(skill_routes::delete_prompt_pack),
             )
             .route(
-                "/api/v1/prompt-packs/:promptId/versions",
+                "/api/v1/prompt-packs/{promptId}/versions",
                 axum::routing::get(skill_routes::get_prompt_pack_versions),
             )
             .route(
-                "/api/v1/prompt-packs/:promptId/versions/restore",
+                "/api/v1/prompt-packs/{promptId}/versions/restore",
                 axum::routing::post(skill_routes::restore_prompt_pack_version),
             )
             .with_state(rt60(root))
@@ -6884,7 +6887,7 @@ description: 582 号广播探针。
                 axum::routing::post(skill_routes::import_skill),
             )
             .route(
-                "/api/v1/skills/:skillId",
+                "/api/v1/skills/{skillId}",
                 axum::routing::delete(skill_routes::delete_skill),
             )
             .with_state(runtime);
@@ -6945,11 +6948,11 @@ mod projectfiles61_e2e {
     fn app61(root: &std::path::Path) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/project/files/*file",
+                "/api/v1/project/files/{*file}",
                 axum::routing::get(project_files_routes::get_project_file),
             )
             .route(
-                "/api/v1/project/artifacts/*file",
+                "/api/v1/project/artifacts/{*file}",
                 axum::routing::get(project_files_routes::get_project_artifact)
                     .put(project_files_routes::put_project_artifact),
             )
@@ -7296,20 +7299,20 @@ mod services63_e2e {
                 axum::routing::get(service_routes::list_custom_services_models),
             )
             .route(
-                "/api/v1/services/:service/models",
+                "/api/v1/services/{service}/models",
                 axum::routing::get(service_routes::list_service_models),
             )
             .route(
-                "/api/v1/services/:service/secret",
+                "/api/v1/services/{service}/secret",
                 axum::routing::get(service_routes::get_service_secret)
                     .put(service_routes::put_service_secret),
             )
             .route(
-                "/api/v1/services/:service/test",
+                "/api/v1/services/{service}/test",
                 axum::routing::post(service_routes::test_service),
             )
             .route(
-                "/api/v1/services/:service",
+                "/api/v1/services/{service}",
                 axum::routing::delete(service_routes::delete_service),
             )
             .route(
@@ -7318,7 +7321,7 @@ mod services63_e2e {
                     .put(service_routes::put_cover_config),
             )
             .route(
-                "/api/v1/cover/secret/:service",
+                "/api/v1/cover/secret/{service}",
                 axum::routing::get(service_routes::get_cover_secret)
                     .put(service_routes::put_cover_secret),
             )
@@ -8122,15 +8125,15 @@ mod sessions64_e2e {
                     .post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId/play-mode",
+                "/api/v1/sessions/{sessionId}/play-mode",
                 axum::routing::put(session_routes::put_session_play_mode),
             )
             .route(
-                "/api/v1/sessions/:sessionId/abort",
+                "/api/v1/sessions/{sessionId}/abort",
                 axum::routing::post(session_routes::abort_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId",
+                "/api/v1/sessions/{sessionId}",
                 axum::routing::get(session_routes::get_session)
                     .put(session_routes::rename_session)
                     .delete(session_routes::delete_session),
@@ -8621,7 +8624,7 @@ mod agent65_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId",
+                "/api/v1/sessions/{sessionId}",
                 axum::routing::get(session_routes::get_session),
             )
             .with_state(rt65(root, llm))
@@ -9054,7 +9057,7 @@ mod agent66_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId",
+                "/api/v1/sessions/{sessionId}",
                 axum::routing::get(session_routes::get_session),
             )
             .with_state(rt66(root, llm))
@@ -9295,7 +9298,7 @@ mod agent67_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId",
+                "/api/v1/sessions/{sessionId}",
                 axum::routing::get(session_routes::get_session),
             )
             .with_state(runtime)
@@ -9821,7 +9824,7 @@ mod agent68_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId/abort",
+                "/api/v1/sessions/{sessionId}/abort",
                 axum::routing::post(session_routes::abort_session),
             )
             .with_state(runtime)
@@ -10273,39 +10276,39 @@ mod films69_e2e {
                 axum::routing::get(interactive_film_routes::list_interactive_films),
             )
             .route(
-                "/api/v1/projects/:id/story-graph/delta",
+                "/api/v1/projects/{id}/story-graph/delta",
                 axum::routing::post(interactive_film_routes::post_story_graph_delta),
             )
             .route(
-                "/api/v1/projects/:id/story-graph",
+                "/api/v1/projects/{id}/story-graph",
                 axum::routing::get(interactive_film_routes::get_story_graph),
             )
             .route(
-                "/api/v1/projects/:id/export",
+                "/api/v1/projects/{id}/export",
                 axum::routing::get(interactive_film_routes::get_project_export),
             )
             .route(
-                "/api/v1/projects/:id/story-graph/validation",
+                "/api/v1/projects/{id}/story-graph/validation",
                 axum::routing::get(interactive_film_routes::get_story_graph_validation),
             )
             .route(
-                "/api/v1/projects/:id/story-graph/analysis",
+                "/api/v1/projects/{id}/story-graph/analysis",
                 axum::routing::get(interactive_film_routes::get_story_graph_analysis),
             )
             .route(
-                "/api/v1/projects/:id/export/json",
+                "/api/v1/projects/{id}/export/json",
                 axum::routing::get(interactive_film_routes::get_export_json),
             )
             .route(
-                "/api/v1/projects/:id/export/ink",
+                "/api/v1/projects/{id}/export/ink",
                 axum::routing::get(interactive_film_routes::get_export_ink),
             )
             .route(
-                "/api/v1/projects/:id/export/html",
+                "/api/v1/projects/{id}/export/html",
                 axum::routing::get(interactive_film_routes::get_export_html),
             )
             .route(
-                "/api/v1/projects/:id/nodes/:nodeId/image",
+                "/api/v1/projects/{id}/nodes/{nodeId}/image",
                 axum::routing::post(interactive_film_routes::post_node_image),
             )
             .with_state(rt69(root))
@@ -10694,20 +10697,20 @@ mod translations70_e2e {
                 axum::routing::post(translation_routes::create_translation),
             )
             .route(
-                "/api/v1/translations/:id",
+                "/api/v1/translations/{id}",
                 axum::routing::get(translation_routes::get_translation_detail),
             )
             .route(
-                "/api/v1/translations/:id/run",
+                "/api/v1/translations/{id}/run",
                 axum::routing::post(translation_routes::run_translation),
             )
             .route(
-                "/api/v1/translations/:id/export",
+                "/api/v1/translations/{id}/export",
                 axum::routing::post(translation_routes::export_translation),
             )
             // 971 号 P5：段落修订 HTTP 面。
             .route(
-                "/api/v1/translations/:id/revise",
+                "/api/v1/translations/{id}/revise",
                 axum::routing::post(translation_routes::revise_translation),
             )
             .with_state(rt70(root, llm))
@@ -12309,19 +12312,19 @@ mod play71_e2e {
     fn app71(root: &std::path::Path) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/play/runs/:worldId/:runId",
+                "/api/v1/play/runs/{worldId}/{runId}",
                 axum::routing::get(play_routes::get_play_run),
             )
             .route(
-                "/api/v1/play/runs/:worldId/:runId/image-settings",
+                "/api/v1/play/runs/{worldId}/{runId}/image-settings",
                 axum::routing::put(play_routes::put_play_image_settings),
             )
             .route(
-                "/api/v1/play/runs/:worldId/:runId/generate-image",
+                "/api/v1/play/runs/{worldId}/{runId}/generate-image",
                 axum::routing::post(play_routes::post_play_generate_image),
             )
             .route(
-                "/api/v1/play/runs/:worldId/:runId/images/:file",
+                "/api/v1/play/runs/{worldId}/{runId}/images/{file}",
                 axum::routing::get(play_routes::get_play_image),
             )
             .with_state(rt71(root))
@@ -12667,7 +12670,7 @@ mod ops72_e2e {
                 axum::routing::get(ops_routes::get_radar_history),
             )
             .route(
-                "/api/v1/books/:id/foundation/revise",
+                "/api/v1/books/{id}/foundation/revise",
                 axum::routing::post(revise_foundation),
             )
             .with_state(runtime)
@@ -13062,7 +13065,7 @@ mod play73_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/play/runs/:worldId/:runId",
+                "/api/v1/play/runs/{worldId}/{runId}",
                 axum::routing::get(inkos_engine::server::play_routes::get_play_run),
             )
             .with_state(runtime)
@@ -13473,15 +13476,15 @@ mod image74_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/projects/:id/nodes/:nodeId/image",
+                "/api/v1/projects/{id}/nodes/{nodeId}/image",
                 axum::routing::post(interactive_film_routes::post_node_image),
             )
             .route(
-                "/api/v1/play/runs/:worldId/:runId/generate-image",
+                "/api/v1/play/runs/{worldId}/{runId}/generate-image",
                 axum::routing::post(play_routes::post_play_generate_image),
             )
             .route(
-                "/api/v1/play/runs/:worldId/:runId",
+                "/api/v1/play/runs/{worldId}/{runId}",
                 axum::routing::get(play_routes::get_play_run),
             )
             .with_state(runtime)
@@ -15128,7 +15131,7 @@ mod short78_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/works/:workId/capabilities/short-fiction/:actionId",
+                "/api/v1/works/{workId}/capabilities/short-fiction/{actionId}",
                 axum::routing::post(
                     inkos_engine::server::short_capability_route::post_short_capability_action,
                 ),
@@ -17720,7 +17723,7 @@ mod research85_e2e {
                 }),
             )
             .route(
-                "/docs/:page",
+                "/docs/{page}",
                 axum::routing::get(|| async {
                     (
                         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -20704,7 +20707,7 @@ mod sub96_e2e {
     fn app96(runtime: BooksRuntime) -> axum::Router {
         axum::Router::new()
             .route(
-                "/api/v1/services/:service/test",
+                "/api/v1/services/{service}/test",
                 axum::routing::post(service_routes::test_service),
             )
             .with_state(runtime)
@@ -21472,7 +21475,7 @@ mod sub101_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId/abort",
+                "/api/v1/sessions/{sessionId}/abort",
                 axum::routing::post(session_routes::abort_session),
             )
             .with_state(runtime);
@@ -21798,7 +21801,7 @@ mod sub102_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId/abort",
+                "/api/v1/sessions/{sessionId}/abort",
                 axum::routing::post(session_routes::abort_session),
             )
             .with_state(rt(&root, &llm));
@@ -22244,7 +22247,7 @@ mod sub106_e2e {
         let (llm, bodies) = mock_responses_only().await;
         let app = axum::Router::new()
             .route(
-                "/api/v1/services/:service/test",
+                "/api/v1/services/{service}/test",
                 axum::routing::post(service_routes::test_service),
             )
             .with_state(rt(&root, &llm));
@@ -23840,7 +23843,7 @@ mod sub132_e2e {
         let (llm, script) = spawn_mock132(false).await;
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .with_state(rt132(&root, &llm));
@@ -23864,7 +23867,7 @@ mod sub132_e2e {
         let (llm, script) = spawn_mock132(true).await;
         let app = axum::Router::new()
             .route(
-                "/api/v1/books/:id/revise/:chapter",
+                "/api/v1/books/{id}/revise/{chapter}",
                 axum::routing::post(revise),
             )
             .with_state(rt132(&root, &llm));
@@ -24324,11 +24327,11 @@ mod sub273_upload_caps_e2e {
                 axum::routing::post(style_routes::upload_canon),
             )
             .route(
-                "/api/v1/books/:id/import/canon-file",
+                "/api/v1/books/{id}/import/canon-file",
                 axum::routing::post(style_routes::import_canon_file),
             )
             .route(
-                "/api/v1/books/:id/style/import",
+                "/api/v1/books/{id}/style/import",
                 axum::routing::post(style_routes::style_import),
             )
             .route(
@@ -24336,7 +24339,7 @@ mod sub273_upload_caps_e2e {
                 axum::routing::post(style_routes::style_analyze),
             )
             .route(
-                "/api/v1/books/:id/import/chapters",
+                "/api/v1/books/{id}/import/chapters",
                 axum::routing::post(book_create_routes::import_chapters_endpoint),
             )
             .route(
@@ -25023,7 +25026,7 @@ mod pending_abort_e2e {
                 axum::routing::post(session_routes::create_session),
             )
             .route(
-                "/api/v1/sessions/:sessionId/abort",
+                "/api/v1/sessions/{sessionId}/abort",
                 axum::routing::post(session_routes::abort_session),
             )
             .with_state(runtime)

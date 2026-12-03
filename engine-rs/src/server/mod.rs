@@ -413,7 +413,7 @@ fn runtime_routes(
             }),
         )
         .route(
-            "/api/v1/books/:id/write-next",
+            "/api/v1/books/{id}/write-next",
             write_next_handler.with_state(write_next),
         )
 }
@@ -430,7 +430,7 @@ pub fn router_with_runtime(
 /// audit 路由（守卫在 `audit_chapter` 处理器内——它持有启动路由器）。
 fn audit_route(audit: audit_route::AuditRuntime) -> Router {
     Router::new().route(
-        "/api/v1/books/:id/audit/:chapter",
+        "/api/v1/books/{id}/audit/{chapter}",
         post(audit_route::audit_chapter).with_state(audit),
     )
 }
@@ -473,69 +473,69 @@ fn books_domain_router(
     runtime_routes(state, hub, write_next, Some(books.router.clone()))
         .merge(audit_route(audit))
         .route(
-            "/api/v1/books/:id/plan",
+            "/api/v1/books/{id}/plan",
             guarded_post(books_routes::plan, &books),
         )
         .route(
-            "/api/v1/books/:id/settle",
+            "/api/v1/books/{id}/settle",
             guarded_post(books_routes::settle, &books),
         )
         .route(
-            "/api/v1/books/:id/draft",
+            "/api/v1/books/{id}/draft",
             guarded_post(books_routes::draft, &books),
         )
         .route(
-            "/api/v1/books/:id/revise/:chapter",
+            "/api/v1/books/{id}/revise/{chapter}",
             guarded_post(books_routes::revise, &books),
         )
         .route(
-            "/api/v1/books/:id/rewrite/:chapter",
+            "/api/v1/books/{id}/rewrite/{chapter}",
             guarded_post(books_routes::rewrite, &books),
         )
         .route(
-            "/api/v1/books/:id/resync/:chapter",
+            "/api/v1/books/{id}/resync/{chapter}",
             guarded_post(books_routes::resync, &books),
         )
         .route(
-            "/api/v1/books/:id/compose",
+            "/api/v1/books/{id}/compose",
             guarded_post(books_routes::compose, &books),
         )
         .route(
-            "/api/v1/books/:id/consolidate",
+            "/api/v1/books/{id}/consolidate",
             guarded_post(books_routes::consolidate_endpoint, &books),
         )
         .route(
-            "/api/v1/books/:id/repair-state/:chapter",
+            "/api/v1/books/{id}/repair-state/{chapter}",
             guarded_post(books_routes::repair_state, &books),
         )
         .route(
-            "/api/v1/books/:id/analytics",
+            "/api/v1/books/{id}/analytics",
             get(books_routes::analytics).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/eval",
+            "/api/v1/books/{id}/eval",
             get(books_routes::eval).with_state(books.clone()),
         )
         // R64 批二/1703 号：独立检查端点（v1=sensitive 维度，纯规则分析
         // 无 LLM——不挂 guarded_post 守卫，与 TS 腿同契约）。
         .route(
-            "/api/v1/books/:id/check",
+            "/api/v1/books/{id}/check",
             post(books_routes::check).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/export",
+            "/api/v1/books/{id}/export",
             get(books_routes::export).with_state(books.clone()),
         )
         // R96 批二/1741 号：出稿清单（整书/按卷出稿结构面——章序列+卷分组+章题，
         // 与 TS /api/v1/books/:id/export-manifest 同契约，受 route-parity 守卫约束）。
         .route(
-            "/api/v1/books/:id/export-manifest",
+            "/api/v1/books/{id}/export-manifest",
             get(books_state_routes::export_manifest).with_state(books.clone()),
         )
         // R84 批一/1745 号：AI 参与度报告（书级与章级版本来源估算，
         // 与 TS /api/v1/books/:id/ai-provenance 同契约，受 route-parity 守卫约束）。
         .route(
-            "/api/v1/books/:id/ai-provenance",
+            "/api/v1/books/{id}/ai-provenance",
             get(books_state_routes::ai_provenance).with_state(books.clone()),
         )
         // 443 号：R18 备份双端点移植（386 备案随 164 号默认引擎切换失效后翻案）。
@@ -565,144 +565,144 @@ fn books_domain_router(
             get(books_state_routes::list_books).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/timeline",
+            "/api/v1/books/{id}/timeline",
             get(books_state_routes::get_timeline)
                 .put(books_state_routes::put_timeline)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/series-backfill/extract",
+            "/api/v1/books/{id}/series-backfill/extract",
             guarded_post(series_backfill_routes::extract, &books),
         )
         .route(
-            "/api/v1/books/:id/series-backfill/apply",
+            "/api/v1/books/{id}/series-backfill/apply",
             post(series_backfill_routes::apply).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/series-backfill/existing",
+            "/api/v1/books/{id}/series-backfill/existing",
             get(series_backfill_routes::existing).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id",
+            "/api/v1/books/{id}",
             get(books_state_routes::book_detail)
                 .put(books_state_routes::update_book)
                 .delete(books_state_routes::delete_book)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num",
+            "/api/v1/books/{id}/chapters/{num}",
             get(books_state_routes::read_chapter)
                 .put(books_state_routes::put_chapter)
                 .delete(books_state_routes::delete_chapter)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/approve",
+            "/api/v1/books/{id}/chapters/{num}/approve",
             post(books_state_routes::approve_chapter).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/reject",
+            "/api/v1/books/{id}/chapters/{num}/reject",
             post(books_state_routes::reject_chapter).with_state(books.clone()),
         )
         // 49 号：编辑事务域（workspace / brief / 版本读恢复）。
         .route(
-            "/api/v1/books/:id/chapters/:num/workspace",
+            "/api/v1/books/{id}/chapters/{num}/workspace",
             get(books_state_routes::chapter_workspace).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/workspace/brief",
+            "/api/v1/books/{id}/chapters/{num}/workspace/brief",
             put(books_state_routes::put_workspace_brief).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/versions/:versionId",
+            "/api/v1/books/{id}/chapters/{num}/versions/{versionId}",
             get(books_state_routes::get_chapter_version).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/versions/:versionId/restore",
+            "/api/v1/books/{id}/chapters/{num}/versions/{versionId}/restore",
             post(books_state_routes::restore_chapter_version).with_state(books.clone()),
         )
         // R67/1712 号：版本保留统计与清理计划（首版恒 dry-run 只报告不清理）。
         .route(
-            "/api/v1/books/:id/versions/stats",
+            "/api/v1/books/{id}/versions/stats",
             get(books_state_routes::versions_stats).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/versions/prune",
+            "/api/v1/books/{id}/versions/prune",
             post(books_state_routes::versions_prune).with_state(books.clone()),
         )
         // R48a/1641 号：章节结构操作三事务（staging 两相原子 + revision 乐观并发）。
         .route(
-            "/api/v1/books/:id/chapters/:num/split",
+            "/api/v1/books/{id}/chapters/{num}/split",
             post(books_state_routes::split_chapter_route).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/merge",
+            "/api/v1/books/{id}/chapters/{num}/merge",
             post(books_state_routes::merge_chapter_route).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/reorder",
+            "/api/v1/books/{id}/chapters/reorder",
             post(books_state_routes::reorder_chapters_route).with_state(books.clone()),
         )
         // R61 批二/1688 号：撤销上一笔结构事务。
         .route(
-            "/api/v1/books/:id/chapters/structure/undo",
+            "/api/v1/books/{id}/chapters/structure/undo",
             get(books_state_routes::get_chapter_structure_undo).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/structure/undo",
+            "/api/v1/books/{id}/chapters/structure/undo",
             post(books_state_routes::undo_chapter_structure_route).with_state(books.clone()),
         )
         // R49/1644 号：卷/幕元数据面（组织面非上下文层）。
         .route(
-            "/api/v1/books/:id/volumes",
+            "/api/v1/books/{id}/volumes",
             get(books_state_routes::get_volumes)
                 .put(books_state_routes::put_volumes)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/volume",
+            "/api/v1/books/{id}/chapters/{num}/volume",
             put(books_state_routes::put_chapter_volume).with_state(books.clone()),
         )
         // 50 号：交互运行时子集（export-save 落盘变体 + LLM 灵感卡）。
         .route(
-            "/api/v1/books/:id/export-save",
+            "/api/v1/books/{id}/export-save",
             post(books_state_routes::export_save).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapters/:num/workspace/inspiration",
+            "/api/v1/books/{id}/chapters/{num}/workspace/inspiration",
             guarded_post(books_state_routes::post_workspace_inspiration, &books),
         )
         // 52 号：检测域（全章扫描 / 历史统计 / 单章检测，纯规则无 LLM）。
         .route(
-            "/api/v1/books/:id/detect-all",
+            "/api/v1/books/{id}/detect-all",
             post(books_state_routes::detect_all).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/detect/stats",
+            "/api/v1/books/{id}/detect/stats",
             get(books_state_routes::detect_stats).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/detect/:chapter",
+            "/api/v1/books/{id}/detect/{chapter}",
             post(books_state_routes::detect_chapter).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/truth",
+            "/api/v1/books/{id}/truth",
             get(books_state_routes::truth_list).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/truth/*file",
+            "/api/v1/books/{id}/truth/{*file}",
             get(books_state_routes::truth_file)
                 .put(books_state_routes::write_truth_file)
                 .with_state(books.clone()),
         )
         // R47/1640 号：全局搜索面（chapters/entity/hook/truth 四轴）。
         .route(
-            "/api/v1/books/:id/search",
+            "/api/v1/books/{id}/search",
             get(search_routes::get_search).with_state(books.clone()),
         )
         // 53 号：创建状态（磁盘判定分支）。
         .route(
-            "/api/v1/books/:id/create-status",
+            "/api/v1/books/{id}/create-status",
             get(books_state_routes::create_status).with_state(books.clone()),
         )
         // 53 号：genres 域（列表/详情/创建/编辑/删除/内置复制）。
@@ -715,14 +715,14 @@ fn books_domain_router(
             post(genre_routes::create_genre).with_state(books.clone()),
         )
         .route(
-            "/api/v1/genres/:id",
+            "/api/v1/genres/{id}",
             get(genre_routes::genre_detail)
                 .put(genre_routes::update_genre)
                 .delete(genre_routes::delete_genre)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/genres/:id/copy",
+            "/api/v1/genres/{id}/copy",
             post(genre_routes::copy_genre).with_state(books.clone()),
         )
         // 54 号：project 配置域（inkos.json 轻量键值读写面）。input-governance-mode
@@ -794,7 +794,7 @@ fn books_domain_router(
             guarded_post(book_create_routes::create_book, &books),
         )
         .route(
-            "/api/v1/books/:id/import/chapters",
+            "/api/v1/books/{id}/import/chapters",
             guarded_post(book_create_routes::import_chapters_endpoint, &books),
         )
         // 273 号：正典上传与 canon-file 导入（UI ImportManager 调用面）。
@@ -803,7 +803,7 @@ fn books_domain_router(
             post(style_routes::upload_canon).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/import/canon-file",
+            "/api/v1/books/{id}/import/canon-file",
             guarded_post(style_routes::import_canon_file, &books),
         )
         // 59 号：同人/番外/仿写创建域。
@@ -812,7 +812,7 @@ fn books_domain_router(
             guarded_post(fanfic_routes::fanfic_init, &books),
         )
         .route(
-            "/api/v1/books/:id/fanfic/refresh",
+            "/api/v1/books/{id}/fanfic/refresh",
             guarded_post(fanfic_routes::fanfic_refresh, &books),
         )
         .route(
@@ -828,53 +828,53 @@ fn books_domain_router(
             guarded_post(style_routes::style_analyze, &books),
         )
         .route(
-            "/api/v1/books/:id/style/import",
+            "/api/v1/books/{id}/style/import",
             guarded_post(style_routes::style_import, &books),
         )
         .route(
-            "/api/v1/books/:id/import/canon",
+            "/api/v1/books/{id}/import/canon",
             guarded_post(style_routes::import_canon_endpoint, &books),
         )
         .route(
-            "/api/v1/books/:id/fanfic",
+            "/api/v1/books/{id}/fanfic",
             get(style_routes::fanfic_show).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/chapter-review-mode",
+            "/api/v1/books/{id}/chapter-review-mode",
             get(books_state_routes::get_review_mode)
                 .put(books_state_routes::put_review_mode)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/best-of-n",
+            "/api/v1/books/{id}/best-of-n",
             get(books_state_routes::get_best_of_n)
                 .put(books_state_routes::put_best_of_n)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/series-id",
+            "/api/v1/books/{id}/series-id",
             get(books_state_routes::get_series_id)
                 .put(books_state_routes::put_series_id)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/codex",
+            "/api/v1/books/{id}/codex",
             get(books_state_routes::get_codex)
                 .put(books_state_routes::put_codex)
                 .with_state(books.clone()),
         )
         // R21/391 号：Context Lens——上下文装配透明回放（纯读）。
         .route(
-            "/api/v1/books/:id/context-lens",
+            "/api/v1/books/{id}/context-lens",
             get(books_state_routes::get_context_lens_chapters).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/context-lens/:chapter",
+            "/api/v1/books/{id}/context-lens/{chapter}",
             get(books_state_routes::get_context_lens).with_state(books.clone()),
         )
         // 189 号：时间线节拍自动沉淀开关（书籍级，默认关）。
         .route(
-            "/api/v1/books/:id/timeline-auto-beats",
+            "/api/v1/books/{id}/timeline-auto-beats",
             get(books_state_routes::get_timeline_auto_beats)
                 .put(books_state_routes::put_timeline_auto_beats)
                 .with_state(books.clone()),
@@ -898,13 +898,13 @@ fn books_domain_router(
         )
         // 884/885 号：skill 文档编辑器读写面（M2 补 PUT 写面）。
         .route(
-            "/api/v1/skills/:skillId/documents",
+            "/api/v1/skills/{skillId}/documents",
             get(skill_routes::list_skill_documents)
                 .put(skill_routes::put_skill_documents)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/skills/:skillId",
+            "/api/v1/skills/{skillId}",
             axum::routing::delete(skill_routes::delete_skill).with_state(books.clone()),
         )
         // 884 号 M1b：work 域 L1 读写面（881 设计 §一）——works/episodes/profiles
@@ -914,23 +914,23 @@ fn books_domain_router(
             get(work_routes::list_works).with_state(books.clone()),
         )
         .route(
-            "/api/v1/works/:id",
+            "/api/v1/works/{id}",
             get(work_routes::get_work).with_state(books.clone()),
         )
         .route(
-            "/api/v1/works/:id/artifacts",
+            "/api/v1/works/{id}/artifacts",
             get(work_routes::list_work_artifacts).with_state(books.clone()),
         )
         .route(
-            "/api/v1/works/:id/artifacts/:artifactId/revisions/:revisionId",
+            "/api/v1/works/{id}/artifacts/{artifactId}/revisions/{revisionId}",
             get(work_routes::get_artifact_revision).with_state(books.clone()),
         )
         .route(
-            "/api/v1/works/:id/artifacts/:artifactId/revisions/:revisionId/adopt",
+            "/api/v1/works/{id}/artifacts/{artifactId}/revisions/{revisionId}/adopt",
             post(work_routes::post_adopt_work_revision).with_state(books.clone()),
         )
         .route(
-            "/api/v1/works/:id/capabilities/short-fiction/:actionId",
+            "/api/v1/works/{id}/capabilities/short-fiction/{actionId}",
             guarded_post(short_capability_route::post_short_capability_action, &books),
         )
         .route(
@@ -938,7 +938,7 @@ fn books_domain_router(
             get(work_routes::list_episodes).with_state(books.clone()),
         )
         .route(
-            "/api/v1/episodes/:id",
+            "/api/v1/episodes/{id}",
             get(work_routes::get_episode).with_state(books.clone()),
         )
         .route(
@@ -948,7 +948,7 @@ fn books_domain_router(
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/profiles/:id",
+            "/api/v1/profiles/{id}",
             put(work_routes::put_profile).with_state(books.clone()),
         )
         .route(
@@ -956,18 +956,18 @@ fn books_domain_router(
             get(skill_routes::list_prompt_packs).with_state(books.clone()),
         )
         .route(
-            "/api/v1/prompt-packs/:promptId",
+            "/api/v1/prompt-packs/{promptId}",
             put(skill_routes::put_prompt_pack)
                 .delete(skill_routes::delete_prompt_pack)
                 .with_state(books.clone()),
         )
         // R54/1658 号：prompt 覆盖版本历史与回滚。
         .route(
-            "/api/v1/prompt-packs/:promptId/versions",
+            "/api/v1/prompt-packs/{promptId}/versions",
             get(skill_routes::get_prompt_pack_versions).with_state(books.clone()),
         )
         .route(
-            "/api/v1/prompt-packs/:promptId/versions/restore",
+            "/api/v1/prompt-packs/{promptId}/versions/restore",
             axum::routing::post(skill_routes::restore_prompt_pack_version)
                 .with_state(books.clone()),
         )
@@ -999,21 +999,21 @@ fn books_domain_router(
             get(service_routes::list_custom_services_models).with_state(books.clone()),
         )
         .route(
-            "/api/v1/services/:service/models",
+            "/api/v1/services/{service}/models",
             get(service_routes::list_service_models).with_state(books.clone()),
         )
         .route(
-            "/api/v1/services/:service/secret",
+            "/api/v1/services/{service}/secret",
             get(service_routes::get_service_secret)
                 .put(service_routes::put_service_secret)
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/services/:service/test",
+            "/api/v1/services/{service}/test",
             post(service_routes::test_service).with_state(books.clone()),
         )
         .route(
-            "/api/v1/services/:service",
+            "/api/v1/services/{service}",
             axum::routing::delete(service_routes::delete_service).with_state(books.clone()),
         )
         .route(
@@ -1023,7 +1023,7 @@ fn books_domain_router(
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/cover/secret/:service",
+            "/api/v1/cover/secret/{service}",
             get(service_routes::get_cover_secret)
                 .put(service_routes::put_cover_secret)
                 .with_state(books.clone()),
@@ -1045,31 +1045,31 @@ fn books_domain_router(
                 .with_state(books.clone()),
         )
         .route(
-            "/api/v1/sessions/:sessionId/play-mode",
+            "/api/v1/sessions/{sessionId}/play-mode",
             put(session_routes::put_session_play_mode).with_state(books.clone()),
         )
         .route(
-            "/api/v1/sessions/:sessionId/abort",
+            "/api/v1/sessions/{sessionId}/abort",
             post(session_routes::abort_session).with_state(books.clone()),
         )
         .route(
             // R36 会话树化（636 号）：分支 head 指针移动（append-only）
-            "/api/v1/sessions/:sessionId/branch",
+            "/api/v1/sessions/{sessionId}/branch",
             post(session_routes::branch_session).with_state(books.clone()),
         )
         .route(
             // R87 批二（1760 数据面 + 1762 端点接线）：聊天轮次检查点回退
             // （TS 对偶路由同轮落地，1695 两腿成对纪律）
-            "/api/v1/sessions/:sessionId/rollback-turn",
+            "/api/v1/sessions/{sessionId}/rollback-turn",
             post(session_routes::rollback_turn_session).with_state(books.clone()),
         )
         .route(
             // R36 分支点读面（638 号）：分支切换器数据源
-            "/api/v1/sessions/:sessionId/branches",
+            "/api/v1/sessions/{sessionId}/branches",
             get(session_routes::session_branch_points).with_state(books.clone()),
         )
         .route(
-            "/api/v1/sessions/:sessionId",
+            "/api/v1/sessions/{sessionId}",
             get(session_routes::get_session)
                 .put(session_routes::rename_session)
                 .delete(session_routes::delete_session)
@@ -1077,11 +1077,11 @@ fn books_domain_router(
         )
         // 61 号：project 文件浏览面（通配多段路径）。
         .route(
-            "/api/v1/project/files/*file",
+            "/api/v1/project/files/{*file}",
             get(project_files_routes::get_project_file).with_state(books.clone()),
         )
         .route(
-            "/api/v1/project/artifacts/*file",
+            "/api/v1/project/artifacts/{*file}",
             get(project_files_routes::get_project_artifact)
                 .put(project_files_routes::put_project_artifact)
                 .with_state(books.clone()),
@@ -1092,39 +1092,39 @@ fn books_domain_router(
             get(interactive_film_routes::list_interactive_films).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/story-graph/delta",
+            "/api/v1/projects/{id}/story-graph/delta",
             post(interactive_film_routes::post_story_graph_delta).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/story-graph",
+            "/api/v1/projects/{id}/story-graph",
             get(interactive_film_routes::get_story_graph).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/export",
+            "/api/v1/projects/{id}/export",
             get(interactive_film_routes::get_project_export).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/story-graph/validation",
+            "/api/v1/projects/{id}/story-graph/validation",
             get(interactive_film_routes::get_story_graph_validation).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/story-graph/analysis",
+            "/api/v1/projects/{id}/story-graph/analysis",
             get(interactive_film_routes::get_story_graph_analysis).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/export/json",
+            "/api/v1/projects/{id}/export/json",
             get(interactive_film_routes::get_export_json).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/export/ink",
+            "/api/v1/projects/{id}/export/ink",
             get(interactive_film_routes::get_export_ink).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/export/html",
+            "/api/v1/projects/{id}/export/html",
             get(interactive_film_routes::get_export_html).with_state(books.clone()),
         )
         .route(
-            "/api/v1/projects/:id/nodes/:nodeId/image",
+            "/api/v1/projects/{id}/nodes/{nodeId}/image",
             post(interactive_film_routes::post_node_image).with_state(books.clone()),
         )
         // 70 号：translations 域（翻译工作流六端点）。
@@ -1141,37 +1141,37 @@ fn books_domain_router(
             post(translation_routes::create_translation).with_state(books.clone()),
         )
         .route(
-            "/api/v1/translations/:id",
+            "/api/v1/translations/{id}",
             get(translation_routes::get_translation_detail).with_state(books.clone()),
         )
         .route(
-            "/api/v1/translations/:id/run",
+            "/api/v1/translations/{id}/run",
             guarded_post(translation_routes::run_translation, &books),
         )
         .route(
-            "/api/v1/translations/:id/export",
+            "/api/v1/translations/{id}/export",
             post(translation_routes::export_translation).with_state(books.clone()),
         )
         // 971 号 P5：段落修订 HTTP 面（TS 修订走代理工具；Rust 自有扩展同错误码面）。
         .route(
-            "/api/v1/translations/:id/revise",
+            "/api/v1/translations/{id}/revise",
             guarded_post(translation_routes::revise_translation, &books),
         )
         // 71 号：play 域（互动世界游玩面）。
         .route(
-            "/api/v1/play/runs/:worldId/:runId",
+            "/api/v1/play/runs/{worldId}/{runId}",
             get(play_routes::get_play_run).with_state(books.clone()),
         )
         .route(
-            "/api/v1/play/runs/:worldId/:runId/image-settings",
+            "/api/v1/play/runs/{worldId}/{runId}/image-settings",
             put(play_routes::put_play_image_settings).with_state(books.clone()),
         )
         .route(
-            "/api/v1/play/runs/:worldId/:runId/generate-image",
+            "/api/v1/play/runs/{worldId}/{runId}/generate-image",
             post(play_routes::post_play_generate_image).with_state(books.clone()),
         )
         .route(
-            "/api/v1/play/runs/:worldId/:runId/images/:file",
+            "/api/v1/play/runs/{worldId}/{runId}/images/{file}",
             get(play_routes::get_play_image).with_state(books.clone()),
         )
         // 72 号：运维面（daemon / logs / doctor / radar）+ 架构稿修订。
@@ -1225,95 +1225,95 @@ fn books_domain_router(
             get(ops_routes::get_writing_log_rows).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/quality-debts",
+            "/api/v1/books/{id}/quality-debts",
             get(ops_routes::get_quality_debts).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/tension-curve",
+            "/api/v1/books/{id}/tension-curve",
             get(ops_routes::get_tension_curve).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/quality-trend",
+            "/api/v1/books/{id}/quality-trend",
             get(ops_routes::get_quality_trend).with_state(books.clone()),
         )
         // R4/363 号：三库资产（种子兜底 + CRUD + 便携包导入导出）。
         .route(
-            "/api/v1/asset-library/:kind",
+            "/api/v1/asset-library/{kind}",
             get(ops_routes::get_asset_library).with_state(books.clone()),
         )
         .route(
-            "/api/v1/asset-library/:kind/assets",
+            "/api/v1/asset-library/{kind}/assets",
             put(ops_routes::put_asset_library_asset).with_state(books.clone()),
         )
         .route(
-            "/api/v1/asset-library/:kind/assets/:id",
+            "/api/v1/asset-library/{kind}/assets/{id}",
             delete(ops_routes::delete_asset_library_asset).with_state(books.clone()),
         )
         .route(
-            "/api/v1/asset-library/:kind/export",
+            "/api/v1/asset-library/{kind}/export",
             get(ops_routes::export_asset_library).with_state(books.clone()),
         )
         .route(
-            "/api/v1/asset-library/:kind/import",
+            "/api/v1/asset-library/{kind}/import",
             post(ops_routes::import_asset_library).with_state(books.clone()),
         )
         .route(
-            "/api/v1/asset-library/:kind/import-preview",
+            "/api/v1/asset-library/{kind}/import-preview",
             post(ops_routes::preview_asset_library_import).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/adopt-library-assets",
+            "/api/v1/books/{id}/adopt-library-assets",
             post(ops_routes::adopt_library_assets).with_state(books.clone()),
         )
         // R20/390 号：系列正典共享（.inkos/series/{seriesId}.json）。
         .route(
-            "/api/v1/series/:seriesId/canon",
+            "/api/v1/series/{seriesId}/canon",
             get(ops_routes::get_series_canon)
                 .put(ops_routes::put_series_canon)
                 .with_state(books.clone()),
         )
         // R5/366 号：书级反AI规则 + G13 经验条目。
         .route(
-            "/api/v1/books/:id/anti-ai-rules",
+            "/api/v1/books/{id}/anti-ai-rules",
             get(ops_routes::get_anti_ai_rules).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/anti-ai-rules",
+            "/api/v1/books/{id}/anti-ai-rules",
             put(ops_routes::put_anti_ai_rules).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/experience",
+            "/api/v1/books/{id}/experience",
             get(ops_routes::get_experience_entries).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/experience",
+            "/api/v1/books/{id}/experience",
             put(ops_routes::put_experience_entries).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/experience/:entryId",
+            "/api/v1/books/{id}/experience/{entryId}",
             delete(ops_routes::delete_experience_entry).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/promises",
+            "/api/v1/books/{id}/promises",
             get(ops_routes::get_promises).with_state(books.clone()),
         )
         // G1/412 号补注册：混合召回（召回测试面板消费；函数已在 349 号实现但路由漏挂）。
         .route(
-            "/api/v1/books/:id/hybrid-search",
+            "/api/v1/books/{id}/hybrid-search",
             post(ops_routes::post_hybrid_search).with_state(books.clone()),
         )
         // G5/351 号：统一拆书面。
         .route(
-            "/api/v1/books/:id/deconstruct",
+            "/api/v1/books/{id}/deconstruct",
             post(ops_routes::post_deconstruct).with_state(books.clone()),
         )
         // G7b/343 号：名册候选确认卡 + 三选写回。
         .route(
-            "/api/v1/books/:id/roster-candidates",
+            "/api/v1/books/{id}/roster-candidates",
             get(ops_routes::get_roster_candidates).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/roster/confirm",
+            "/api/v1/books/{id}/roster/confirm",
             post(ops_routes::post_roster_confirm).with_state(books.clone()),
         )
         // G16/346 号：项目级任务路由读写。
@@ -1332,11 +1332,11 @@ fn books_domain_router(
         )
         // G6/353 号：导演会话读写（含 G9 续跑建议）。
         .route(
-            "/api/v1/books/:id/director",
+            "/api/v1/books/{id}/director",
             get(ops_routes::get_director).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/director",
+            "/api/v1/books/{id}/director",
             put(ops_routes::put_director).with_state(books.clone()),
         )
         // G4/340 号：写法档案池 + 书级绑定。
@@ -1349,15 +1349,15 @@ fn books_domain_router(
             post(ops_routes::save_style_profile).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/style-binding",
+            "/api/v1/books/{id}/style-binding",
             get(ops_routes::get_style_binding).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/style-binding",
+            "/api/v1/books/{id}/style-binding",
             put(ops_routes::save_style_binding).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/foundation/revise",
+            "/api/v1/books/{id}/foundation/revise",
             guarded_post(book_create_routes::revise_foundation, &books),
         )
         // R60/1679 号：回收站的列出 / 恢复 / 清空（此前只进不出）。六条路由与错误码和
@@ -1375,15 +1375,15 @@ fn books_domain_router(
             post(trash_routes::purge_trashed_book).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/trash",
+            "/api/v1/books/{id}/trash",
             get(trash_routes::list_chapter_trash_route).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/trash/restore",
+            "/api/v1/books/{id}/trash/restore",
             post(trash_routes::restore_trashed_chapter).with_state(books.clone()),
         )
         .route(
-            "/api/v1/books/:id/trash/purge",
+            "/api/v1/books/{id}/trash/purge",
             post(trash_routes::purge_trashed_chapter).with_state(books.clone()),
         )
         // R94 批一/1731 号：渲染进程诊断端点（双腿同路径；壳 cmd_r94 与浏览器
@@ -1425,6 +1425,45 @@ pub async fn serve(port: u16, state: AppState) -> Result<(), std::io::Error> {
 // IntoResponse 兼容层（保留以备 handler 返回 Result<Json, AppError> 扩展）
 #[allow(dead_code)]
 fn _ensure_into_response_impl<T: IntoResponse>() {}
+
+/// 宽容可选 JSON 提取器（1767 号升 axum 0.8 语义对齐）：
+/// axum 0.8 将 `Option<Json<T>>` 改为 `OptionalFromRequest`——请求带
+/// `content-type: application/json` 但 body 为空/畸形时直接 400 纯文本
+/// rejection，破坏 TS `c.req.json().catch(() => ({}))`（及无局部 catch 时
+/// 500 固定文案）与 axum 0.7 `Option<Json<T>>` 的语义。本提取器委托
+/// `Json::<T>::from_request` 并吞掉解析 rejection 返回 `None`，零额外分配，
+/// 确保全仓 15 个处理器与 TS 腿逐形态同构。
+pub struct OptionalJson<T>(pub Option<T>);
+
+impl<T> OptionalJson<T> {
+    pub fn into_inner(self) -> Option<T> {
+        self.0
+    }
+
+    pub fn unwrap_or_default(self) -> T
+    where
+        T: Default,
+    {
+        self.0.unwrap_or_default()
+    }
+}
+
+impl<S, T> axum::extract::FromRequest<S> for OptionalJson<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            Json::<T>::from_request(req, state)
+                .await
+                .ok()
+                .map(|Json(value)| value),
+        ))
+    }
+}
 
 /// 单测二进制的分配探针（1737 号；仅 lib 单测构建链接）：**按线程布防**——
 /// 只统计「布防线程」上的分配，并行跑的其他测试线程不计入（bench 的全局
@@ -2516,6 +2555,44 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_string(resp.into_body()).await;
         assert!(body.contains("short")); // 短内容不截断
+    }
+
+    /// 1767 号（axum 0.8 升级）：OptionalJson 宽容契约——带 content-type 但空
+    /// body / 畸形 JSON / 缺 content-type 均返回 None 而非 axum 0.8 默认 400
+    /// 纯文本 rejection，对齐 TS `c.req.json().catch(() => ({}))`。
+    #[tokio::test]
+    async fn optional_json_tolerates_missing_empty_and_malformed_bodies() {
+        let mini = Router::new().route(
+            "/probe",
+            post(|body: OptionalJson<serde_json::Value>| async move {
+                match body.into_inner() {
+                    Some(v) => format!("some:{v}"),
+                    None => "none".to_string(),
+                }
+            }),
+        );
+        for (content_type, raw, expected) in [
+            (Some("application/json"), r#"{"ok":1}"#, r#"some:{"ok":1}"#),
+            (Some("application/json"), "", "none"),
+            (Some("application/json"), "{not-json", "none"),
+            (None, r#"{"ok":1}"#, "none"),
+        ] {
+            let mut builder = Request::builder().method(Method::POST).uri("/probe");
+            if let Some(ct) = content_type {
+                builder = builder.header("content-type", ct);
+            }
+            let resp = mini
+                .clone()
+                .oneshot(builder.body(Body::from(raw)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "raw={raw:?} ct={content_type:?}"
+            );
+            assert_eq!(body_string(resp.into_body()).await, expected);
+        }
     }
 
     // 静态断言 AppState: Clone（router with_state 需要）

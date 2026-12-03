@@ -60,7 +60,7 @@ pub fn with_static_face(router: Router, static_dir: Option<PathBuf>) -> Router {
         index: std::sync::RwLock::new(CachedIndex { mtime, body }),
     });
     let static_router: Router = Router::new()
-        .route("/assets/*path", get(serve_asset))
+        .route("/assets/{*path}", get(serve_asset))
         .fallback(spa_fallback)
         .with_state(face);
     router.merge(static_router)
