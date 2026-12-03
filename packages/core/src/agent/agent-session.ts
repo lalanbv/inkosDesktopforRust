@@ -1,5 +1,9 @@
+import {resolveCoverDrawingMethod} from '../pipeline/short-cover-description.js';
+import {createSourceBindingCheck,type CheckCreationSources} from './creation-source-binding.js';
+import { authorStructuredEditReviewer, withStructuredEditReviewer } from "../harness/structured-edit-permission.js";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { actionFailureFacts } from "../harness/action-observation.js";
 import { Agent } from "@mariozechner/pi-agent-core";
 import { preserveToolArgumentTypes } from "./tool-arguments.js";
 import { createTurnCompletionTool, TurnArtifactDeliveries, TURN_COMPLETION_GUIDANCE, TURN_COMPLETION_TOOL, type TurnCompletion } from "./turn-completion.js";
@@ -17,6 +21,7 @@ import type {
   ToolResultMessage,
 } from "@mariozechner/pi-ai";
 import type { PipelineRunner } from "../pipeline/runner.js";
+import {inspectMatchingShortRevision} from "../pipeline/short-fiction-runner.js";
 import {
   CreativeEpisodeStore,
   CreativeHarnessRuntime,
@@ -49,7 +54,7 @@ import type { TranscriptEvent, TranscriptRole } from "../interaction/session-tra
 import type { PlayMode, SessionKind } from "../interaction/session.js";
 import type { BookSession } from "../interaction/session.js";
 import { transitionSessionToWork } from "../interaction/book-session-store.js";
-import type { ActionPayload, ActionSource, RequestedIntent } from "../interaction/action-envelope.js";
+import { samePlayChoice, type ActionPayload, type ActionSource, type RequestedIntent } from "../interaction/action-envelope.js";
 import type { ContextCompressionCallback } from "../models/context-compression.js";
 import { TokenMeter, type TokenMeterSnapshot } from "../utils/token-meter.js";
 import {
@@ -69,7 +74,9 @@ import {
   sanitizeSkillTurnMessage,
   type ActivatedSkillGuidance,
 } from "./skill-tool.js";
-import { withExecutionEvidence } from "../harness/execution-evidence.js";
+import {previousDeliveryArchive} from "./archive-continuation.js";
+import {existingSalesSource} from "../harness/package-field-edits.js";
+import { recordExecutionEvidence, withExecutionEvidence } from "../harness/execution-evidence.js";
 import { opaqueConversationId, runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { guardedPiNonStreaming, guardedPiStream } from "./pi-stream.js";
 import { splitTextByEstimatedTokens } from "../llm/semantic-input.js";
@@ -109,7 +116,10 @@ function recordChatUsage(projectRoot: string, model: Model<Api>, message: Assist
     ts: new Date().toISOString(),
     serviceKey: serviceHostOf(model.baseUrl),
     model: model.id,
-    promptTokens: usage.input,
+    // 1762 号定线：pi 桶不相交（上游 2.0 起 parse 层扣除 cached/write）——
+    // 账本录**原始总量**（Rust AuditTokenUsage.prompt_tokens 同口径，
+    // budget_status_cache_duel 双腿逐键对拍锚定），重构式与 piPromptTokens 同源。
+    promptTokens: usage.input + usage.cacheRead + usage.cacheWrite,
     completionTokens: usage.output,
     totalTokens: usage.totalTokens,
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
@@ -216,6 +226,8 @@ export interface AgentSessionConfig {
 export interface AgentSessionResult {
   /** Explicit main-agent outcome; independent of model transport completion. */
   completion?: TurnCompletion;
+  /** Action failure history for the episode that explicitly reported a blocker. */
+  blockedEpisode?: ReturnType<CreativeEpisodeStore["actionFailureHistory"]>;
   /** Host-owned transition after a creation action; consumed before returning to the surface. */
   workTransition?: AgentWorkTransition;
   /** Extracted text from the final assistant message. */
@@ -224,6 +236,7 @@ export interface AgentSessionResult {
   messages: AgentMessage[];
   /** Upstream model error surfaced by pi-agent-core, if the final assistant turn failed. */
   errorMessage?: string;
+  errorCode?: string;
   /** Profile that governed this turn. */
   profileId: string;
   /** Work bound to this turn, if any. */
@@ -280,7 +293,8 @@ interface CachedAgent {
   artifactDeliveries: TurnArtifactDeliveries;
   requestDelivery: RequestDeliveryLedger;
   persistDelivery: ()=>Promise<void>;
-  ensureDelivery: (signal?:AbortSignal)=>Promise<void>;
+  checkCreationSources: CheckCreationSources;
+  ensureDelivery: (signal?:AbortSignal, finishing?:boolean)=>Promise<void>;
   pendingWorkTransition?: AgentWorkTransition;
   completedPlayScene?: string;
   agent: Agent;
@@ -679,6 +693,45 @@ const ZERO_PI_USAGE: AssistantMessage["usage"] = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
+/** Run a host-selected tool through the registered capability and normal chat event stream. */
+async function executeSelectedSessionAction(
+  agent: Agent, model: Model<Api>, capabilityId: string, actionId: string, args: Record<string, string>,
+  instruction: string, signal: AbortSignal | undefined, publish: (event: AgentEvent) => Promise<void>,
+) {
+  const toolName = capabilityToolName(capabilityId, actionId);
+  const tool = agent.state.tools.find(candidate => candidate.name === toolName);
+  if (!tool) throw Object.assign(new Error("The selected action is unavailable in the current Work."), { code: "SESSION_ACTION_UNAVAILABLE" });
+  const toolCallId = randomUUID();
+  const append = async (message: Message) => {
+    agent.state.messages.push(message);
+    await publish({ type: "message_end", message });
+  };
+  await append({ role: "user", content: instruction, timestamp: Date.now() });
+  await append({
+    role: "assistant", api: model.api, provider: "inkos", model: "studio-action", usage: ZERO_PI_USAGE,
+    stopReason: "toolUse", timestamp: Date.now(), content: [{ type: "toolCall", id: toolCallId, name: toolName, arguments: args }],
+  });
+  await publish({ type: "tool_execution_start", toolName, toolCallId, args });
+  const finish = async (result: Awaited<ReturnType<typeof tool.execute>>, isError: boolean) => {
+    await publish({ type: "tool_execution_end", toolName, toolCallId, result, isError });
+    await append({ role: "toolResult", toolName, toolCallId, ...result, isError, timestamp: Date.now() });
+  };
+  let result: Awaited<ReturnType<typeof tool.execute>>;
+  try {
+    result = await tool.execute(toolCallId, args, signal, partialResult =>
+      publish({ type: "tool_execution_update", toolName, toolCallId, args, partialResult }));
+  } catch (error) {
+    const failure = actionFailureFacts(error);
+    try {
+      await finish({ content: [{type:"text", text:failure.message}], details:failure }, true);
+    } catch (recordError) {
+      throw new AggregateError([error, recordError], "Selected action failed and its result could not be recorded.");
+    }
+    throw error;
+  }
+  await finish(result, false);
+}
+
 function resumedActionMessages(
   model: Model<Api>,
   action: NonNullable<AgentSessionConfig["resumeAction"]>,
@@ -881,35 +934,48 @@ export async function runAgentSession(
     if(!savedDelivery){
       const history=await readTranscriptEvents(config.projectRoot,config.sessionId);
       const latest=[...history].reverse().find(event=>event.type==='request_started');
-      if(latest?.type==='request_started'&&latest.input===transcriptInput
+      if(latest?.type==='request_started'&&latest.input===transcriptInput && samePlayChoice(latest.playChoice, config.actionPayload?.playChoice)
         &&(config.recoverIncompleteRequest||!history.some(event=>event.type==='request_committed'&&event.requestId===latest.requestId))){
         const recorded=[...history].reverse().find(event=>event.type==='request_delivery'&&event.requestId===latest.requestId);
         if(recorded?.type==='request_delivery')savedDelivery=recorded.state;
       }
     }
     const delivery=new RequestDeliveryLedger(config.resumeAction&&savedDelivery?savedDelivery.authorRequest:userMessage,savedDelivery);
+    if (savedDelivery && config.baselineWork) delivery.reopenCheckpointBindings(config.baselineWork);
     const artifacts=new TurnArtifactDeliveries();
-    const recovered = config.recoverIncompleteRequest
-      ? await recoverInterruptedActionResults(config.projectRoot, config.sessionId, transcriptInput, config.sessionKind) : [];
-    for (const action of recovered) {
+    const recovery = config.recoverIncompleteRequest && !config.actionPayload?.playChoice
+      ? await recoverInterruptedActionResults(config.projectRoot, config.sessionId, transcriptInput, config.sessionKind)
+      : {completed:[], partial:[]};
+    for (const action of recovery.completed) {
       artifacts.observe(action.result, action.parameters);
-      await delivery.record(config.projectRoot, action.result.operationReceipts ?? []);
+      await delivery.record(config.projectRoot, action.result.operationReceipts ?? [], action.result.artifacts);
     }
-    const latestRecovered = recovered.at(-1);
-    let currentConfig = latestRecovered ? {
-      ...config,
-      resumeAction: config.resumeAction ?? {
-        replayOnly: true,
-        toolCallId: `recovered-operation-${randomUUID()}`,
-        capabilityId: latestRecovered.toolName.split('__')[0]!,
-        actionId: latestRecovered.toolName.split('__')[1]!,
-        parameters: latestRecovered.parameters as Record<string, unknown>,
-        result: latestRecovered.result,
-      },
-      backgroundTaskContext: [config.backgroundTaskContext,
-        `This submission continues an interrupted request. The host verified these completed operations against their persisted current artifact versions: ${JSON.stringify(recovered.map(action => ({tool: action.toolName, artifacts: action.result.artifacts})))}. A later failed attempt did not undo those saved results. Continue only unfinished requested work.`,
-      ].filter(Boolean).join('\n\n'),
-    } : config;
+    // Current outputs attest only the individual edits. A partially superseded
+    // operation supplies neither a completion receipt nor a replay action.
+    for (const action of recovery.partial) {
+      await delivery.record(config.projectRoot, [], action.current);
+    }
+    const latestRecovered = recovery.completed.at(-1);
+    let currentConfig = config;
+    if (latestRecovered || recovery.partial.length) {
+      currentConfig = {
+        ...config,
+        ...(latestRecovered && !config.resumeAction ? {resumeAction:{
+          replayOnly:true, toolCallId:`recovered-operation-${randomUUID()}`,
+          capabilityId:latestRecovered.toolName.split('__')[0]!,
+          actionId:latestRecovered.toolName.split('__')[1]!,
+          parameters:latestRecovered.parameters as Record<string,unknown>,
+          result:latestRecovered.result,
+        }} : {}),
+        backgroundTaskContext: [config.backgroundTaskContext,
+          "This submission resumes an interrupted request. Recovered operations have verified outputs. Compare their versioned receipts with the author's request and current Work. When an operation already covers the intended edition, bind its sources to the outstanding steps with bind_delivery_sources and check completion. Reperform an operation if the scope or edition differs.",
+          JSON.stringify({recoveredOperations:recovery.completed.map(({toolName,result}) => ({
+            tool:toolName, outputs:result.artifacts, ...(result.operationReceipts?.length ? {receipts:result.operationReceipts} : {}),
+          })), partialOutputChecks:recovery.partial}),
+          "Continue only unfinished requested work.",
+        ].filter(Boolean).join('\n\n'),
+      };
+    }
     const visited = new Set<string>();
     let result = await runAgentSessionUnlocked(currentConfig, userMessage, delivery, artifacts);
     while (result.workTransition && !result.errorMessage) {
@@ -1165,8 +1231,13 @@ async function runAgentSessionUnlocked(
   const skillResolutionKey=skillResolutionCacheKey(effectiveSkillResolution)+JSON.stringify(profile);
   const playWorldId = profile.capabilityIds.includes("interactive-world") ? (workId ?? sessionId) : null;
   const playWorldExists = playWorldId
-    ? Boolean(await new PlayStore(projectRoot).loadWorld(playWorldId))
+    ? await new PlayStore(projectRoot).hasPlayableOpening(playWorldId, "main")
     : false;
+  const playChoice = actionPayload?.playChoice;
+  if (playChoice && (actionSource !== "button" || !work || !playWorldId || requestedIntent
+      || Object.keys(actionPayload).length !== 1 || config.attachments?.length || config.resumeAction)) {
+    throw Object.assign(new Error("A scene choice requires a button bound to one playable Work."), { code: "PLAY_CHOICE_SCOPE_INVALID" });
+  }
   const cacheKey = agentCacheKey(projectRoot, sessionId);
 
   // ----- Resolve or create Agent -----
@@ -1244,7 +1315,12 @@ async function runAgentSessionUnlocked(
           onActivate: (activation) => turnSkills.set(activation.skill.id, activation),
         })
       : undefined;
+    const coverDrawingMethod=work && profile.capabilityIds.includes("visual")
+      ? await resolveCoverDrawingMethod(projectRoot,skillResolution.disabledSkillIds.includes("inkos-story-cover")) : undefined;
     const capabilities = createProductionCapabilityRegistry({
+      coverDrawingMethod,
+      requiredStorySourceQuote: () => cached!.requestDelivery.coverStorySourceQuote,
+      checkCreationSources:(target,refs,signal)=>cached!.checkCreationSources(target,refs,signal),
       confirmedCreation: isHostConfirmedAction(actionSource, requestedIntent),
       pipeline,
       projectRoot,
@@ -1312,6 +1388,7 @@ async function runAgentSessionUnlocked(
         cached.activeActions++;
         try {
           if(capabilities.resolve(capabilityId,actionId).action.risk!=='read')await cached.ensureDelivery(signal);
+          if(capabilityId==="workspace" && actionId==="export_work_package")await cached.requestDelivery.requireArchiveSelection(projectRoot,cached.workId,parameters);
           const draftSources=capabilities.resolve(capabilityId,actionId).action.draftSourcePaths;
           if(draftSources?.length&&cached.workId){
             try{await cached.requestDelivery.requireBeforeDraft(projectRoot,cached.workId,draftSources);}
@@ -1319,6 +1396,7 @@ async function runAgentSessionUnlocked(
           }
           await cached.artifactDeliveries.requireOperations(projectRoot, cached.workId, capabilityId, actionId, parameters);
           const result = await cached.harnessRuntime.executeAction({
+            fieldScope:cached.requestDelivery.fieldScope,
             handle,
             capabilityId,
             actionId,
@@ -1328,12 +1406,14 @@ async function runAgentSessionUnlocked(
             signal,
             onUpdate,
           });
-          if (result.artifacts.length > 0 || capabilities.resolve(capabilityId, actionId).action.risk !== "read") {
+          const isWrite = capabilities.resolve(capabilityId, actionId).action.risk !== "read";
+          if (result.artifacts.length > 0 || isWrite) {
             cached.hasDelivery = true;
             cached.deliveryFailed = false;
           }
           cached.artifactDeliveries.observe(result, parameters);
-          if(await cached.requestDelivery.record(projectRoot,result.operationReceipts??[]))await cached.persistDelivery();
+          const written = isWrite && result.status === "success" ? result.artifacts : [];
+          if(await cached.requestDelivery.record(projectRoot,result.operationReceipts??[],written))await cached.persistDelivery();
           cached.completedPlayScene = completedInteractiveScene(capabilityId, result) ?? cached.completedPlayScene;
           const bindsRecoveredWork = !cached.workId && capabilities.resolve(capabilityId, actionId).action.risk !== "read";
           if (result.status === "success" && (WORK_CREATION_ACTIONS.has(actionId) || bindsRecoveredWork)) {
@@ -1390,13 +1470,16 @@ async function runAgentSessionUnlocked(
         systemPrompt: [baseSystemPrompt, TURN_COMPLETION_GUIDANCE, config.backgroundTaskContext]
           .filter(Boolean)
           .join("\n\n"),
-        tools: [...visibleTools,createDeliveryRequirementsTool({root:projectRoot,ledger:()=>cached!.requestDelivery,ensure:signal=>cached!.ensureDelivery(signal),save:()=>cached!.persistDelivery()}), createTurnCompletionTool({
+        tools: [...visibleTools,createDeliveryRequirementsTool({root:projectRoot,
+          planSources:()=>({workId:cached!.workId,paths:capabilities.list().filter(cap=>profile.capabilityIds.includes(cap.id)).flatMap(cap=>cap.actions.flatMap(action=>action.draftSourcePaths??[]))}),
+          ledger:()=>cached!.requestDelivery,ensure:signal=>cached!.ensureDelivery(signal),save:()=>cached!.persistDelivery()}), createTurnCompletionTool({
           state: () => cached ?? { activeActions: 0, hasDelivery: false, deliveryFailed: false },
           complete: result => { if (!cached) throw new Error("Session unavailable"); cached.turnCompletion = result; },
+          checkPartialExports:()=>cached!.requestDelivery.checkPartialExports(projectRoot),
           qualityFindings:()=>cached!.artifactDeliveries.qualityFindings(projectRoot),
           language,
           validateDelivery: async signal => {
-            await cached!.ensureDelivery(signal);
+            await cached!.ensureDelivery(signal,true);
             await cached!.artifactDeliveries.validate(projectRoot,cached!.requestDelivery.requiresCover,cached!.workId);
             await cached!.requestDelivery.validate(projectRoot);
           },
@@ -1407,7 +1490,7 @@ async function runAgentSessionUnlocked(
         projectRoot,
         work,
         profile,
-        requestDelivery:()=>{const {declared,coverQuote,steps,receipts}=cached!.requestDelivery.snapshot();return{declared,coverQuote,steps,receipts};},
+        requestDelivery:()=>{const {declared,coverQuote,steps,receipts,requestedEdits}=cached!.requestDelivery.snapshot();return{declared,coverQuote,steps,receipts,requestedEdits};},
         budgetTokens: agentContextBudget(model),
         semanticCompiler: async (request) => ({
           content: await compileHarnessContextText({
@@ -1454,7 +1537,12 @@ async function runAgentSessionUnlocked(
         const streamOptions = {
           ...options,
           maxTokens: agentOutputBudget(streamModel),
+          recoverCoordinatorLimit:true,
           toolChoice: "required" as const,
+          // 1762 号：未知工具轮放行给 1680 号会话级守卫（传输级缺失必需工具
+          // 重试不适用会话流——表外工具名须进 loop 计数，纯文本回复是合法
+          // 助手答复不是传输故障）。
+          passUnknownToolRoundsThrough: true,
           // 读缓存项而不是闭包里的 config：Agent 跨请求复用，配置的「随机性」
           // 可能随请求变；未配置就不带该键（模型默认）。
           ...(cached?.temperature !== undefined ? { temperature: cached.temperature } : {}),
@@ -1476,6 +1564,7 @@ async function runAgentSessionUnlocked(
       artifactDeliveries: new TurnArtifactDeliveries(),
       requestDelivery,
       ensureDelivery:async()=>{},
+      checkCreationSources:async()=>{throw Object.assign(new Error("No active source-binding request."),{code:"CREATION_BINDING_CONTEXT_REQUIRED"});},
       persistDelivery:async()=>{await config.onDeliveryStateChange?.(requestDelivery.snapshot());},
       agent,
       sessionId,
@@ -1551,6 +1640,7 @@ async function runAgentSessionUnlocked(
     profileId: cached.profileId,
     workId: cached.workId,
     input: promptMessage,
+    ...(playChoice ? { playChoice } : {}),
   }));
   // 请求自此在转录里开档。回合的 try 之外还有会抛错的步骤（送达账本核对修订、
   // 转录落盘、开 episode）。此前它们排在改动内存之后：续投路径已推进 Agent
@@ -1568,6 +1658,8 @@ async function runAgentSessionUnlocked(
       seq,
       timestamp: Date.now(),
       error: error instanceof Error ? error.message : String(error),
+      // 上游 2.0：失败事件携带结构化错误码（STATE_PROJECTION_GAP 等恢复契约判据）。
+      ...(error instanceof Error && "code" in error && typeof error.code === "string" ? { errorCode: error.code } : {}),
     }));
   };
   const abortPreparation = async (error: unknown): Promise<never> => {
@@ -1666,23 +1758,43 @@ async function runAgentSessionUnlocked(
   cached.deliveryFailed = false;
   cached.artifactDeliveries = artifactDeliveries;
   cached.requestDelivery = requestDelivery;
-  cached.persistDelivery = persistDelivery;
-  let interpretation: Promise<void> | undefined;
-  cached.ensureDelivery = async (signal) => {
-    if (requestDelivery.interpretationComplete) return;
-    interpretation ??= (async () => {
-      const client = {
-        provider: model.api === "anthropic-messages" ? "anthropic" as const : "openai" as const,
-        apiFormat: model.api === "anthropic-messages" ? "anthropic" as const : model.api === "openai-responses" ? "responses" as const : "chat" as const,
-        stream: config.stream ?? true, proxyUrl: config.proxyUrl, _piModel: model, _apiKey: config.apiKey ?? getEnvApiKey(model.provider),
-        defaults: { maxTokens: model.maxTokens, thinkingBudget: 0, extra: {} },
-      };
-      requestDelivery.initialize(await interpretDeliveryRequirements(client, requestDelivery.snapshot().authorRequest, signal));
+  cached.persistDelivery = async()=>{
+    const state=requestDelivery.snapshot();
+    await appendAgentTranscriptEvent(projectRoot,sessionId,seq=>({type:'request_delivery',version:1,sessionId,requestId,seq,timestamp:Date.now(),state}));
+    await config.onDeliveryStateChange?.(state);
+  };
+  const requestClient = {
+    provider: model.api === 'anthropic-messages' ? 'anthropic' as const : 'openai' as const,
+    apiFormat: model.api === 'anthropic-messages' ? 'anthropic' as const : model.api === 'openai-responses' ? 'responses' as const : 'chat' as const,
+    stream: config.stream ?? true, proxyUrl: config.proxyUrl, _piModel: model, _apiKey: config.apiKey ?? getEnvApiKey(model.provider),
+    defaults: { maxTokens: model.maxTokens, thinkingBudget: 0, extra: {} },
+  };
+  let interpretation:Promise<void>|undefined;
+  const reviewWork=episodeHandle.baselineWork;
+  const packageSource=existingSalesSource(reviewWork);
+  const priorArchive=previousDeliveryArchive(episodeHandle.baselineWork);
+  cached.ensureDelivery=async(signal,finishing)=>{
+    if (playChoice) {
+      // A native choice authorizes exactly the selected in-world action.
+      requestDelivery.initialize({requestedEdits:[], currentReviewSubjects:[], coverStorySourceQuote:null, reviewQuote:null, exportQuote:null});
+      await cached!.persistDelivery();
+      return;
+    }
+    if(finishing && cached!.workId)await requestDelivery.checkChapterProduction(projectRoot,cached!.workId,reviewWork ?? undefined,requestClient,cached!.persistDelivery,signal);
+    const needsInterpretation=!requestDelivery.editsChecked || !requestDelivery.interpretationComplete || requestDelivery.coverStorySourceQuote === undefined || Boolean(packageSource && requestDelivery.fieldScope?.separateCoverBriefQuote===undefined) || Boolean(reviewWork && !requestDelivery.currentReviewsChecked);
+    if(!needsInterpretation && !requestDelivery.hasDisputedFieldPermissions && (!priorArchive || !requestDelivery.requestsExport || requestDelivery.archiveContinuation))return;
+    interpretation??=(async()=>{
+      if(needsInterpretation)requestDelivery.initialize(await interpretDeliveryRequirements(requestClient,requestDelivery.snapshot().authorRequest,signal,packageSource,reviewWork?{root:projectRoot,work:reviewWork}:undefined));
+      await requestDelivery.resolveFieldPermissions(requestClient,signal);
+      if(priorArchive)await requestDelivery.bindExistingArchive(projectRoot,requestClient,priorArchive,signal);
       await cached!.persistDelivery();
     })().finally(() => { interpretation = undefined; });
     await interpretation;
   };
+  cached.checkCreationSources = createSourceBindingCheck(projectRoot, requestClient, requestDelivery, cached.persistDelivery);
   if (config.resumeAction) cached.artifactDeliveries.observe(config.resumeAction.result, config.resumeAction.parameters);
+  if (config.resumeAction) await requestDelivery.record(projectRoot,config.resumeAction.result.operationReceipts??[],config.resumeAction.result.status==="success"?config.resumeAction.result.artifacts:[]);
+  await cached.persistDelivery();
   let episodeFinished = false;
   const finishEpisode = (status: "completed" | "failed" | "cancelled") => {
     if (episodeFinished) return;
@@ -1769,7 +1881,7 @@ async function runAgentSessionUnlocked(
   };
 
   // ----- Subscribe to events (transcript persistence + SSE forwarding) -----
-  const unsubscribe = agent.subscribe(async (event: AgentEvent) => {
+  const publishEvent = async (event: AgentEvent) => {
     await persistAgentEvent(event);
     // 1666 号：R55 chat 流水用量——assistant 消息的 message_end = 一个模型轮的
     // 最终态（传输重试的中间态被 observe 层替换，不会多出 message_end）。
@@ -1780,11 +1892,15 @@ async function runAgentSessionUnlocked(
     if ((event.type === "tool_execution_start" || event.type === "tool_execution_end" || event.type === "tool_execution_update")
       && [TURN_COMPLETION_TOOL,REQUEST_DELIVERY_TOOL].includes(event.toolName)) return;
     onEvent?.(event);
-  });
+  };
+  const unsubscribe = agent.subscribe(publishEvent);
 
   // ----- Execute the turn -----
   let finalAssistant: AssistantMessage | undefined;
+  let blockedEpisode: AgentSessionResult["blockedEpisode"];
   let errorMessage: string | undefined;
+  let errorCode:string|undefined;
+  const originalSystemPrompt=agent.state.systemPrompt;
   const turnMessageStartIndex = agent.state.messages.length;
   const abortContainingWorkflow = () => agent.abort();
   config.signal?.addEventListener("abort", abortContainingWorkflow, { once: true });
@@ -1797,7 +1913,22 @@ async function runAgentSessionUnlocked(
       conversationId: opaqueConversationId(sessionId),
       runId: requestId,
       agentRole: "main",
-    }, async () => {
+    }, () => withStructuredEditReviewer(authorStructuredEditReviewer(requestClient, userMessage, config.signal), async () => {
+      if (playChoice) {
+        await executeSelectedSessionAction(agent, model, "interactive-world", "play_step", { input: userMessage }, userMessage, config.signal, publishEvent);
+        return;
+      }
+      if(config.recoverIncompleteRequest && work && !suppressProductionTools && profile.capabilityIds.includes("short-fiction")){
+        const pending=await inspectMatchingShortRevision(projectRoot,work.id,userMessage,cached!.episodeStore);
+        if(pending){
+          const guidance="parameters" in pending
+            ? "At the start of this retry a saved operation matches the author request, Work, source and failure receipt. Use its action and parameters to continue. Its next result supersedes this snapshot."
+            : "A saved operation cannot currently be resumed directly. Use its status to decide how to continue.";
+          const observation={kind:"pending_work_operation",...pending};
+          recordExecutionEvidence("work-operation-observed",observation);
+          agent.state.systemPrompt=[originalSystemPrompt,guidance,JSON.stringify(observation)].join("\n\n");
+        }
+      }
       if (config.resumeAction) {
         await agent.continue();
       } else if (promptImages.length > 0) {
@@ -1805,7 +1936,7 @@ async function runAgentSessionUnlocked(
       } else {
         await agent.prompt(promptMessage);
       }
-    }));
+    })));
 
     config.signal?.throwIfAborted();
     finalAssistant = lastAssistantMessage(agent.state.messages);
@@ -1820,6 +1951,9 @@ async function runAgentSessionUnlocked(
     )) as typeof agent.state.messages;
     const turnAborted = finalAssistant?.stopReason === "aborted";
     const completion = currentTurnCompletion(cached);
+    if (completion?.status === "blocked") {
+      blockedEpisode = cached.episodeStore.actionFailureHistory(episodeHandle.episode.id);
+    }
     const turnMessages = agent.state.messages.slice(turnMessageStartIndex);
     errorMessage = assistantErrorMessage(finalAssistant)
       ?? (turnAborted ? "Agent turn aborted." : undefined)
@@ -1827,6 +1961,7 @@ async function runAgentSessionUnlocked(
         ? turnStallReason(cached) ?? "Agent ended without an explicit completion result." : undefined)
       ?? (!turnHasObservableOutcome(turnMessages) ? "Agent returned no text or tool result." : undefined);
     if (errorMessage) {
+      if(finalAssistant && "errorCode" in finalAssistant && typeof finalAssistant.errorCode==="string")errorCode=finalAssistant.errorCode;
       const failedError = errorMessage;
       await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
         type: "request_failed",
@@ -1836,6 +1971,7 @@ async function runAgentSessionUnlocked(
         seq,
         timestamp: Date.now(),
         error: failedError,
+        ...(errorCode?{errorCode}:{}),
       }));
       finishEpisode(turnAborted ? "cancelled" : "failed");
       removeCachedAgent(cacheKey);
@@ -1857,6 +1993,7 @@ async function runAgentSessionUnlocked(
     removeCachedAgent(cacheKey);
     throw error;
   } finally {
+    agent.state.systemPrompt=originalSystemPrompt;
     config.signal?.removeEventListener("abort", abortContainingWorkflow);
     cached.currentEpisode = null;
     unsubscribe();
@@ -1901,9 +2038,10 @@ async function runAgentSessionUnlocked(
     profileId: cached.profileId,
     workId: cached.workId,
     ...(completion ? { completion } : {}),
+    ...(blockedEpisode ? { blockedEpisode } : {}),
     ...(cached.pendingWorkTransition ? { workTransition: cached.pendingWorkTransition } : {}),
     ...(contextMeter ? { contextMeter } : {}),
-    ...(errorMessage ? { errorMessage } : {}),
+    ...(errorMessage ? {errorMessage,...(errorCode?{errorCode}:{})} : {}),
   };
 }
 

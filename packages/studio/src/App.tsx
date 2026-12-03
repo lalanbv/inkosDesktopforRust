@@ -680,6 +680,7 @@ export function App() {
               <ChatPage
                 activeWorkId={view.workId}
                 workProfileId={view.profileId}
+                requestedSessionId={view.sessionId}
                 mode="work"
                 nav={nav}
                 theme={theme}
@@ -714,6 +715,7 @@ export function App() {
             <div className="absolute inset-0 flex min-w-0">
               <ChatPage
                 activeBookId={view.bookId}
+                requestedSessionId={view.sessionId}
                 mode="book"
                 nav={nav}
                 theme={theme}

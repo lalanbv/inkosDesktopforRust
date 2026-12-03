@@ -13,7 +13,7 @@ import { applyRuntimeStateDelta, type RuntimeStateSnapshot } from "./state-reduc
 import { bootstrapStructuredStateFromMarkdown, readStateJsonTolerant } from "./state-bootstrap.js";
 import { validateRuntimeState } from "./state-validator.js";
 import { arbitrateRuntimeStateDeltaHooks } from "../utils/hook-arbiter.js";
-import { commitAtomicFileSet } from "../utils/atomic-file-set.js";
+import { commitAtomicFileSet, type AtomicFileWrite } from "../utils/atomic-file-set.js";
 
 export interface RuntimeStateArtifacts {
   readonly snapshot: RuntimeStateSnapshot;
@@ -21,6 +21,22 @@ export interface RuntimeStateArtifacts {
   readonly currentStateMarkdown: string;
   readonly hooksMarkdown: string;
   readonly chapterSummariesMarkdown: string;
+}
+
+export type RuntimeStateProjection = Omit<RuntimeStateArtifacts, "resolvedDelta">;
+
+/** The live projection and the historical checkpoint contain the same seven files. */
+export function runtimeProjectionWrites(directory: string, projection: RuntimeStateProjection): AtomicFileWrite[] {
+  const {snapshot} = projection;
+  return [
+    {relativePath:join(directory,"state","manifest.json"), content:JSON.stringify(snapshot.manifest,null,2)},
+    {relativePath:join(directory,"state","current_state.json"), content:JSON.stringify(snapshot.currentState,null,2)},
+    {relativePath:join(directory,"state","hooks.json"), content:JSON.stringify(snapshot.hooks,null,2)},
+    {relativePath:join(directory,"state","chapter_summaries.json"), content:JSON.stringify(snapshot.chapterSummaries,null,2)},
+    {relativePath:join(directory,"current_state.md"), content:projection.currentStateMarkdown},
+    {relativePath:join(directory,"pending_hooks.md"), content:projection.hooksMarkdown},
+    {relativePath:join(directory,"chapter_summaries.md"), content:projection.chapterSummariesMarkdown},
+  ];
 }
 
 export async function createInitialRuntimeState(input: {

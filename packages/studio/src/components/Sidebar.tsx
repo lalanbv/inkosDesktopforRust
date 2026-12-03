@@ -260,8 +260,7 @@ export function Sidebar({ nav, activePage, sse, t, zone, fillWidth, filterQuery 
   const openSession = (bookId: string, sessionId: string) => {
     setInput("");
     activateSession(sessionId);
-    nav.toBook(bookId);
-    void loadSessionDetail(sessionId);
+    nav.toBook(bookId,sessionId);
   };
 
   const handleCreateSession = (bookId: string) => {
@@ -276,6 +275,11 @@ export function Sidebar({ nav, activePage, sse, t, zone, fillWidth, filterQuery 
   const openProjectChatSession = (sessionId: string) => {
     setInput("");
     activateSession(sessionId);
+    const session=sessions[sessionId];
+    if(session.sessionKind==="work"&&session.workId&&session.profileId){
+      nav.toWorkChat(session.workId,session.profileId,sessionId);
+      return;
+    }
     setProjectChatSessionId(sessionId);
     nav.toChat();
     void loadSessionDetail(sessionId);

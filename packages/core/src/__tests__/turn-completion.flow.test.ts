@@ -64,7 +64,7 @@ it("answers a question, rejects an unevidenced delivery, creates a Work and rest
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
     const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if(body.tools[0].function.name==='submit_requested_operations'){
-      response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{tool_calls:[{id:'scope',type:'function',function:{name:'submit_requested_operations',arguments:JSON.stringify({coverQuote:'',preDraftReviewQuote:'',contentReviewQuote:'',exportQuote:''})}}]}}]}));return;
+      response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{tool_calls:[{id:'scope',type:'function',function:{name:'submit_requested_operations',arguments:JSON.stringify({editSubjects:[],currentReviewSubjects:[],coverStorySourceQuote:'',playableExportQuote:'',packageQuote:'',generateCoverQuote:'',coverQuote:'',sourceBindingQuote:'',sourceUseQuote:'',preDraftReviewQuote:'',contentReviewQuote:'',exportQuote:''})}}]}}]}));return;
     }
     requests.push(body);
     const reply = replies[requests.length - 1];
@@ -110,7 +110,12 @@ it("answers a question, rejects an unevidenced delivery, creates a Work and rest
   }
 }, 20000);
 
-it("keeps a nonterminal provider response out of the completed answer after the bounded protocol retry", async () => {
+// 1762 号定线（fork 会话语义）：会话流 passUnknownToolRoundsThrough=true——
+// 上游把 toolChoice=required 下的纯文本回复视为协议违规（传输级重试一次后
+// 硬错杀回合）；fork 会话不采纳：纯文本是合法助手答复（chat 会话产品面），
+// 回合以其收尾；表外工具轮则由 1680 号会话级守卫计数停轮（见
+// agent-turn-guard.flow.test）。本测试改钉 fork 契约：单次调用、文本即答复。
+it("treats a text-only provider response as the session reply without transport protocol retry", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-missing-completion-"));
   let calls = 0;
   const upstream = createServer(async (request, response) => {
@@ -125,8 +130,10 @@ it("keeps a nonterminal provider response out of the completed answer after the 
       model: { id: "fixture", name: "Fixture", provider: "openai", api: "openai-completions", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, reasoning: false,
         input: ["text"], contextWindow: 128000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
     }, "Create an empty script Work.");
-    expect(calls).toBe(2);
-    expect(result.errorMessage).toBeTruthy();
+    // fork：无传输级协议重试（passUnknownToolRoundsThrough）——单次调用即止；
+    // 显式完成工具缺席仍由会话完成机制判未完成（fork 1827 行派生文案）。
+    expect(calls).toBe(1);
+    expect(result.errorMessage).toBe("Agent ended without an explicit completion result.");
     expect(result.responseText).toBe("");
     expect(result.completion).toBeUndefined();
     expect((await readTranscriptEvents(root, "missing")).at(-1)?.type).toBe("request_failed");
@@ -150,7 +157,7 @@ it("retries an interrupted model message once without executing its provisional 
     if(!scope)requests.push(body);
     const attempt=requests.length;
     const name=scope?'submit_requested_operations':attempt<=2?'workspace__create_work':'finish_turn';
-    const args=scope?{coverQuote:'',preDraftReviewQuote:'',contentReviewQuote:'',exportQuote:''}:attempt<=2?{workId:attempt===1?'provisional':'gallery',profileId:'script',title:'Gallery',language:'en',intent:'Create an empty script Work.'}:{status:'delivered',message:'The Work is ready.'};
+    const args=scope?{editSubjects:[],currentReviewSubjects:[],coverStorySourceQuote:'',playableExportQuote:'',packageQuote:'',generateCoverQuote:'',coverQuote:'',sourceBindingQuote:'',sourceUseQuote:'',preDraftReviewQuote:'',contentReviewQuote:'',exportQuote:''}:attempt<=2?{workId:attempt===1?'provisional':'gallery',profileId:'script',title:'Gallery',language:'en',intent:'Create an empty script Work.'}:{status:'delivered',message:'The Work is ready.'};
     response.writeHead(200,{'Content-Type':'text/event-stream'});
     response.write(`data: ${JSON.stringify({id:'reply-'+attempt,object:'chat.completion.chunk',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:!scope&&attempt===1?'provisional-call':'complete-'+attempt,type:'function',function:{name,arguments:JSON.stringify(args)}}]},finish_reason:null}]})}\n\n`);
     if(!scope&&attempt===1)return; // Complete arguments alone are not a terminal result.

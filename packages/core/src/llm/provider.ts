@@ -1,3 +1,4 @@
+import {TextModelCall, type TextModelAttempt} from './text-call-evidence.js';
 import type { LLMConfig } from "../models/project.js";
 import {
   streamSimple as piStreamSimple,
@@ -316,6 +317,11 @@ export interface LLMResponse {
   };
 }
 
+/** Pi separates uncached input from cache reads and writes. InkOS reports total prompt tokens. */
+export function piPromptTokens(usage: AssistantMessage["usage"]): number {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
 export interface LLMMessage {
   readonly role: "system" | "user" | "assistant";
   readonly content: string;
@@ -346,11 +352,26 @@ export interface LLMClient {
 
 // === Factory ===
 
+function modelProperties(service: string, model: string) {
+  const card = lookupModel(service, model);
+  return {id: card?.deploymentName ?? model, name: model, contextWindow: card?.contextWindowTokens ?? 128_000,
+    maxTokens: card?.maxOutput ?? UNKNOWN_MODEL_FALLBACK_MAX_TOKENS};
+}
+
+/** Change the selected model while retaining this client's transport and credentials. */
+export function withLLMModel(client: LLMClient, model: string): LLMClient {
+  const base = client._piModel;
+  // Embedders can provide a transport without a registered Pi model.
+  if (!base || base.name === model || base.id === model) return client;
+  const properties = modelProperties(client.service ?? "custom", model);
+  return {...client, _piModel: {...base, ...properties}, defaults: {...client.defaults, maxTokens: properties.maxTokens}};
+}
+
 export function createLLMClient(config: LLMConfig): LLMClient {
-  const _earlyCard = lookupModel(config.service ?? "custom", config.model);
+  const properties = modelProperties(config.service ?? "custom", config.model);
   const defaults = {
     temperature: config.temperature,
-    maxTokens: _earlyCard?.maxOutput ?? UNKNOWN_MODEL_FALLBACK_MAX_TOKENS,
+    maxTokens: properties.maxTokens,
     thinkingBudget: config.thinkingBudget ?? 0,
     extra: config.extra ?? {},
   };
@@ -362,7 +383,6 @@ export function createLLMClient(config: LLMConfig): LLMClient {
   const serviceName = config.service ?? "custom";
   const preset = resolveServicePreset(serviceName);
   const inkosProvider = getEndpoint(serviceName);
-  const modelCard = lookupModel(serviceName, config.model);
 
   const piApi = resolvePiApi(serviceName, config.apiFormat, (inkosProvider?.api ?? preset?.api) as PiApi) as PiApi;
   const baseUrl = config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "";
@@ -384,8 +404,7 @@ export function createLLMClient(config: LLMConfig): LLMClient {
   else piProvider = provider;
 
   const piModel: PiModel<PiApi> = {
-    id: modelCard?.deploymentName ?? config.model,
-    name: config.model,
+    ...properties,
     api: piApi,
     provider: piProvider,
     baseUrl,
@@ -396,8 +415,6 @@ export function createLLMClient(config: LLMConfig): LLMClient {
     reasoning: (config.thinkingBudget ?? 0) > 0,
     input: ["text"] as ("text" | "image")[],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: modelCard?.contextWindowTokens ?? 128_000,
-    maxTokens: modelCard?.maxOutput ?? UNKNOWN_MODEL_FALLBACK_MAX_TOKENS,
     ...(extraHeaders ? { headers: extraHeaders } : {}),
     ...(compat ? { compat } : {}),
   };
@@ -456,6 +473,7 @@ function parseEnvHeaders(): Record<string, string> | undefined {
 
 export class PartialResponseError extends Error {
   readonly partialContent: string;
+  readonly code: "MODEL_OUTPUT_LIMIT" | "LLM_STREAM_INTERRUPTED";
   readonly reason: "output-limit" | "interrupted";
 
   constructor(
@@ -463,7 +481,8 @@ export class PartialResponseError extends Error {
     cause: unknown,
     reason: "output-limit" | "interrupted" = "interrupted",
   ) {
-    super(`Stream interrupted after ${partialContent.length} chars: ${String(cause)}`);
+    super(`Stream interrupted after ${partialContent.length} chars: ${String(cause)}`, { cause });
+    this.code = reason === "output-limit" ? "MODEL_OUTPUT_LIMIT" : "LLM_STREAM_INTERRUPTED";
     this.name = "PartialResponseError";
     this.partialContent = partialContent;
     this.reason = reason;
@@ -644,15 +663,35 @@ export function assertWithinContextWindow(params: {
 
 // === Error Wrapping ===
 
+class LLMProviderRequestError extends Error {
+  constructor(readonly code: string, message: string, cause: unknown, readonly status?: number) {
+    super(message, { cause });
+    this.name = "LLMProviderRequestError";
+  }
+}
+
+function providerHttpStatus(error: unknown): number | undefined {
+  if (error && typeof error === "object" && "status" in error && typeof error.status === "number") return error.status;
+  const message = error instanceof Error ? error.message : String(error);
+  const match = /^(?:HTTP(?: error)?[: ]+|Request failed with status code )?([45]\d\d)\b/i.exec(message);
+  return match ? Number(match[1]) : undefined;
+}
+
 // 1007 号：导出——studio error-copy.test 以本函数派生 zh 映射活体样例（与生产
 // 字面同源；手打样例漂移曾致 5xx 无 detail 映射静默失效）。行为不变，仅扩公开面。
+// 1762 号融合：上游结构化错误码（LLMProviderRequestError.status/cause 携带）
+// × fork EN 错误协议（1006 号：文案 EN 基准、zh 由 studio error-copy 行级映射；
+// 「Upstream details: 」跨端解析标记 engine-rs/studio 双点已认）。
 export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: string; readonly model?: string; readonly service?: string }): Error {
+  if (error instanceof LLMProviderRequestError || error instanceof PartialResponseError) return error;
+  const status = providerHttpStatus(error);
   const msg = String(error);
+  const httpError = (message: string) => new LLMProviderRequestError(`LLM_PROVIDER_HTTP_${status}`, message, error, status);
   const ctxLine = context
     ? `\n  (baseUrl: ${context.baseUrl}, model: ${context.model})`
     : "";
 
-  if (msg.includes("400")) {
+  if (status === 400) {
     // 抽上游 error body 的 message / reason / code（和下方 5xx 一致），让真实错因浮到用户面前
     let detail = "";
     if (error && typeof error === "object") {
@@ -664,11 +703,11 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
         else if (b.reason) detail = sanitizeErrorText(b.reason);
       }
     }
-    return new Error(
-      // 1006 号：错误协议面 EN 基准化（对齐 effective-llm-config INKOS_LLM_API_KEY
-      // 消息与 1004/1005 号错误协议全 EN 族判据）；zh 展示由 studio error-copy
-      // 行级映射承接。「Upstream details: 」为跨端解析标记（engine-rs
-      // service_routes 与 studio server 双解析点已认两形）。
+    // 1006 号：错误协议面 EN 基准化（对齐 effective-llm-config INKOS_LLM_API_KEY
+    // 消息与 1004/1005 号错误协议全 EN 族判据）；zh 展示由 studio error-copy
+    // 行级映射承接。「Upstream details: 」为跨端解析标记（engine-rs
+    // service_routes 与 studio server 双解析点已认两形）。
+    return httpError(
       `API returned 400 (invalid request parameters). ${detail ? `Upstream details: ${detail}.\n` : ""}` +
       `Common causes:\n` +
       `  1. temperature / max_tokens exceed the model's constraints (e.g. Moonshot kimi-k2.X forces temperature=1)\n` +
@@ -676,8 +715,9 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
       `  3. Incompatible message format (some services do not support the system or developer role)${ctxLine}`,
     );
   }
-  if (msg.includes("403")) {
-    return new Error(
+  // 上游修：状态码从解析出的 status 判定（请求 id 含其它状态串不再误判分派）。
+  if (status === 403) {
+    return httpError(
       `API returned 403 (request rejected). Possible causes:\n` +
       `  1. API key is invalid or expired\n` +
       `  2. The provider's content moderation blocked the request (common with free/community APIs)\n` +
@@ -685,38 +725,19 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
       `  Suggestion: run inkos doctor to test API connectivity, or switch to a provider without content restrictions${ctxLine}`,
     );
   }
-  if (msg.includes("401")) {
-    return new Error(
+  if (status === 401) {
+    return httpError(
       `API returned 401 (unauthorized). Check INKOS_LLM_API_KEY in the project .env file.${ctxLine}`,
     );
   }
-  if (msg.includes("429")) {
-    return new Error(
+  if (status === 429) {
+    return httpError(
       `API returned 429 (too many requests). Retry later or check your API quota.${ctxLine}`,
-    );
-  }
-  if (
-    msg.includes("Connection error")
-    || msg.includes("ECONNREFUSED")
-    || msg.includes("ENOTFOUND")
-    || msg.includes("fetch failed")
-    || msg.includes("terminated")
-    || msg.includes("UND_ERR_SOCKET")
-    || msg.includes("ECONNRESET")
-    || msg.includes("ETIMEDOUT")
-    || msg.includes("EPIPE")
-  ) {
-    return new Error(
-      `Cannot connect to the API service. Possible causes:\n` +
-      `  1. Incorrect baseUrl (current: ${context?.baseUrl ?? "unknown"})\n` +
-      `  2. Network unreachable or blocked by a firewall\n` +
-      `  3. The API service is temporarily unavailable\n` +
-      `  Suggestion: check that INKOS_LLM_BASE_URL includes the full path (e.g. /v1)`,
     );
   }
   // R4 Bug 2: 5xx "status code (no body)" — 尝试从 OpenAI SDK APIError 里抽 body 给用户看具体原因
   // （如 PPIO 的 {"code":500,"reason":"MODEL_NOT_AVAILABLE","message":"model not available"}）
-  if (msg.includes("status code") && msg.includes("no body")) {
+  if (status !== undefined && status >= 500 && msg.includes("status code") && msg.includes("no body")) {
     let detail = "";
     if (error && typeof error === "object") {
       const err = error as { error?: unknown; body?: unknown; message?: string };
@@ -727,7 +748,7 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
         else if (b.message) detail = sanitizeErrorText(b.message);
       }
     }
-    return new Error(
+    return httpError(
       `API returned 5xx (upstream service error). ${detail ? `Upstream details: ${detail}.` : ""}\n` +
       `Possible causes:\n` +
       `  1. Model listed in /models but inference unavailable (e.g. PPIO returns MODEL_NOT_AVAILABLE)\n` +
@@ -735,10 +756,47 @@ export function wrapLLMError(error: unknown, context?: { readonly baseUrl?: stri
       `  3. The current API key lacks permission for this model${ctxLine}`,
     );
   }
+  if (status !== undefined) return httpError(sanitizeErrorText(error instanceof Error ? error.message : msg));
+  const visited = new Set<Error>();
+  let cause = error;
+  while (cause instanceof Error && !visited.has(cause)) {
+    visited.add(cause);
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === 'UND_ERR_HEADERS_TIMEOUT') {
+      // 1006 号协议：文案 EN 基准；studio error-copy 行级映射承接 zh 展示。
+      return new LLMProviderRequestError('LLM_RESPONSE_HEADERS_TIMEOUT', 'Timed out waiting for the model service response headers.', error);
+    }
+    if (code === 'UND_ERR_BODY_TIMEOUT') {
+      return new LLMProviderRequestError('LLM_RESPONSE_BODY_TIMEOUT', 'Response headers received; timed out while reading the model reply.', error);
+    }
+    cause = cause.cause;
+  }
+  const transport = collectErrorText(error);
+  if (
+    transport.includes("Connection error")
+    || transport.includes("ECONNREFUSED")
+    || transport.includes("ENOTFOUND")
+    || transport.includes("fetch failed")
+    || transport.includes("terminated")
+    || transport.includes("UND_ERR_SOCKET")
+    || transport.includes("ECONNRESET")
+    || transport.includes("ETIMEDOUT")
+    || transport.includes("EPIPE")
+  ) {
+    return new LLMProviderRequestError("LLM_TRANSPORT_ERROR",
+      `Cannot connect to the API service. Possible causes:\n` +
+      `  1. Incorrect baseUrl (current: ${context?.baseUrl ?? "unknown"})\n` +
+      `  2. Network unreachable or blocked by a firewall\n` +
+      `  3. The API service is temporarily unavailable\n` +
+      `  Suggestion: check that INKOS_LLM_BASE_URL includes the full path (e.g. /v1)${ctxLine}`,
+      error,
+    );
+  }
   // R92/1724：兜底脱敏——上游错误串可能携带密钥形态（查询串/Bearer/头回显），
-  // wrapLLMError 是全部模型调用错误的统一出口，此处兜一层默认规则。
+  // wrapLLMError 是全部模型调用错误的统一出口，此处兜一层默认规则
+  // （原始 error 挂 cause，结构化属性照抄，上游 cause 链诊断不丢）。
   return error instanceof Error
-    ? Object.assign(new Error(sanitizeErrorText(error.message)), error as unknown as Record<string, unknown>)
+    ? Object.assign(new Error(sanitizeErrorText(error.message), { cause: error }), error as unknown as Record<string, unknown>)
     : new Error(sanitizeErrorText(msg));
 }
 
@@ -747,6 +805,7 @@ function collectErrorText(error: unknown, depth = 0): string {
   const parts = [String(error)];
   if (error instanceof Error) {
     parts.push(error.name, error.message);
+    if ("code" in error) parts.push(String(error.code));
     const cause = (error as Error & { cause?: unknown }).cause;
     if (cause) parts.push(collectErrorText(cause, depth + 1));
   } else if (typeof error === "object") {
@@ -788,6 +847,8 @@ export function isTransientLLMHttpError(error: unknown): boolean {
   if (text.includes("model_not_available") || text.includes("model not available")) {
     return false;
   }
+  const status = providerHttpStatus(error);
+  if (status !== undefined) return [429, 502, 503, 504].includes(status);
   const statusHit = /\b(429|502|503|504)\b/.test(text);
   const phraseHit = [
     "temporarily unavailable",
@@ -821,7 +882,7 @@ export function isRetryableLLMError(error: unknown): boolean {
 
 export async function withTransientLLMRetry<T>(
   run: (attempt: number) => Promise<T>,
-  options?: { readonly enabled?: boolean; readonly signal?: AbortSignal },
+  options?: { readonly enabled?: boolean; readonly signal?: AbortSignal; readonly canReplay?: (error:unknown)=>boolean },
 ): Promise<T> {
   const enabled = options?.enabled ?? true;
   let lastError: unknown;
@@ -835,6 +896,7 @@ export async function withTransientLLMRetry<T>(
         !enabled
         || attempt >= TRANSIENT_LLM_RETRIES
         || !isRetryableLLMError(error)
+        || options?.canReplay?.(error) === false
       ) {
         throw error;
       }
@@ -1127,6 +1189,7 @@ async function chatCompletionViaCustomAnthropicCompatible(
   model: string,
   messages: ReadonlyArray<LLMMessage>,
   resolved: { readonly temperature?: number; readonly maxTokens: number; readonly extra: Record<string, unknown> },
+  evidence: TextModelAttempt,
   onStreamProgress?: OnStreamProgress,
   onTextDelta?: (text: string) => void,
   signal?: AbortSignal,
@@ -1159,16 +1222,18 @@ async function chatCompletionViaCustomAnthropicCompatible(
       ...(client._piModel?.headers ?? {}),
       ...traceHeaders,
     }) ?? { "Content-Type": "application/json" },
-    body: JSON.stringify(applyModelRequestCapabilities(payload, resolvePiModel(client, model))),
+    body: evidence.serializedRequest(applyModelRequestCapabilities(payload, client._piModel!), 'http_body'),
     signal,
   }, client.proxyUrl);
 
+  evidence.receivedHttpResponse(response.status);
   if (!response.ok) {
     await throwLlmHttpError(response, errorCtx);
   }
 
   if (!client.stream) {
     const json = await response.json() as any;
+    evidence.observeUsage('anthropic',json.usage);
     const content = extractAnthropicContent(json);
     if (!content) {
       throw wrapLLMError(new Error("LLM returned empty response"), errorCtx);
@@ -1204,6 +1269,7 @@ async function chatCompletionViaCustomAnthropicCompatible(
         if (!event.data) continue;
         const json = JSON.parse(event.data);
         if (json.type === "message_start" && json.message?.usage) {
+          evidence.observeUsage('anthropic',json.message.usage);
           usage.promptTokens = json.message.usage.input_tokens ?? usage.promptTokens;
         }
         if (json.type === "content_block_delta" && json.delta?.type === "text_delta" && typeof json.delta.text === "string") {
@@ -1212,6 +1278,7 @@ async function chatCompletionViaCustomAnthropicCompatible(
           onTextDelta?.(json.delta.text);
         }
         if (json.type === "message_delta" && json.usage) {
+          evidence.observeUsage('anthropic',json.usage);
           usage.completionTokens = json.usage.output_tokens ?? usage.completionTokens;
         }
         if (json.type === "message_stop") {
@@ -1242,6 +1309,7 @@ async function chatCompletionViaCustomOpenAICompatible(
   model: string,
   messages: ReadonlyArray<LLMMessage>,
   resolved: { readonly temperature?: number; readonly maxTokens: number; readonly extra: Record<string, unknown> },
+  evidence: TextModelAttempt,
   onStreamProgress?: OnStreamProgress,
   onTextDelta?: (text: string) => void,
   signal?: AbortSignal,
@@ -1255,6 +1323,7 @@ async function chatCompletionViaCustomOpenAICompatible(
       model,
       messages,
       resolved,
+      evidence,
       onStreamProgress,
       onTextDelta,
       signal,
@@ -1283,15 +1352,17 @@ async function chatCompletionViaCustomOpenAICompatible(
     const response = await fetchWithProxy(`${baseUrl.replace(/\/$/, "")}/responses`, {
       method: "POST",
       headers,
-      body: JSON.stringify(applyModelRequestCapabilities(payload, resolvePiModel(client, model))),
+      body: evidence.serializedRequest(applyModelRequestCapabilities(payload, client._piModel!), 'http_body'),
       signal,
     }, client.proxyUrl);
+    evidence.receivedHttpResponse(response.status);
     if (!response.ok) {
       await throwLlmHttpError(response, errorCtx);
     }
 
     if (!client.stream) {
       const json = await response.json() as any;
+      evidence.observeUsage('responses',json.usage);
       const content = extractResponsesContent(json);
       if (!content) {
         throw wrapLLMError(new Error("LLM returned empty response"), errorCtx);
@@ -1333,6 +1404,7 @@ async function chatCompletionViaCustomOpenAICompatible(
             onTextDelta?.(json.delta);
           }
           if (json.type === "response.completed" || json.type === "response.incomplete") {
+            evidence.observeUsage('responses',json.response?.usage);
             sawResponseTerminal = true;
             if (json.type === "response.incomplete") sawResponseIncomplete = true;
             usage = {
@@ -1384,17 +1456,20 @@ async function chatCompletionViaCustomOpenAICompatible(
   const response = await fetchWithProxy(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     headers,
-    body: JSON.stringify(applyModelRequestCapabilities(payload, resolvePiModel(client, model))),
+    body: evidence.serializedRequest(applyModelRequestCapabilities(payload, client._piModel!), 'http_body'),
     signal,
   }, client.proxyUrl);
+  evidence.receivedHttpResponse(response.status);
   if (!response.ok) {
     const detail = await readErrorResponse(response);
     if (allowSystemRoleFallback && hasSystemMessages(messages) && isSystemRoleUnsupportedErrorText(detail)) {
+      evidence.systemRoleRetry(response.status);
       return chatCompletionViaCustomOpenAICompatible(
         client,
         model,
         foldSystemMessagesIntoFirstUser(messages),
         resolved,
+        evidence,
         onStreamProgress,
         onTextDelta,
         signal,
@@ -1410,6 +1485,7 @@ async function chatCompletionViaCustomOpenAICompatible(
     const json = await response.json() as any;
     // MiniMax M2.x 等模型可能把思考内容以 <think>...</think> 内联在 content 开头，
     // 剥掉起始处的完整 think 块，防止思考内容混进章节/对话正文（issue #329）。
+    evidence.observeUsage('chat',json.usage);
     const content = stripLeadingThinkBlock(extractChatContent(json));
     const finishReason = json?.choices?.[0]?.finish_reason;
     if (finishReason === "length" || finishReason === "max_tokens") {
@@ -1486,6 +1562,7 @@ async function chatCompletionViaCustomOpenAICompatible(
           }
         }
         if (json?.usage) {
+          evidence.observeUsage('chat',json.usage);
           usage = {
             promptTokens: json.usage.prompt_tokens ?? usage.promptTokens,
             completionTokens: json.usage.completion_tokens ?? usage.completionTokens,
@@ -1542,6 +1619,7 @@ export async function chatCompletion(
     readonly agentLabel?: string;
   },
 ): Promise<LLMResponse> {
+  client = withLLMModel(client, model);
   const resolved = {
     temperature: clampTemperatureForModel(
       client.service,
@@ -1552,11 +1630,22 @@ export async function chatCompletion(
     extra: client.defaults.extra,
   };
   const onStreamProgress = options?.onStreamProgress;
-  const onTextDelta = options?.onTextDelta;
+  const consumer = options?.onTextDelta;
+  let publishedText = false;
+  const onTextDelta = consumer && ((delta:string) => {
+    if (delta.length) publishedText = true;
+    consumer(delta);
+  });
   const signal = options?.signal;
   const errorCtx = { baseUrl: client._piModel?.baseUrl ?? "(unknown)", model, service: client.service };
   const modelCall = beginAgentModelCall();
   const runLogAgent = options?.agentLabel ?? modelCall?.agentRole ?? "chat";
+  const evidence = new TextModelCall(modelCall,model,resolved.maxTokens);
+  const failureFacts = (error:unknown) => {
+    const wrapped=wrapLLMError(error,errorCtx);
+    const status=providerHttpStatus(wrapped);
+    return {code:'code' in wrapped ? String(wrapped.code) : wrapped.name,...(status!==undefined?{httpStatus:status}:{})};
+  };
   const transport = async (attempt: number): Promise<LLMResponse> => {
     const traceHeaders = agentTrajectoryHeaders(client._piModel?.baseUrl, modelCall, attempt, {
       effort: client.defaults.thinkingBudget > 0 ? "enabled" : "disabled",
@@ -1587,38 +1676,22 @@ export async function chatCompletion(
         )
       : createRequestDeadline(signal);
     assertWithinContextWindow({
-      piModel: resolvePiModel(client, model),
+      piModel: client._piModel!,
       model,
       estimatedInputTokens: estimateLLMMessagesTokens(messages),
       reservedOutputTokens: resolved.maxTokens,
     });
+    const attemptEvidence = evidence.start();
     try {
-      if (shouldUseNativeCustomTransport(client)) {
-        return await chatCompletionViaCustomOpenAICompatible(
-          client,
-          model,
-          messages,
-          resolved,
-          onStreamProgress,
-          onTextDelta,
-          deadline?.signal ?? signal,
-          traceHeaders,
-          deadline?.activity,
-        );
-      }
-      return await chatCompletionViaPiAi(
-        client,
-        model,
-        messages,
-        resolved,
-        onStreamProgress,
-        onTextDelta,
-        deadline?.signal ?? signal,
-        traceHeaders,
-        deadline?.activity,
-      );
+      const transmit = shouldUseNativeCustomTransport(client) ? chatCompletionViaCustomOpenAICompatible : chatCompletionViaPiAi;
+      const result = await transmit(client, model, messages, resolved, attemptEvidence, onStreamProgress,
+        onTextDelta, deadline?.signal ?? signal, traceHeaders, deadline?.activity);
+      attemptEvidence.finish('done');
+      return result;
     } catch (error) {
-      throw deadline?.timeoutError() ?? error;
+      const failure = deadline?.timeoutError() ?? error;
+      attemptEvidence.finish('error',failureFacts(failure));
+      throw failure;
     } finally {
       deadline?.stop();
     }
@@ -1654,11 +1727,16 @@ export async function chatCompletion(
           releaseServiceSlot();
         }
       },
-      // Retrying after UI text deltas have been emitted can duplicate visible
-      // text; callers can also opt out (e.g. fast-fail diagnostics).
-      { enabled: (options?.retry ?? true) && !onTextDelta, signal },
+      {
+        enabled:options?.retry, signal,
+        // A connected listener can still be waiting for its first text.
+        // Partial documents remain the caller's responsibility to continue.
+        canReplay:consumer ? error => !publishedText && !(error instanceof PartialResponseError)
+          && (isTransientLLMTransportError(error) || isTransientLLMHttpError(error)) : undefined,
+      },
     );
     recordRunLogCall({ agent: runLogAgent, model, startedAt, ok: true });
+    evidence.finish('done');
     return response;
   } catch (error) {
     if (attempted) {
@@ -1670,6 +1748,7 @@ export async function chatCompletion(
         errorKind: isRetryableLLMError(error) ? "transient" : "fatal",
       });
     }
+    evidence.finish('error',failureFacts(error));
     // 注意：中断的流（PartialResponseError）不再"打捞"半截内容当成功返回——
     // 那会产出写到一半就结束的章节/设定文件。重试由 withTransientLLMRetry
     // 负责（完整重新生成）；重试耗尽后如实抛错。
@@ -1678,18 +1757,6 @@ export async function chatCompletion(
 }
 
 // === pi-ai Unified Implementation ===
-
-/**
- * Build a pi-ai Model<Api> for a specific per-call model name.
- * The base template comes from client._piModel (created in createLLMClient);
- * we override .id / .name when the caller passes a different model string
- * (e.g. agent overrides).
- */
-function resolvePiModel(client: LLMClient, model: string): PiModel<PiApi> {
-  const base = client._piModel!;
-  if (base.id === model) return base;
-  return { ...base, id: model, name: model };
-}
 
 /** Convert inkos LLMMessage[] to pi-ai Context. */
 function toPiContext(messages: ReadonlyArray<LLMMessage>): PiContext {
@@ -1721,13 +1788,14 @@ async function chatCompletionViaPiAi(
   model: string,
   messages: ReadonlyArray<LLMMessage>,
   resolved: { readonly temperature?: number; readonly maxTokens: number; readonly extra: Record<string, unknown> },
+  evidence: TextModelAttempt,
   onStreamProgress?: OnStreamProgress,
   onTextDelta?: (text: string) => void,
   signal?: AbortSignal,
   traceHeaders: Record<string, string> = {},
   onStreamActivity?: () => void,
 ): Promise<LLMResponse> {
-  const piModel = resolvePiModel(client, model);
+  const piModel = client._piModel!;
   const context = toPiContext(messages);
   const streamOpts = {
     temperature: resolved.temperature,
@@ -1735,11 +1803,16 @@ async function chatCompletionViaPiAi(
     apiKey: client._apiKey,
     headers: mergeUserAgent({ ...(piModel.headers ?? {}), ...traceHeaders }),
     signal,
-    onPayload: (payload: unknown) => applyModelRequestCapabilities(payload, piModel),
+    onPayload: (payload: unknown) => {
+      const prepared=applyModelRequestCapabilities(payload,piModel);
+      evidence.serializedRequest(prepared,'sdk_payload');
+      return prepared;
+    },
   };
 
   if (!client.stream) {
     const response = await piCompleteSimple(piModel, context, streamOpts);
+    evidence.observeUsage('pi',response.usage);
     if (response.stopReason === "error" && response.errorMessage) {
       throw new Error(response.errorMessage);
     }
@@ -1755,14 +1828,14 @@ async function chatCompletionViaPiAi(
       );
     }
     if (!content) {
-      const diag = `usage=${response.usage.input}+${response.usage.output}`;
+      const diag = `usage=${piPromptTokens(response.usage)}+${response.usage.output}`;
       console.warn(`[inkos] LLM 非流式响应无文本内容 (${diag})`);
       throw new Error(`LLM returned empty response (${diag})`);
     }
     return {
       content,
       usage: {
-        promptTokens: response.usage.input,
+        promptTokens: piPromptTokens(response.usage),
         completionTokens: response.usage.output,
         totalTokens: response.usage.totalTokens,
       },
@@ -1793,7 +1866,8 @@ async function chatCompletionViaPiAi(
       }
       if (event.type === "done" || event.type === "error") {
         const msg = event.type === "done" ? event.message : event.error;
-        inputTokens = msg.usage.input;
+        evidence.observeUsage('pi',msg.usage);
+        inputTokens = piPromptTokens(msg.usage);
         outputTokens = msg.usage.output;
         if (event.type === "done") {
           sawDone = true;

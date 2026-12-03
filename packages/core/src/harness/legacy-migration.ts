@@ -169,9 +169,17 @@ export async function migrateLegacyWorks(
         if (metadata.parentBookId) {
           initial.manifest.lineage.push({ relation: "derived-from", sourceWorkId: WorkResourceIdSchema.parse(metadata.parentBookId) });
         }
-        if (options.apply) await commitAtomicFileSet({ rootDir: projectRoot, writes: [
-          ...writes, { ...initial.write, content: JSON.stringify(initial.manifest, null, 2) + "\n" },
-        ] });
+        if (options.apply) {
+          await commitAtomicFileSet({ rootDir: projectRoot, writes: [
+            ...writes, { ...initial.write, content: JSON.stringify(initial.manifest, null, 2) + "\n" },
+          ] });
+          // 1762 号（上游合并咬出的构造性矛盾）：初始登记修订无快照 × sync 的
+          //「快照缺位+盘面校验和不符」守卫（ARTIFACT_REVISION_CONFLICT）——迁移书
+          // 后续任何盘外源变更（运行时四件套初始化/首次章编辑）必炸。提交后
+          // 立即空写入 sync 回填初始快照（此刻磁盘==清单，无歧义窗口）；export-
+          // epub-smoke 红档实录 resync 500 65ms，回归测试见 legacy-migration.flow。
+          await saveWorkManifest(projectRoot, await syncWorkSourceArtifacts({ projectRoot, workId: entry.name, accept: true }));
+        }
         result.push({ ...base, status: options.apply ? "migrated" : "ready", fileCount: writes.length });
       } catch (error) {
         result.push({ ...base, status: "invalid", error: error instanceof Error ? error.message : String(error) });

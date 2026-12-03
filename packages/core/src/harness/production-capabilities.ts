@@ -1,3 +1,5 @@
+import type {CoverDrawingMethod} from '../pipeline/short-cover-description.js';
+import type {CheckCreationSources} from '../agent/creation-source-binding.js';
 import { createProfileWorkTools } from "./tools/work-creation.js";
 import type { AnyAgentTool } from "../agent/pi-compat.js";
 import {existsSync} from "node:fs";
@@ -55,6 +57,7 @@ import {
   createGenerateStyleGuideTool,
   createWriteChaptersTool,
 } from "./tools/longform-production.js";
+import {createExportPlayableWorldTool} from "./tools/playable-world-export.js";
 import { createExportBookTool } from "./tools/export-book.js";
 import { resolveOperationEvidence } from "./operation-receipts.js";
 import {
@@ -99,6 +102,9 @@ import { isActionAuthorized } from "./runtime.js";
 import { readArtifactRevision } from "./artifact-reader.js";
 
 export interface ProductionCapabilityEnvironment {
+  readonly coverDrawingMethod?:CoverDrawingMethod;
+  readonly checkCreationSources?: CheckCreationSources;
+  readonly requiredStorySourceQuote?: () => string | null | undefined;
   readonly pipeline: PipelineRunner;
   readonly projectRoot: string;
   readonly sessionId: string;
@@ -208,7 +214,7 @@ export function createProductionCapabilityRegistry(
     attachmentPaths: environment.attachmentPaths,
   }) : undefined;
   const workspaceTools: ProductionToolAction[] = [
-    ...createProfileWorkTools(environment.projectRoot, registry).map(tool => tool.name === "list_work_profiles" ? readAction(tool) : writeAction(tool)),
+    ...createProfileWorkTools(environment.projectRoot, registry, environment.checkCreationSources).map(tool => tool.name === "list_work_profiles" ? readAction(tool) : writeAction(tool)),
     ...(proposalTool ? [readAction(proposalTool)] : []),
     readAction(createReadTool(environment.projectRoot, {
       scope: "project",
@@ -357,6 +363,7 @@ export function createProductionCapabilityRegistry(
   const interactiveWorldTools: ProductionToolAction[] = environment.playWorldExists
     ? [
         readAction(createInspectPlayStateTool(environment.projectRoot, interactiveWorldId)),
+        committedAction(createExportPlayableWorldTool(environment.projectRoot,interactiveWorldId)),
         writeAction(createPlayImageTool(environment.projectRoot, interactiveWorldId)),
         writeAction(createPlayEditTool(environment.projectRoot, interactiveWorldId, lang)),
         writeAction(createPlayReviseTool(environment.pipeline, environment.projectRoot, interactiveWorldId, {
@@ -365,6 +372,7 @@ export function createProductionCapabilityRegistry(
           activeSkills: environment.activeSkills,
         })),
         writeAction(createPlayStepTool(environment.pipeline, environment.projectRoot, interactiveWorldId, {
+          choice: environment.actionPayload?.playChoice,
           language: lang,
           defaultSkills: environment.profileSkills?.("interactive-world"),
           activeSkills: environment.activeSkills,
@@ -428,7 +436,10 @@ export function createProductionCapabilityRegistry(
     })),
   ]);
   registerToolCapability(registry, "visual", "Visual assets", environment.work ? [
-    committedAction(createGenerateCoverTool(environment.projectRoot, { actionPayload: environment.actionPayload, activeWorkId: environment.work.id })),
+    committedAction(createGenerateCoverTool(environment.projectRoot, {
+      actionPayload: environment.actionPayload, activeWorkId: environment.work.id,
+      requiredStorySourceQuote: environment.requiredStorySourceQuote, drawingMethod:environment.coverDrawingMethod,
+    })),
   ] : []);
   return registry;
 }

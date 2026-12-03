@@ -44,6 +44,12 @@ export const ChapterMetaSchema = z.object({
   // 未分组归「正文」默认卷）。组织面键，不进装配注入。
   volumeId: z.string().optional(),
   provenance: z.enum(["generated", "imported", "edited"]).optional(),
+  // 上游 2.0：状态投影降级标记（STATE_PROJECTION_GAP 恢复契约；缺省不落键
+  // =健康态零漂移，与上方 optional 家族同一宽容读/保守写口径）。
+  pendingStateProjection: z.object({
+    status: z.literal("degraded"), lastAppliedChapter: z.number().int().min(0),
+    missingStages: z.array(z.literal("state-projection")).length(1), code: z.string().min(1),
+  }).strict().optional(),
   lengthTelemetry: LengthTelemetrySchema.optional(),
   lengthSpec: LengthSpecSchema.optional(),
   tokenUsage: z.object({

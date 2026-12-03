@@ -11,12 +11,12 @@ export type ImportTab = "chapters" | "canon" | "fanfic" | "spinoff" | "imitation
 export interface Nav {
   toDashboard(): void;
   toChat(): void;
-  toBook(bookId: string): void;
+  toBook(bookId: string, sessionId?: string): void;
   toBookSettings(bookId: string): void;
   toBookTimeline(bookId: string): void;
   toBookCreate(): void;
   toWork(workId: string): void;
-  toWorkChat(workId: string, profileId: string): void;
+  toWorkChat(workId: string, profileId: string, sessionId?: string): void;
   toChapter(bookId: string, chapterNumber: number): void;
   toAnalytics(bookId: string): void;
   toServices(): void;
@@ -44,12 +44,12 @@ export function createNav(navigate: (route: HashRoute) => void): Nav {
   return {
     toDashboard: () => navigate({ page: "dashboard" }),
     toChat: () => navigate({ page: "chat" }),
-    toBook: (bookId) => navigate({ page: "book", bookId }),
+    toBook: (bookId, sessionId) => navigate({ page: "book", bookId, ...(sessionId ? { sessionId } : {}) }),
     toBookSettings: (bookId) => navigate({ page: "book-settings", bookId }),
     toBookTimeline: (bookId) => navigate({ page: "book-timeline", bookId }),
     toBookCreate: () => navigate({ page: "book-create" }),
     toWork: (workId) => navigate({ page: "work", workId }),
-    toWorkChat: (workId, profileId) => navigate({ page: "work-chat", workId, profileId }),
+    toWorkChat: (workId, profileId, sessionId) => navigate({ page: "work-chat", workId, profileId, ...(sessionId ? { sessionId } : {}) }),
     toChapter: (bookId, chapterNumber) => navigate({ page: "chapter", bookId, chapterNumber }),
     toAnalytics: (bookId) => navigate({ page: "analytics", bookId }),
     toServices: () => navigate({ page: "services" }),

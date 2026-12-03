@@ -28,6 +28,7 @@ const BUILTIN_SKILL_IDS = [
   "inkos-long-writing",
   "inkos-play-illustration",
   "inkos-play-world",
+  "inkos-sales-package-review",
   "inkos-script-writing",
   "inkos-short-market-research",
   "inkos-short-story-analysis",

@@ -78,7 +78,10 @@ describe("state fact validity shared golden", () => {
       const manifest: StateManifest = {
         schemaVersion: 2,
         language: c.language,
-        lastAppliedChapter: 0,
+        // 上游 2.0 STATE_PROJECTION_GAP 不等式（delta ≤ lastApplied+1）：
+        // 夹具按被测事实链自身的连续性对齐（currentState.chapter 同值），
+        // 被测语义（supersede 保史）不变。
+        lastAppliedChapter: c.chapter - 1,
         projectionVersion: 1,
       };
       const snapshot: RuntimeStateSnapshot = {

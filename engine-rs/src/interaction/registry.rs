@@ -506,9 +506,11 @@ mod tests {
             .map(|def| (def.name().to_string(), format!("{:?}", def.mutation_kind())))
             .collect();
         actual.sort();
-        assert_eq!(actual, golden, "registry mutation 全表漂移——TS 腿同读该表，变更须双腿同步");
+        assert_eq!(
+            actual, golden,
+            "registry mutation 全表漂移——TS 腿同读该表，变更须双腿同步"
+        );
     }
-
 
     /// 测试轻量 runtime（books_routes 测试 runtime_for 同法——registry 测试
     /// 只需要引用在场，router 不出网）。

@@ -25,8 +25,10 @@ use crate::interaction::book_session_store::{
     rename_book_session, resolve_session_active_book, BranchBookSessionError,
 };
 use crate::interaction::session::{is_safe_book_id, PlayMode, SessionKind};
+use crate::interaction::session_transcript::{active_chain_events, read_transcript_events};
 use crate::server::books_routes::BooksRuntime;
 use crate::server::task_store::delete_studio_task_snapshot;
+use crate::utils::turn_rollback::turn_rollback_plan;
 
 type ApiErrorResponse = (StatusCode, Json<Value>);
 
@@ -333,8 +335,135 @@ pub async fn branch_session(
     }
 }
 
-// ── GET /api/v1/sessions/:sessionId/branches ───────────────────
+// ── POST /api/v1/sessions/:sessionId/rollback-turn ─────────────
 
+/// R87 批二（1760 批一数据面 + 1762 端点接线；TS 对偶路由同轮落地，1695
+/// 两腿成对纪律）：聊天轮次检查点「回到本轮之前」。轮锚 = activeChain 上
+/// `request_started` 事件；回退 = branch 到该轮锚前一事件（append-only 可
+/// 切回）；触碰面/未知突变判定走 `utils::turn_rollback_plan`（1760 批一
+/// 纯函数，golden 双端同读）。文件字节面还原（章版本链写回）批三备案——
+/// `filesRolledBack` 恒 false 显式声明，不静默假装还原。
+pub async fn rollback_turn_session(
+    State(runtime): State<BooksRuntime>,
+    AxumPath(session_id): AxumPath<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let root = runtime.state.project_root();
+    let payload: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let turn_index = match payload.get("turnIndex") {
+        Some(Value::Number(n)) => n.as_i64().filter(|v| *v >= 0),
+        _ => None,
+    };
+    let Some(turn_index) = turn_index else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_TURN_INDEX",
+            "turnIndex must be a non-negative integer",
+        )
+        .into_response();
+    };
+    // 忙判定：与 branch 同判据（轮进行中不回退——单请求事件整体在同一链上）。
+    let task_running =
+        crate::server::agent_production::find_running_task_controller(root, &session_id)
+            .await
+            .is_some();
+    let chat_running = crate::server::agent_route::running_agent_sessions()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(&session_id);
+    if task_running || chat_running {
+        return api_error(
+            StatusCode::CONFLICT,
+            "SESSION_BUSY",
+            "Session has an in-flight request; abort it before rolling back",
+        )
+        .into_response();
+    }
+    let events = read_transcript_events(root, &session_id).await;
+    if events.is_empty() {
+        return not_found().into_response();
+    }
+    let chain = active_chain_events(&events);
+    // 轮锚 = request_started 事件（activeChain 顺序即 seq 升序）。
+    let turn_anchors: Vec<u64> = chain
+        .iter()
+        .filter_map(|event| match event {
+            crate::interaction::session_transcript::TranscriptEvent::RequestStarted {
+                seq, ..
+            } => Some(*seq),
+            _ => None,
+        })
+        .collect();
+    let turn_index_usize = usize::try_from(turn_index).ok();
+    if !turn_index_usize.is_some_and(|index| index < turn_anchors.len()) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": {
+                    "code": "TURN_NOT_FOUND",
+                    "message": format!("turnIndex {turn_index} out of range ({} turns)", turn_anchors.len()),
+                }
+            })),
+        )
+            .into_response();
+    }
+    // 消息面：activeChain 的 message 事件 → 批一 turnRollbackPlan 输入形态。
+    let messages: Vec<Value> = chain
+        .iter()
+        .filter_map(|event| match event {
+            crate::interaction::session_transcript::TranscriptEvent::Message {
+                role,
+                display,
+                ..
+            } => Some(json!({
+                "role": role,
+                "toolExecutions": display.as_ref().map(|d| d.tool_executions.clone()).unwrap_or_default(),
+            })),
+            _ => None,
+        })
+        .collect();
+    let Some(plan) = turn_rollback_plan(&messages, turn_index) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": {
+                    "code": "TURN_NOT_FOUND",
+                    "message": format!("turnIndex {turn_index} out of range ({} turns)", turn_anchors.len()),
+                }
+            })),
+        )
+            .into_response();
+    };
+    // 会话回退 = branch 到该轮 request_started 之前（新 head = 锚前一事件；
+    // 该轮及其后事件全部弃链，append-only 可再切回）。
+    let raw_to_seq = turn_anchors[turn_index_usize.unwrap()].saturating_sub(1);
+    match branch_book_session(root, &session_id, Some(raw_to_seq)).await {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "head": result.head,
+                "branchCount": result.branch_count,
+                "rolledBackTurns": turn_anchors.len() - turn_index_usize.unwrap(),
+                "touchedFiles": plan.touched_files,
+                "hasMutatingTools": plan.has_mutating_tools,
+                "hasUnknownMutation": plan.has_unknown_mutation,
+                "filesRolledBack": false,
+                "filesNote": "文件字节面还原（章版本链写回）在批三端点面；本响应仅列出受影响改动。",
+            })),
+        )
+            .into_response(),
+        Err(BranchBookSessionError::SessionMissing) => not_found().into_response(),
+        Err(BranchBookSessionError::InvalidTarget(target)) => api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_BRANCH_TARGET",
+            format!("Branch target seq {target} not found in transcript"),
+        )
+        .into_response(),
+    }
+}
+
+// ── GET /api/v1/sessions/:sessionId/branches ───────────────────
 /// R36 分支点读面（638 号）：可回退分支点清单（request_committed 全集 +
 /// preview + 是否在当前链上），供 studio 分支切换器渲染。对齐 TS
 /// `GET /api/v1/sessions/:sessionId/branches`。

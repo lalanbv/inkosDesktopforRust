@@ -50,6 +50,23 @@ describe("localizeKnownRuntimeMessage (1006 provider diagnostics zh bridge)", ()
     expect(zh).toContain("建议：用 inkos doctor");
   });
 
+  it("结构化超时错误（1762 号上游合并）→ zh 承接（生产派生样例）", () => {
+    // LLM_RESPONSE_HEADERS_TIMEOUT：wrapLLMError 超时 cause 链分支派生。
+    const headersTimeout = wrapLLMError(
+      new TypeError("fetch failed", { cause: Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" }) }),
+      ctx,
+    ).message;
+    expect(headersTimeout).toContain("Timed out waiting for the model service response headers.");
+    expect(localizeKnownRuntimeMessage(headersTimeout)).toContain("等待模型服务返回响应头超时。");
+    // LLM_RESPONSE_BODY_TIMEOUT。
+    const bodyTimeout = wrapLLMError(
+      new TypeError("fetch failed", { cause: Object.assign(new Error("Body Timeout Error"), { code: "UND_ERR_BODY_TIMEOUT" }) }),
+      ctx,
+    ).message;
+    expect(bodyTimeout).toContain("Response headers received; timed out while reading the model reply.");
+    expect(localizeKnownRuntimeMessage(bodyTimeout)).toContain("已收到响应头，等待读取模型回复时超时。");
+  });
+
   it("401 / 429 块 → zh 承接（生产派生样例）", () => {
     const unauthorized = wrapLLMError(new Error("Request failed with status code 401"), ctx).message;
     expect(localizeKnownRuntimeMessage(unauthorized))

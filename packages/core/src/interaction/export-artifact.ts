@@ -1,3 +1,4 @@
+import {exportOutput} from '../utils/export-output.js';
 import type {LengthSpec} from '../models/length-governance.js';
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -607,6 +608,7 @@ export async function writeExportArtifact(
 ): Promise<
   Omit<ExportArtifact, "payload" | "contentType" | "fileName" | "companionDisclosureJson"> & {
     readonly companionDisclosurePath?: string;
+    readonly exportOutput: ReturnType<typeof exportOutput>;
   }
 > {
   const artifact = await buildExportArtifact(state, bookId, options);
@@ -621,6 +623,7 @@ export async function writeExportArtifact(
     kind: artifact.kind,
     workId: artifact.workId,
     sourceDigest: artifact.sourceDigest,
+    exportOutput: exportOutput(artifact.outputPath,artifact.payload),
     exportSourcePaths: artifact.exportSourcePaths,
     delivery: artifact.delivery,
     outputPath: artifact.outputPath,

@@ -72,6 +72,18 @@ const KNOWN_RUNTIME_REPLACEMENTS: ReadonlyArray<{
     pattern: /API returned 5xx \(upstream service error\)\. \nPossible causes:\n  1\.[^\n]*\n  2\.[^\n]*\n  3\.[^\n]*/g,
     replacement: "API 返回 5xx（上游服务异常）。\n可能原因：\n  1. 模型在 /models 列表但 inference 未上架（如 PPIO 返回 MODEL_NOT_AVAILABLE）\n  2. 服务端临时故障，稍后重试\n  3. 当前 apikey 无权限调用该模型",
   },
+  // ---- 1762 号（上游 2.0 合并）：结构化超时错误码的 zh 展示承接 ----
+  // 文案源=上游错误码既有 zh 权威文案（LLM_RESPONSE_HEADERS_TIMEOUT /
+  // LLM_RESPONSE_BODY_TIMEOUT）；EN 基准字面见 provider.ts wrapLLMError
+  // 超时 cause 链分支（UND_ERR_HEADERS_TIMEOUT / UND_ERR_BODY_TIMEOUT）。
+  {
+    pattern: /Timed out waiting for the model service response headers\./g,
+    replacement: "等待模型服务返回响应头超时。",
+  },
+  {
+    pattern: /Response headers received; timed out while reading the model reply\./g,
+    replacement: "已收到响应头，等待读取模型回复时超时。",
+  },
 ];
 
 export function localizeKnownRuntimeMessage(

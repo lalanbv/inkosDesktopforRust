@@ -439,6 +439,8 @@ interface ChapterRevisionDetails {
 }
 
 interface ChapterStateResyncDetails {
+  readonly rebuiltChapters?: number[];
+  readonly reusedChapters?: number[];
   readonly chapterNumber?: number;
   readonly observations: ReadonlyArray<ChapterObservationDetails>;
   readonly summary?: string;
@@ -476,6 +478,8 @@ export function getChapterStateResyncDetails(exec: ToolExecution): ChapterStateR
   const details = exec.details as Record<string, unknown>;
   if (details.kind !== "chapter_state_resynced") return null;
   return {
+    rebuiltChapters: Array.isArray(details.rebuiltChapters) && details.rebuiltChapters.every(Number.isInteger) ? details.rebuiltChapters : undefined,
+    reusedChapters: Array.isArray(details.reusedChapters) && details.reusedChapters.every(Number.isInteger) ? details.reusedChapters : undefined,
     chapterNumber: numberField(details, "chapterNumber"),
     observations: parseChapterObservations(details.observations),
     summary: stringField(details, "summary"),
@@ -546,6 +550,8 @@ function ChapterStateResyncPreview({ exec }: { exec: ToolExecution }) {
           {tr("已同步", "Synced")}
         </div>
       </div>
+      {details.rebuiltChapters && details.rebuiltChapters.length > 0 && <p className="mt-2 text-sm">{tr("已重建章节", "Rebuilt chapters")} · {details.rebuiltChapters.join(", ")}</p>}
+      {details.reusedChapters && details.reusedChapters.length > 0 && <p className="mt-2 text-sm">{tr("沿用本次请求已核对的章节", "Previously rebuilt in this request")} · {details.reusedChapters.join(", ")}</p>}
       {details.summary && <div className="mt-2 text-[13px] leading-5 text-muted-foreground">{details.summary}</div>}
       <ChapterObservations observations={details.observations} title={tr("审查观察", "Review observations")} />
     </div>

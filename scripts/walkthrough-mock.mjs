@@ -350,9 +350,13 @@ http.createServer((req, res) => {
       // correction attempts"→状态应用放弃（794 号活体实锤：纠正 6 次全落兜底）。
       if (toolNames.includes("submit_state_validation")) {
         const isProjectionReview = sys.includes("exact proposed record");
+        // 1762 号（上游 2.0 改版）：投影复查层改回执选择制——
+        // StateProjectionReviewToolSchema={correctionIds,observations}
+        //（additionalProperties:false；StateCorrectionTool 先记回执再选）。
+        // 夹具零纠正=空 correctionIds（上游测试同形）。和解判定层 schema 未变。
         const args = JSON.stringify(
           isProjectionReview
-            ? { corrections: [], observations: "" }
+            ? { correctionIds: [], observations: "" }
             : { reconciliationRequired: false, reportMarkdown: "" },
         );
         const toolCall = { id: `call_stateval_${++PROPOSE_SEQ}`, type: "function", function: { name: "submit_state_validation", arguments: args } };
@@ -365,42 +369,47 @@ http.createServer((req, res) => {
         emitSse(chunk, finish);
         return;
       }
-      // 717 号：settle 结算协议分派（submitStructured submit_runtime_state_delta）
-      // ——writeChapter 落盘前的真相结算工具（factOps/hookOps/章摘要）。合法
-      // 最小 delta：单事实推进 + 空钩子操作 + 单行章摘要（对齐
-      // SettlementToolSchema 契约形态；write-next 内链的「状态追踪分析师」
-      // 文本支是 setterDelta 文本协议，与本工具支并存互不截胡）。
-      if (toolNames.includes("submit_runtime_state_delta")) {
-        // 794 号：与 rust 文本协议同源（buildSettlerDeltaObject——章号锚/
-        // hookOps/summary 一致）；factOps 对齐 rust 文本 delta 的缺省（不发
-        // 事实 upsert——事实面由正文投影复查层负责，双腿一致为空）。
-        // 803 号：与 rust 文本协议完全同源——模板 H01-H03 upsert（状态追踪
-        // 分析师同款）。H04 由夹具 §2.5 台账导入进 hooks 基线（rust resync
-        // 同路径），settle 无需携带——merge 后 timeline 与 rust 逐字段一致
-        //（802/803 插桩定位：钳制+merge 双侧行为一致，分歧=基线缺台账导入）。
-        const delta = buildSettlerDeltaObject(msgs);
-        const args = JSON.stringify({
-          postSettlement: "结算完成。",
-          factOps: { upsert: [], expire: [] },
-          // TS SettlementToolSchema 四键全发（mention/resolve/defer required
-          // ——rust serde default 容忍缺省，TS 侧须显式空数组）。
-          hookOps: {
-            upsert: delta.hookOps.upsert ?? [],
-            mention: delta.hookOps.mention ?? [],
-            resolve: delta.hookOps.resolve ?? [],
-            defer: delta.hookOps.defer ?? [],
-          },
-          newHookCandidates: [],
-          chapterSummary: delta.chapterSummary,
-        });
-        const toolCall = { id: `call_settle_${++PROPOSE_SEQ}`, type: "function", function: { name: "submit_runtime_state_delta", arguments: args } };
-        if (!wantStream) {
-          emitJson({ role: "assistant", content: null, tool_calls: [toolCall] }, "tool_calls");
+      // 717 号 + 1762 号（上游 2.0 合并改版）：settle 结算协议分派——新协议
+      // 为「支撑工具回执 + 选择提交」两阶段：①record_chapter_fact 逐条记证据
+      // （StateFactToolSchema：subject/predicate/object）；②submit_runtime_
+      // state_delta 按 SettlementSelectionSchema 提交（postSettlement+七字段
+      // 章摘要+changeIds 引用回执号；additionalProperties:false——旧直填
+      // factOps/hookOps 形态会被 schema 拒收并打满重试轮）。钩子操作留空
+      // （上游测试同形：summary.hookActivity=""、不调 update_existing_hook/
+      // propose_new_hook）；事实面单条 record_chapter_fact（旧协议也是空
+      // factOps——事实面由正文投影复查层负责，此处仅为满足回执选择协议）。
+      if (toolNames.includes("submit_runtime_state_delta") || toolNames.includes("record_chapter_fact")) {
+        const hasFactReceipt = msgs.some((m) => m.role === "tool" && typeof m.content === "string" && m.content.includes("record_chapter_fact"));
+        const emit = (toolCall) => {
+          if (!wantStream) {
+            emitJson({ role: "assistant", content: null, tool_calls: [toolCall] }, "tool_calls");
+            return;
+          }
+          const chunk = { choices: [{ delta: { tool_calls: [{ index: 0, id: toolCall.id, function: toolCall.function }] }, finish_reason: null }] };
+          const finish = { choices: [{ delta: {}, finish_reason: "tool_calls" }] };
+          emitSse(chunk, finish);
+        };
+        if (!hasFactReceipt) {
+          const factArgs = JSON.stringify({ subject: "主角", predicate: "推进", object: "本章事件推进" });
+          emit({ id: `call_fact_${++PROPOSE_SEQ}`, type: "function", function: { name: "record_chapter_fact", arguments: factArgs } });
           return;
         }
-        const chunk = { choices: [{ delta: { tool_calls: [{ index: 0, id: toolCall.id, function: toolCall.function }] }, finish_reason: null }] };
-        const finish = { choices: [{ delta: {}, finish_reason: "tool_calls" }] };
-        emitSse(chunk, finish);
+        // 回执在手：按 SettlementSelectionSchema 提交（章摘要字段沿用
+        // buildSettlerDeltaObject 的章锚摘要，与 rust 文本协议同源）。
+        const delta = buildSettlerDeltaObject(msgs);
+        const summary = delta.chapterSummary ?? {};
+        const args = JSON.stringify({
+          postSettlement: "结算完成。",
+          changeIds: [1],
+          title: summary.title ?? "本章",
+          characters: summary.characters ?? "主角",
+          events: summary.events ?? "本章事件推进。",
+          stateChanges: summary.stateChanges ?? "",
+          hookActivity: summary.hookActivity ?? "",
+          mood: summary.mood ?? "calm",
+          chapterType: summary.chapterType ?? "advancement",
+        });
+        emit({ id: `call_settle_${++PROPOSE_SEQ}`, type: "function", function: { name: "submit_runtime_state_delta", arguments: args } });
         return;
       }
       // 1663 号：2.0 主智能体会话收尾协议分派（finish_turn）。会话 streamFn 恒

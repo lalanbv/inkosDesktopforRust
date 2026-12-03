@@ -5,6 +5,7 @@ import { createAssistantMessageEventStream, streamSimple } from "@mariozechner/p
 import type {
   Api,
   AssistantMessage,
+  AssistantMessageEvent,
   AssistantMessageEventStream,
   Context,
   Model,
@@ -27,6 +28,44 @@ import {
 import { recordRunLogCall, type RunLogErrorKind } from "../utils/run-log.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { applyModelRequestCapabilities } from "../llm/model-request-capabilities.js";
+
+type ResultStreamOptions = SimpleStreamOptions & {toolChoice?:unknown; requireToolAfterTruncation?:boolean; recoverCoordinatorLimit?:boolean;recoverOutputLimit?:boolean;
+  /** 1762 号（上游合并定线）：会话流放行未知工具轮——上游在 observe 层新增的
+   * 缺失必需工具传输级重试（missingRequiredTool：toolChoice=required 下模型
+   * 返回表外工具名或纯文本 → 重试一次 → 硬错杀回合）会绕过 1680 号会话级
+   * 三层快停守卫（未知工具轮须进 agent loop 记 toolResult、由守卫按 5 轮
+   * 计数停轮并出作者友好文案）。会话 streamFn 置 true；worker/非会话流
+   * 缺省 false 保留上游重试语义。 */
+  passUnknownToolRoundsThrough?:boolean};
+
+type RetryReason = "missing_tool" | "length_without_tool" | "increase_output_budget";
+type OutputBudget = {current:number; next:number; requiresToolResult:boolean};
+
+function retryOutputBudget(model:Model<Api>, inputTokens:number, current:number, options?:ResultStreamOptions):OutputBudget|undefined{
+  if(!options?.recoverCoordinatorLimit && !options?.recoverOutputLimit)return undefined;
+  const remaining=model.contextWindow>0 ? model.contextWindow-inputTokens : model.maxTokens;
+  const choice=options.toolChoice;
+  const requiresToolResult=options.recoverOutputLimit===true && (choice==='required'
+    || !!choice && typeof choice==='object' && 'type' in choice && choice.type==='function');
+  return {current,next:Math.min(2*current,model.maxTokens,remaining),requiresToolResult};
+}
+
+function prepareResultRequest(payload:unknown,model:Model<Api>,options?:ResultStreamOptions){
+  const body=applyModelRequestCapabilities(payload,model,options?.toolChoice);
+  if(options?.requireToolAfterTruncation && body && typeof body==="object" && "tool_choice" in body && body.tool_choice==="required"){
+    const {tool_choice:_required,...automatic}=body;
+    return {body:automatic,canRecoverTruncation:true};
+  }
+  return {body,canRecoverTruncation:false};
+}
+
+function recordPreparedRequest(modelCallId:string|undefined,model:Model<Api>,payload:unknown){
+  const entries=payload&&typeof payload==="object"?Object.entries(payload).filter(([,value])=>value!==undefined):[];
+  recordExecutionEvidence("model-request-prepared",{modelCallId,model:model.id,api:model.api,
+    parameterKeys:entries.map(([key])=>key).sort(),
+    parameters:Object.fromEntries(entries.filter(([key])=>["stream","thinking","max_tokens","max_completion_tokens","max_output_tokens","tool_choice"].includes(key))),
+  });
+}
 
 /**
  * 1666 号（勘误 1663 口径备案）：R26 运行遥测探针——一次逻辑 agent 调用
@@ -66,7 +105,7 @@ function createRunLogProbe(
 export function guardedPiStream<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
-  options?: SimpleStreamOptions,
+  options?: ResultStreamOptions,
   emptyRetries = 1,
   deadlineOptions?: StreamDeadlineOptions,
   nested = false,
@@ -83,20 +122,23 @@ export function guardedPiStream<TApi extends Api>(
     : Number.isFinite(model.maxTokens)
       ? model.maxTokens
       : 4096;
+  const inputTokens=estimatePiContextTokens(context);
+  const budget=retryOutputBudget(model,inputTokens,reservedOutputTokens,options);
   assertWithinContextWindow({
     piModel: model,
     model: model.id,
-    estimatedInputTokens: estimatePiContextTokens(context),
+    estimatedInputTokens: inputTokens,
     reservedOutputTokens,
   });
+  let canRecoverTruncation=false;
   const modelCall = beginAgentModelCall();
   recordExecutionEvidence("model-call-started", { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
   const traceHeaders = agentTrajectoryHeaders(model.baseUrl, modelCall, 1, {
     effort: String(options?.reasoning ?? (model.reasoning ? "enabled" : "disabled")),
   });
-  // 双 pi scope 缝合（fork earendil 0.87 provider 层 × 上游 2.0 mariozechner 0.67 观测层）：
+  // 双 pi scope 缝合（fork earendil provider 层 × 上游 2.0 mariozechner 观测层）：
   // 结构同形仅名义身份不同，边界 cast。结构漂移由 vitest 双分支流测试锁定。
-  return observeModelStream(model, { modelCallId: modelCall?.modelCallId, probe: createRunLogProbe(nested, options?.signal, modelCall?.agentRole ?? "agent") }, guardAssistantMessageStream(
+  const source = guardAssistantMessageStream(
     model as never,
     (signal) => streamSimple(model, context, {
       ...options,
@@ -108,21 +150,25 @@ export function guardedPiStream<TApi extends Api>(
           && configured && typeof configured === "object") {
           configured = { ...configured, tool_choice: activeModel.api === "anthropic-messages" ? {type:"none"} : "none" };
         }
-        const prepared = applyModelRequestCapabilities(await options?.onPayload?.(configured, activeModel) ?? configured, activeModel);
-        recordExecutionEvidence("model-request-prepared", { modelCallId: modelCall?.modelCallId, model: activeModel.id,
-          api: activeModel.api,
-          parameterKeys: prepared && typeof prepared === 'object' ? Object.entries(prepared).filter(([,value])=>value!==undefined).map(([key])=>key).sort() : [],
-          parameters: prepared && typeof prepared === 'object' ? Object.fromEntries(Object.entries(prepared).filter(([key])=>["stream", "thinking", "max_tokens", "max_completion_tokens", "max_output_tokens", "tool_choice"].includes(key))) : {} });
+        const request=prepareResultRequest(await options?.onPayload?.(configured, activeModel) ?? configured, activeModel, options);
+        canRecoverTruncation=request.canRecoverTruncation;
+        const prepared=request.body;
+        recordPreparedRequest(modelCall?.modelCallId,activeModel,prepared);
         return prepared;
       },
       signal,
     }) as never,
     options?.signal,
     deadlineOptions,
-  ) as never, emptyRetries > 0 && !options?.signal?.aborted ? (missingTool) => guardedPiStream(model,
-    missingTool ? requiredToolRetryContext(context, (options as SimpleStreamOptions & {toolChoice?:unknown} | undefined)?.toolChoice) : context,
-    options, emptyRetries - 1, deadlineOptions, true) : undefined,
-  (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice);
+  ) as never;
+  // These SDK adapters expose append-only function argument fragments. The SDK's
+  // incremental object is meant for previews and may repair an unfinished string.
+  const checked = model.api==='openai-completions' || model.api==='anthropic-messages'
+    ? verifyStreamedToolArguments(source as AsyncIterable<AssistantMessageEvent>,model.api==='openai-completions') : source;
+  return observeModelStream(model, { modelCallId: modelCall?.modelCallId, probe: createRunLogProbe(nested, options?.signal, modelCall?.agentRole ?? "agent"), passUnknownToolRoundsThrough: options?.passUnknownToolRoundsThrough }, checked, emptyRetries > 0 && !options?.signal?.aborted ? (reason) => guardedPiStream(model,
+    reason==="missing_tool" ? requiredToolRetryContext(context,options?.toolChoice) : context,
+    reason==="increase_output_budget"?{...options,maxTokens:budget!.next}:reason==="length_without_tool"?{...options,requireToolAfterTruncation:false}:options, emptyRetries-1, deadlineOptions, true) : undefined,
+  options?.toolChoice,context.tools,()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
 }
 
 /**
@@ -133,25 +179,28 @@ export function guardedPiStream<TApi extends Api>(
 export function guardedPiNonStreaming<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
-  options?: SimpleStreamOptions,
+  options?: ResultStreamOptions,
   proxyUrl?: string,
   emptyRetries = 1,
   nested = false,
 ): AssistantMessageEventStream {
-  if (model.api !== "openai-completions") return guardedPiStream(model, context, options, 1, undefined, nested);
+  if (model.api !== "openai-completions") return guardedPiStream(model, context, options,emptyRetries);
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
     : Number.isFinite(model.maxTokens)
       ? model.maxTokens
       : 4096;
+  const inputTokens=estimatePiContextTokens(context);
+  const budget=retryOutputBudget(model,inputTokens,reservedOutputTokens,options);
   assertWithinContextWindow({
     piModel: model,
     model: model.id,
-    estimatedInputTokens: estimatePiContextTokens(context),
+    estimatedInputTokens: inputTokens,
     reservedOutputTokens,
   });
   const eventStream = createAssistantMessageEventStream();
   const output = emptyAssistantMessage(model);
+  let canRecoverTruncation=false;
   const modelCall = beginAgentModelCall();
   void (async () => {
     try {
@@ -177,7 +226,10 @@ export function guardedPiNonStreaming<TApi extends Api>(
       if (toolChoice === "none") payload.tool_choice = "none";
       const configured = explicitDeepSeekThinkingMode(payload, model);
       const transformed = await options?.onPayload?.(configured, model);
-      const prepared = applyModelRequestCapabilities(transformed ?? configured, model);
+      const request=prepareResultRequest(transformed ?? configured, model, options);
+      canRecoverTruncation=request.canRecoverTruncation;
+      const prepared=request.body;
+      recordPreparedRequest(modelCall?.modelCallId,model,prepared);
       const json = await withTransientLLMRetry(async (attempt) => {
         const deadline = createRequestDeadline(options?.signal);
         const traceHeaders = agentTrajectoryHeaders(model.baseUrl, modelCall, attempt, {
@@ -210,22 +262,79 @@ export function guardedPiNonStreaming<TApi extends Api>(
     } catch (error) {
       output.stopReason = options?.signal?.aborted ? "aborted" : "error";
       output.errorMessage = error instanceof Error ? error.message : String(error);
+      if(error instanceof ToolArgumentFormatError){
+        output.content=output.content.filter(part=>part.type!=='toolCall');
+        Object.assign(output,{errorCode:error.code});
+      }
       eventStream.push({ type: "error", reason: output.stopReason, error: output });
       eventStream.end();
     }
   })();
-  return observeModelStream(model, { modelCallId: modelCall?.modelCallId, probe: createRunLogProbe(nested, options?.signal, modelCall?.agentRole ?? "agent") }, eventStream, emptyRetries > 0 && !options?.signal?.aborted ? (missingTool) => guardedPiNonStreaming(model,
-    missingTool ? requiredToolRetryContext(context, (options as SimpleStreamOptions & {toolChoice?:unknown} | undefined)?.toolChoice) : context,
-    options, proxyUrl, emptyRetries - 1, true) : undefined,
-    (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice);
+  return observeModelStream(model, { modelCallId: modelCall?.modelCallId, probe: createRunLogProbe(nested, options?.signal, modelCall?.agentRole ?? "agent"), passUnknownToolRoundsThrough: options?.passUnknownToolRoundsThrough }, eventStream, emptyRetries > 0 && !options?.signal?.aborted ? (reason) => guardedPiNonStreaming(model,
+    reason==="missing_tool" ? requiredToolRetryContext(context,options?.toolChoice) : context,
+    reason==="increase_output_budget"?{...options,maxTokens:budget!.next}:reason==="length_without_tool"?{...options,requireToolAfterTruncation:false}:options, proxyUrl, emptyRetries-1, true) : undefined,
+    options?.toolChoice,context.tools,()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
 }
 
 const discardedToolOutputs = new WeakSet<AssistantMessage>();
 
+async function* verifyStreamedToolArguments(source:AsyncIterable<AssistantMessageEvent>,encodedArguments:boolean):AsyncGenerator<AssistantMessageEvent> {
+  const fragments=new Map<number,string[]>();
+  const decoded=new Map<number,Record<string,any>>();
+  const invalid:number[]=[];
+  function check(index:number) {
+    const pieces=fragments.get(index);
+    if (!pieces) return true;
+    fragments.delete(index);
+    try {
+      decoded.set(index,parseToolArguments(pieces.join('')));
+      return true;
+    } catch (error) {
+      if (!(error instanceof ToolArgumentFormatError)) throw error;
+      invalid.push(index);
+      return false;
+    }
+  }
+  for await (const event of source) {
+    if (encodedArguments && event.type==='toolcall_start') fragments.set(event.contentIndex,[]);
+    if (event.type==='toolcall_delta' && event.delta.length) {
+      const pieces=fragments.get(event.contentIndex);
+      if (pieces) pieces.push(event.delta);
+      else fragments.set(event.contentIndex,[event.delta]);
+    }
+    if (event.type==='toolcall_end' && !check(event.contentIndex)) continue;
+    if (event.type==='done') {
+      for (const index of fragments.keys()) check(index);
+      if(event.message.stopReason==='length' && event.message.content.some(p=>p.type==='toolCall')){
+        const message={...event.message,content:event.message.content.filter(p=>p.type!=='toolCall')};
+        discardedToolOutputs.add(message);
+        yield {...event,message};
+        return;
+      }
+      if (invalid.length) {
+        const failure={...event.message,stopReason:'error' as const,errorCode:'MODEL_TOOL_ARGUMENTS_INVALID',
+          content:event.message.content.filter(part=>part.type!=='toolCall'),
+          errorMessage:'The streamed call ended with invalid JSON arguments at content indexes '+invalid.join(', ')+'.'};
+        yield {type:'error',reason:'error',error:failure};
+        return;
+      }
+      if(decoded.size){
+        const content=event.message.content.map((part,i)=>part.type==='toolCall' && decoded.has(i)
+          ? {...part,arguments:decoded.get(i)!} : part);
+        yield {...event,message:{...event.message,content}};
+        return;
+      }
+    }
+    yield event;
+  }
+}
+
+
 function requiredToolRetryContext(context: Context, choice: unknown): Context {
   const selected = choice && typeof choice === "object"
     ? choice as {type?:string;name?:string;function?:{name?:string}} : undefined;
-  const name = selected?.type === "function" ? selected.function?.name ?? selected.name : undefined;
+  const requestedName = selected?.type === "function" ? selected.function?.name ?? selected.name : undefined;
+  const name = requestedName ?? (context.tools?.length === 1 ? context.tools[0]!.name : undefined);
   return { ...context, messages: [...context.messages, {
     role: "user", timestamp: Date.now(), content: [
       "Execution feedback: the previous response did not supply the required tool call and was not accepted as a result.",
@@ -235,20 +344,24 @@ function requiredToolRetryContext(context: Context, choice: unknown): Context {
   }] };
 }
 
-function missingRequiredTool(message: AssistantMessage, choice: unknown): boolean {
+function missingRequiredTool(message: AssistantMessage, choice: unknown, offered: Context["tools"]): boolean {
   const selected = choice && typeof choice === "object"
     ? choice as { type?: string; name?: string; function?: { name?: string } } : undefined;
   const name = selected?.type === "function" ? selected.function?.name ?? selected.name : undefined;
   if (choice !== "required" && !name) return false;
-  return !message.content.some(part => part.type === "toolCall" && (!name || part.name === name));
+  const calls = message.content.filter(part => part.type === "toolCall");
+  return !calls.some(call => !name || call.name === name)
+    || calls.some(call => !offered?.some(tool => tool.name === call.name));
 }
 
 function observeModelStream(model: Model<Api>, telemetry: {
   readonly modelCallId: string | undefined;
   /** 1666 号：仅最外层持有（见 RunLogProbe）；重试内层为 undefined。 */
   readonly probe: RunLogProbe | undefined;
-}, source: AssistantMessageEventStream, retry?: (missingTool?:boolean) => AssistantMessageEventStream, toolChoice?: unknown): AssistantMessageEventStream {
-  const { modelCallId, probe } = telemetry;
+  /** 1762 号：会话流放行未知工具轮（见 ResultStreamOptions 同名旗标）。 */
+  readonly passUnknownToolRoundsThrough?: boolean;
+}, source: AsyncIterable<AssistantMessageEvent>, retry?: (reason?:RetryReason) => AssistantMessageEventStream, toolChoice?: unknown, offered?: Context["tools"], canRecoverTruncation?:()=>boolean,budget?:OutputBudget): AssistantMessageEventStream {
+  const { modelCallId, probe, passUnknownToolRoundsThrough } = telemetry;
   const output = createAssistantMessageEventStream();
   let started = false;
   // 1666 号：R26 运行遥测挂点——最外层按**最终终态**记一条。observe 层重试
@@ -276,12 +389,38 @@ function observeModelStream(model: Model<Api>, telemetry: {
       for await (const event of source) {
         if ("partial" in event) lastPartial = event.partial;
         if (event.type === "start") { pendingStart = event; continue; }
+        const errorCode=event.type==='error'?(event.error as AssistantMessage & {errorCode?:string}).errorCode:undefined;
         if (event.type === "error" && retry && event.error.stopReason !== "aborted"
-          && (event.error as AssistantMessage & {errorCode?: string}).errorCode === "MODEL_STREAM_INACTIVITY") {
+          && (errorCode==="MODEL_STREAM_INACTIVITY" || errorCode==="MODEL_TOOL_ARGUMENTS_INVALID")) {
           recordExecutionEvidence("model-call-completed", {modelCallId,status:"error",response:event.error,
             ...(lastPartial?.content.length?{partialOutput:lastPartial}:{})});
-          recordExecutionEvidence("model-call-retry", {modelCallId,reason:"MODEL_STREAM_INACTIVITY"});
+          recordExecutionEvidence("model-call-retry", {modelCallId,reason:errorCode});
           for await (const retried of retry()) forward(retried);
+          return;
+        }
+        if(budget && event.type==="done" && event.message.stopReason==="length"){
+          const partialTool=discardedToolOutputs.has(event.message)
+            || lastPartial?.content.some(part=>part.type==="toolCall") || event.message.content.some(part=>part.type==="toolCall");
+          recordExecutionEvidence("model-call-completed",{modelCallId,status:"output_limit",response:event.message,
+            outputBudget:budget.current,partialTool:Boolean(partialTool)});
+          const visible=event.message.content.some(part=>part.type==="text" && part.text.trim().length>0);
+          if(retry && !partialTool && (!visible || budget.requiresToolResult) && budget.next>budget.current){
+            recordExecutionEvidence("model-call-retry",{modelCallId,reason:"MODEL_OUTPUT_LIMIT",recovery:"increase_output_budget",
+              previousOutputBudget:budget.current,nextOutputBudget:budget.next,sameContext:true});
+            for await(const retried of retry("increase_output_budget"))forward(retried);
+          }else{
+            const failure={...event.message,content:event.message.content.filter(part=>part.type!=="toolCall"),stopReason:"error" as const,
+              errorCode:"MODEL_OUTPUT_LIMIT",errorMessage:`The model reached its ${budget.current}-token output limit before completing a tool call.`};
+            output.push({type:"error",reason:"error",error:failure});
+          }
+          return;
+        }
+        if(event.type==="done" && event.message.stopReason==="length" && retry && canRecoverTruncation?.()
+          && !discardedToolOutputs.has(event.message) && !lastPartial?.content.some(part=>part.type==="toolCall")
+          && !event.message.content.some(part=>part.type==="toolCall")){
+          recordExecutionEvidence("model-call-completed",{modelCallId,status:"output_limit_without_tool",response:event.message});
+          recordExecutionEvidence("model-call-retry",{modelCallId,reason:"MODEL_OUTPUT_LIMIT",recovery:"required_tool_choice",sameContext:true});
+          for await(const retried of retry("length_without_tool"))forward(retried);
           return;
         }
         if (event.type === "done"
@@ -300,11 +439,12 @@ function observeModelStream(model: Model<Api>, telemetry: {
           return;
         }
         if (event.type === "done" && event.message.stopReason !== "length"
-          && !discardedToolOutputs.has(event.message) && missingRequiredTool(event.message, toolChoice)) {
+          && !passUnknownToolRoundsThrough
+          && !discardedToolOutputs.has(event.message) && missingRequiredTool(event.message, toolChoice, offered)) {
           recordExecutionEvidence("model-call-completed", { modelCallId, status: "invalid_tool_choice", response: event.message });
           if (retry) {
             recordExecutionEvidence("model-call-retry", { modelCallId, reason: "MODEL_REQUIRED_TOOL_MISSING" });
-            for await (const retried of retry(true)) forward(retried);
+            for await (const retried of retry("missing_tool")) forward(retried);
           } else {
             const failure = { ...event.message, stopReason: "error" as const, errorCode: "MODEL_REQUIRED_TOOL_MISSING",
               errorMessage: "The provider completed without the required tool call; the transport retry budget is exhausted." };
@@ -365,7 +505,7 @@ function emptyAssistantMessage(model: Model<Api>): AssistantMessage {
 }
 
 function explicitDeepSeekThinkingMode(payload: unknown, model: Model<Api>): unknown {
-  if (!model.id.toLowerCase().startsWith("deepseek-v4-") || !payload || typeof payload !== "object") return payload;
+  if (!/^deepseek-v4(?:\.\d+)*-/iu.test(model.id) || !payload || typeof payload !== "object") return payload;
   // V4 enables high-effort thinking when the field is absent. Match the
   // configured mode explicitly, including through OpenAI-compatible gateways.
   const body = { ...payload, thinking: { type: model.reasoning ? "enabled" : "disabled" } } as Record<string, unknown>;
@@ -470,16 +610,24 @@ function populateAssistantMessage(output: AssistantMessage, json: Record<string,
   }
   output.responseId = typeof json.id === "string" ? json.id : undefined;
   const usage = json.usage ?? {};
+  const promptTokens = Number(usage.prompt_tokens ?? 0);
   // R80/1753 号：缓存字段改走双端归一（Rust 镜像 utils/cache_usage.rs）——
   // 此前只认 OpenAI chat completions 形态，DeepSeek/Gemini/Anthropic 形态的
   // 命中静默归零。候选优先级与值校验见 utils/cache-usage.ts 头注。
   const cacheSplit = normalizeCacheUsage(usage);
+  const cacheRead = cacheSplit.cacheReadTokens;
+  const cacheWrite = cacheSplit.cacheWriteTokens;
+  // 上游 2.0：prompt_tokens_details.cached_tokens 视作 prompt 总量的子集——
+  // pi 桶约定不相交（input = total - cached - write；消费侧 piPromptTokens
+  // 以 input+cacheRead+cacheWrite 重构总量，worker 聚合面同式）。fork 账本
+  // 写点 recordChatUsage 同式重构原始总量录账（Rust AuditTokenUsage.prompt_tokens
+  // = 原始总量，1754 号 budget_status_cache_duel 双腿逐键对拍锚定）。1762 号定线。
   output.usage = {
     ...output.usage,
-    input: Number(usage.prompt_tokens ?? 0),
+    input: Math.max(0, promptTokens - cacheRead - cacheWrite),
     output: Number(usage.completion_tokens ?? 0),
-    cacheRead: cacheSplit.cacheReadTokens,
-    cacheWrite: cacheSplit.cacheWriteTokens,
+    cacheRead,
+    cacheWrite,
     totalTokens: Number(usage.total_tokens ?? 0),
   };
   output.stopReason = output.content.some((part) => part.type === "toolCall")
@@ -512,15 +660,18 @@ function emitCompletedMessage(stream: AssistantMessageEventStream, output: Assis
   stream.end();
 }
 
+class ToolArgumentFormatError extends Error {
+  readonly code='MODEL_TOOL_ARGUMENTS_INVALID';
+}
+
 function parseToolArguments(value: unknown): Record<string, any> {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, any>;
-  if (typeof value !== "string" || !value.trim()) return {};
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, any> : {};
-  } catch {
-    return {};
+  let parsed:unknown=value;
+  if (typeof value==='string') {
+    try { parsed=JSON.parse(value); }
+    catch(cause){ throw new ToolArgumentFormatError('The model returned malformed JSON tool arguments.',{cause}); }
   }
+  if(!parsed || typeof parsed!=='object' || Array.isArray(parsed))throw new ToolArgumentFormatError('Tool arguments must be a JSON object.');
+  return parsed as Record<string,any>;
 }
 
 function readOpenAIError(raw: string): string {

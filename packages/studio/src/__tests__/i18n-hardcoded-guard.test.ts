@@ -40,7 +40,9 @@ const LEDGER: Readonly<Record<string, { readonly budget: number; readonly reason
   "lib/truth-display.ts": { budget: 20, reason: "zh 注册表（EN 镜像 map 在场）+ truth 文件中文格式解析" },
   // 服务端引擎面：LLM prompt（输出质量语言）、落盘 markdown 格式、开发者日志、
   // 上游详情解析；329-334 为 pick(lang, [...].join(), …) 合规形的分类器盲区。
-  "api/server.ts": { budget: 18, reason: "LLM prompt 2+落盘 markdown 4+console 3+格式解析 1+材料标题后缀 1+pick 数组合规形 6；409 协议面已转 EN(本号)" },
+  // 1762 号：+1=并行会话 R87 批二 rollback-turn 端点 filesNote（响应面中文备注，
+  // 随上游合并轮一并落库登记；批三文件还原面接线时转 i18n 通道）。
+  "api/server.ts": { budget: 19, reason: "LLM prompt 2+落盘 markdown 4+console 3+格式解析 1+材料标题后缀 1+pick 数组合规形 6；409 协议面已转 EN(本号)；+1 rollback-turn filesNote 响应面备注(1762 并行随合并落库)" },
   // 修辞特征名按被分析文本语言原生选择（EN_RHETORICAL_PATTERNS 对偶在场；
   // Rust analyze_style 镜像 + golden 向量锁定——内容语言数据非 UI 文案）。
   "api/style-fingerprint.ts": { budget: 6, reason: "内容语言原生特征名（golden 契约面）" },

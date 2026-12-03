@@ -1058,6 +1058,12 @@ fn books_domain_router(
             post(session_routes::branch_session).with_state(books.clone()),
         )
         .route(
+            // R87 批二（1760 数据面 + 1762 端点接线）：聊天轮次检查点回退
+            // （TS 对偶路由同轮落地，1695 两腿成对纪律）
+            "/api/v1/sessions/:sessionId/rollback-turn",
+            post(session_routes::rollback_turn_session).with_state(books.clone()),
+        )
+        .route(
             // R36 分支点读面（638 号）：分支切换器数据源
             "/api/v1/sessions/:sessionId/branches",
             get(session_routes::session_branch_points).with_state(books.clone()),

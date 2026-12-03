@@ -48,10 +48,7 @@ fn touched_files_of_tool(args: &Value, out: &mut Vec<String>) {
 
 /// 回退计划：`turn_index`（0 基）=回退到该轮之前；越界/负返回 None（端点面
 /// 404 而非静默空计划——TS null 同构）。
-pub fn turn_rollback_plan(
-    messages: &[Value],
-    turn_index: i64,
-) -> Option<TurnRollbackPlan> {
+pub fn turn_rollback_plan(messages: &[Value], turn_index: i64) -> Option<TurnRollbackPlan> {
     if turn_index < 0 {
         return None;
     }
@@ -110,7 +107,10 @@ mod tests {
     #[test]
     fn golden_locks_turn_rollback() {
         let golden: Value = serde_json::from_str(GOLDEN).expect("golden 是合法 JSON");
-        let messages = golden.get("messages").and_then(Value::as_array).expect("messages 数组");
+        let messages = golden
+            .get("messages")
+            .and_then(Value::as_array)
+            .expect("messages 数组");
         let cases = golden
             .get("cases")
             .and_then(Value::as_array)
@@ -118,7 +118,10 @@ mod tests {
         assert!(!cases.is_empty());
         for vector in cases {
             let name = vector.get("name").and_then(Value::as_str).unwrap_or("?");
-            let turn_index = vector.get("turnIndex").and_then(Value::as_i64).expect("turnIndex");
+            let turn_index = vector
+                .get("turnIndex")
+                .and_then(Value::as_i64)
+                .expect("turnIndex");
             let expected = vector.get("expected").expect("expected");
             let plan = turn_rollback_plan(messages, turn_index);
             if expected.is_null() {

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
@@ -13,6 +13,59 @@ import {NewHookCandidateSchema} from '../models/runtime-state.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+
+// 1762 号（上游合并活体咬出）：迁移/建书初始登记自此**带初始快照**——
+// 此前 createCurrentArtifact 注册修订无 snapshotPath，syncWorkSourceArtifacts
+// 的新守卫（快照缺位+盘面校验和不符 → ARTIFACT_REVISION_CONFLICT「Source
+// changed before revision commit」）让迁移书第一次盘外源变更（真实用户流：
+// 迁移后运行时四件套初始化/首次章编辑）必炸。export-epub-smoke 红档实录
+// resync 500 65ms。修复=初始登记与 sync 首登记单源（revision.snapshotPath
+// + snapshotWrites 随同一原子集合落盘）；本测试钉「迁移→盘外变更→sync 更新
+// 走快照前置校验**正**路径」不红，并钉初始快照在位。
+it("registers initial snapshots so post-migration source changes resync without ARTIFACT_REVISION_CONFLICT", async () => {
+  const root = await mkdtemp(join(tmpdir(), "inkos-migration-snap-")); roots.push(root);
+  const now = new Date().toISOString();
+  const legacy = new Map<string, string>([
+    ["books/novel/book.json", JSON.stringify({id:"novel",title:"Novel",platform:"other",genre:"general",status:"active",createdAt:now,updatedAt:now})],
+    ["books/novel/chapters/0001_One.md", "# One\n\nOriginal text.\n"],
+    ["books/novel/chapters/index.json", JSON.stringify([{number:1,title:"One",wordCount:2,createdAt:now,updatedAt:now,provenance:"imported"}])],
+    // markdown 投影三件（runtime 初始化会改写的真实冲突面——红档即此形态）。
+    ["books/novel/story/pending_hooks.md", "# Pending hooks\n"],
+    ["books/novel/story/chapter_summaries.md", "# chapter_summaries\n"],
+    ["books/novel/story/current_state.md", "# Current state\n"],
+  ]);
+  for (const [path, content] of legacy) {
+    await mkdir(join(root, path, ".."), {recursive:true}); await writeFile(join(root,path),content);
+  }
+  await writeFile(join(root,'inkos.json'),JSON.stringify({language:'en'}));
+  const applied = await migrateLegacyWorks(root,{apply:true});
+  expect(applied.map((x) => x.status)).toEqual(["migrated"]);
+
+  // 初始快照在位：迁移登记的修订带 snapshotPath（守卫正路径的前提）。
+  const manifest = JSON.parse(await readFile(join(root,"works/novel/work.json"),"utf8"));
+  const stateArtifact = manifest.artifacts.find((a: {metadata?:{sourcePath?:string}}) => a.metadata?.sourcePath === "works/novel/source/story/pending_hooks.md");
+  expect(stateArtifact).toBeDefined();
+  const currentRevision = stateArtifact.revisions.find((r: {id: string}) => r.id === stateArtifact.currentRevisionId);
+  expect(currentRevision.snapshotPath).toBeTruthy();
+  await expect(stat(join(root,"works/novel",currentRevision.snapshotPath))).resolves.toBeDefined();
+
+  // 红档原形：迁移后盘外源变更（真实流=运行时四件套初始化改写 markdown
+  // 投影三件——迁移登记在先、init 改写在后）。
+  const changedHooks = "# Pending hooks\n\n| hook_id | 起始章节 |\n| --- | --- |\n| H01 | 1 |\n";
+  await writeFile(join(root,"works/novel/source/story/pending_hooks.md"),changedHooks);
+
+  // resync 形态的 sync 更新：修前此调用抛 ARTIFACT_REVISION_CONFLICT。
+  const synced = await syncWorkSourceArtifacts({projectRoot:root,workId:"novel",accept:true,
+    writes:[{relativePath:"works/novel/source/story/pending_hooks.md",content:changedHooks}]});
+  const syncedArtifact = synced.artifacts.find((a: {metadata?:{sourcePath?:string}}) => a.metadata?.sourcePath === "works/novel/source/story/pending_hooks.md")!;
+  expect(syncedArtifact).toBeDefined();
+  // 新修订入链（accept 推进 currentRevisionId），旧初始修订与快照保留可回退。
+  expect(syncedArtifact!.currentRevisionId).not.toBe(stateArtifact.currentRevisionId);
+  expect(syncedArtifact!.revisions).toHaveLength(2);
+  const newRevision = syncedArtifact!.revisions.find((r: {id: string}) => r.id !== stateArtifact.currentRevisionId)!;
+  await expect(readFile(join(root,"works/novel",newRevision.snapshotPath!),"utf8"))
+    .resolves.toBe(changedHooks);
+});
 
 it("upgrades early accepted revisions by their current pointer and preserves the original manifest", async () => {
   const root = await mkdtemp(join(tmpdir(), "inkos-manifest-upgrade-")); roots.push(root);

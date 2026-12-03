@@ -3,13 +3,13 @@ import { useState, useEffect, useCallback } from "react";
 export type HashRoute =
   | { page: "dashboard" }
   | { page: "chat" }
-  | { page: "book"; bookId: string }
+  | { page: "book"; bookId: string; sessionId?: string }
   | { page: "book-settings"; bookId: string }
   | { page: "book-timeline"; bookId: string }
   | { page: "genres" }
   | { page: "book-create" }
   | { page: "work"; workId: string }
-  | { page: "work-chat"; workId: string; profileId: string }
+  | { page: "work-chat"; workId: string; profileId: string; sessionId?:string }
   | { page: "services" }
   | { page: "onboarding" }
   | { page: "project-settings" }
@@ -30,6 +30,10 @@ export type HashRoute =
   | { page: "film-author"; projectId: string }
   | { page: "film-studio"; projectId: string };
 
+function sessionPath(sessionId?:string):string {
+  return sessionId ? "/session/"+encodeURIComponent(sessionId) : "";
+}
+
 function parseHash(hash: string): HashRoute {
   const path = hash.replace(/^#\/?/, "");
 
@@ -49,11 +53,12 @@ function parseHash(hash: string): HashRoute {
 
   const workMatch = path.match(/^work\/([^/]+)$/);
   if (workMatch) return { page: "work", workId: decodeURIComponent(workMatch[1]) };
-  const workChatMatch = path.match(/^work-chat\/([^/]+)\/([^/]+)$/);
+  const workChatMatch = path.match(/^work-chat\/([^/]+)\/([^/]+)(?:\/session\/([^/]+))?$/);
   if (workChatMatch) return {
     page: "work-chat",
     workId: decodeURIComponent(workChatMatch[1]),
     profileId: decodeURIComponent(workChatMatch[2]),
+    ...(workChatMatch[3]?{sessionId:decodeURIComponent(workChatMatch[3])}:{}),
   };
 
   const serviceMatch = path.match(/^services\/([^/]+)$/);
@@ -88,8 +93,9 @@ function parseHash(hash: string): HashRoute {
   const truthMatch = path.match(/^book\/([^/]+)\/truth$/);
   if (truthMatch) return { page: "truth", bookId: decodeURIComponent(truthMatch[1]) };
 
-  const bookMatch = path.match(/^book\/([^/]+)$/);
-  if (bookMatch) return { page: "book", bookId: decodeURIComponent(bookMatch[1]) };
+  // 上游 2.0：书页会话深链（#/book/<id>/session/<sessionId>）。
+  const bookMatch = path.match(/^book\/([^/]+)(?:\/session\/([^/]+))?$/);
+  if (bookMatch) return { page: "book", bookId: decodeURIComponent(bookMatch[1]), ...(bookMatch[2]?{sessionId:decodeURIComponent(bookMatch[2])}:{}) };
 
   const playMatch = path.match(/^play\/([^/]+)$/);
   if (playMatch) return { page: "play", projectId: decodeURIComponent(playMatch[1]) };
@@ -128,7 +134,7 @@ interface PageSpecFor<K extends HashRoute["page"]> {
 const PAGE_SPEC: { readonly [K in HashRoute["page"]]: PageSpecFor<K> | null } = {
   dashboard: { toHash: () => "#/", writable: true, sample: { page: "dashboard" } },
   chat: { toHash: () => "#/chat", writable: true, sample: { page: "chat" } },
-  book: { toHash: (r) => `#/book/${encodeURIComponent(r.bookId)}`, writable: true, sample: { page: "book", bookId: "b1" } },
+  book: { toHash: (r) => `#/book/${encodeURIComponent(r.bookId)}` + sessionPath(r.sessionId), writable: true, sample: { page: "book", bookId: "b1" } },
   "book-settings": { toHash: (r) => `#/book/${encodeURIComponent(r.bookId)}/settings`, writable: true, sample: { page: "book-settings", bookId: "b1" } },
   "book-timeline": { toHash: (r) => `#/book/${encodeURIComponent(r.bookId)}/timeline`, writable: true, sample: { page: "book-timeline", bookId: "b1" } },
   analytics: { toHash: (r) => `#/book/${encodeURIComponent(r.bookId)}/analytics`, writable: true, sample: { page: "analytics", bookId: "b1" } },
@@ -141,7 +147,7 @@ const PAGE_SPEC: { readonly [K in HashRoute["page"]]: PageSpecFor<K> | null } = 
   import: { toHash: (r) => (r.tab ? `#/import/${r.tab}` : "#/import"), writable: true, sample: { page: "import" } },
   "service-detail": { toHash: (r) => `#/services/${encodeURIComponent(r.serviceId)}`, writable: true, sample: { page: "service-detail", serviceId: "s1" } },
   work: { toHash: (r) => `#/work/${encodeURIComponent(r.workId)}`, writable: true, sample: { page: "work", workId: "w1" } },
-  "work-chat": { toHash: (r) => `#/work-chat/${encodeURIComponent(r.workId)}/${encodeURIComponent(r.profileId)}`, writable: true, sample: { page: "work-chat", workId: "w1", profileId: "default" } },
+  "work-chat": { toHash: (r) => `#/work-chat/${encodeURIComponent(r.workId)}/${encodeURIComponent(r.profileId)}` + sessionPath(r.sessionId), writable: true, sample: { page: "work-chat", workId: "w1", profileId: "default" } },
   play: { toHash: (r) => `#/play/${encodeURIComponent(r.projectId)}`, writable: true, sample: { page: "play", projectId: "p1" } },
   film: { toHash: (r) => `#/film/${encodeURIComponent(r.projectId)}`, writable: true, sample: { page: "film", projectId: "p1" } },
   flow: { toHash: (r) => `#/flow/${encodeURIComponent(r.projectId)}`, writable: true, sample: { page: "flow", projectId: "p1" } },

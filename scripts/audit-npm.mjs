@@ -109,6 +109,13 @@ const ACCEPTED = new Map([
   // 自家源码文件名/配置，无不可信输入面；运行时（桌面应用/引擎）零执行。
   // 上游发布补丁线（4.0.8+）随 vite/fdir/tinyglobby bump 出清时移除本条。
   ["picomatch", { ids: ["GHSA-fc5q-39xc-vjpf"], reason: "high；无补丁线（patched None，4.0.7 即终态）；dev 构建链（vite/fdir/tinyglobby/shadcn）且 glob 输入为自家源码面，运行时零执行", since: "1489" }],
+  // 1762 号（上游 2.0 合并）：@stablelib/ed25519 GHSA-x3ff-w252-2g7j（moderate，
+  // Ed25519 签名 malleability——缺 S<L 检查可对同一消息构造多有效签名，非密钥
+  // 泄露/伪造）——stablelib 库冻结无补丁线（1.0.3 即终态，758 deepmerge 同型）。
+  // 引入链=earendil pi-ai 1.6.0→@anthropic-ai/sdk→@stablelib/ed25519（SDK 内部
+  // identity 校验）；暴露面=单机桌面无远程攻击者可控的单签名假设入口。
+  // anthropic SDK 换库时移除本条即恢复拦截。
+  ["@stablelib/ed25519", { ids: ["GHSA-x3ff-w252-2g7j"], reason: "moderate；无补丁线（stablelib 冻结，1.0.3 即终态）；earendil pi-ai→@anthropic-ai/sdk 传递链，签名 malleability 非密钥泄露且单机桌面无该假设攻击面", since: "1762" }],
 ]);
 
 const args = process.argv.slice(2);
