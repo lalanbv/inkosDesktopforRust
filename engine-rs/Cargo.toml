@@ -42,9 +42,10 @@ tracing-appender = "0.2"
 # regex crate 配合 OnceLock 编译一次，零运行时多余分配。
 regex = "1"
 # HTTP 服务（strangler 切换面）：让已移植函数作为 /api/v1/* 端点服务，逐步替换 Node sidecar。
-# R77 件一/1767 号：升 axum 0.8（路由语法迁 `{param}`/`{*rest}`；tower-http 0.5 兼容）。
+# R77 件一/1767 号：升 axum 0.8（路由语法迁 `{param}`/`{*rest}`）。
+# R77 件二/1768 号：升 tower-http 0.6 与 reqwest 0.12 同源去重，裁剪未用的 trace 特性仅留 cors。
 axum = "0.8"
-tower-http = { version = "0.5", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["cors"] }
 # URL 解析：guessServiceFromBaseUrl 提取 hostname，须与 TS new URL().hostname 同源（避免手写解析分歧）
 url = "2"
 # HTTP 客户端：流式 LLM 客户端用（chat completions SSE 流）。
@@ -60,7 +61,7 @@ ts-rs = { version = "10", optional = true, features = ["serde-json-impl"] }
 schemars = { version = "1", optional = true }
 # SQLite：memory-db 移植（node:sqlite → rusqlite）。用 bundled 从源码编译并静态链接，
 # 与 crate 已有「rustls-tls 避系统 OpenSSL」的自包含哲学一致，跨平台一致行为、零系统依赖。
-rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 # async trait：state-bootstrap/runtime-state-store/manager 等 async 编排的 fs 抽象基座（StateStore trait）。
 async-trait = "0.1"
 # UUID：chapter-workspace 版本归档的版本 id 生成（v4，与 TS crypto.randomUUID 对齐）。

@@ -1,8 +1,8 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T18:07:25.377Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T18:59:25.689Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=a4eca126788b2d86eb76a46344360fcb884ca57f941981bbbe0cdd039c8904ad pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
+<!-- inkos:licenses-fingerprint cargo-lock=566749b96e06a12182409cf524e1cfa817a1cb6ff1b7cd793c5b239c0c4f62e8 pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
 
 ## npm 依赖（1058 包）
 
@@ -1455,8 +1455,8 @@
 - mio 1.2.5
 ## 许可证 MIT License
 
-- libsqlite3-sys 0.39.1
-- rusqlite 0.41.1
+- libsqlite3-sys 0.40.0
+- rusqlite 0.43.0
 ## 许可证 MIT License
 
 - nom 8.0.0
@@ -1503,7 +1503,6 @@
 - axum 0.8.9
 ## 许可证 MIT License
 
-- tower-http 0.5.2
 - tower-http 0.6.11
 ## 许可证 MIT License
 
