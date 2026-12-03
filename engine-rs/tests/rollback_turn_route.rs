@@ -141,7 +141,7 @@ fn seed_transcript(root: &Path, session_id: &str) {
         ),
         event(
             head(),
-            json!({ "type": "message", "seq": 2, "timestamp": 1_001u64, "requestId": "r0", "uuid": "u0", "parentUuid": null, "role": "user", "message": { "text": "先打个招呼" } }),
+            json!({ "type": "message", "seq": 2, "timestamp": 1_001u64, "requestId": "r0", "uuid": "u0", "parentUuid": null, "role": "user", "display": { "userInput": { "text": "先打个招呼", "language": "zh", "attachments": [] } }, "message": { "text": "先打个招呼" } }),
         ),
         event(
             head(),
@@ -689,4 +689,241 @@ mod execute_restore {
             ])
         );
     }
+}
+
+/// 1766 号 P0 回归（路由级）：回退一次 → 续聊一轮 → 再回退新轮。旧实现取
+/// 锚 seq-1（物理日志前驱 = 首次回退落盘的 branch_moved 元事件 seq 9），
+/// branch 到它会让 head 落在元事件上、活跃链重建即在元事件处断裂 = 整段
+/// 会话读面静默清空；修复后取**活跃链前驱**（seq 4 = 首个提交点）。
+#[tokio::test]
+async fn rollback_turn_after_branch_continuation_targets_chain_predecessor() {
+    let root = tempfile::tempdir().unwrap();
+    seed_transcript(root.path(), "sess-rb");
+    let app = app(root.path());
+
+    // 第一次回退（turnIndex=1）→ head 4，branch_moved 落 seq 9。
+    let (status, body) = call(
+        app.clone(),
+        "POST",
+        "/api/v1/sessions/sess-rb/rollback-turn",
+        Some(r#"{ "turnIndex": 1 }"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    assert_eq!(body["head"], json!(4));
+
+    // 续聊一轮（显式 parentSeq 接在 head 4 上：seq 10-13）。
+    let dir = root.path().join(".inkos").join("sessions");
+    let continuation = [
+        json!({ "version": 1, "sessionId": "sess-rb", "type": "request_started", "seq": 10, "timestamp": 1_005u64, "parentSeq": 4, "requestId": "r2", "input": "第二问" }),
+        json!({ "version": 1, "sessionId": "sess-rb", "type": "message", "seq": 11, "timestamp": 1_005u64, "parentSeq": 10, "requestId": "r2", "uuid": "u2", "parentUuid": "u0a", "role": "user", "display": { "userInput": { "text": "第二问", "language": "zh", "attachments": [] } }, "message": { "text": "第二问" } }),
+        json!({ "version": 1, "sessionId": "sess-rb", "type": "message", "seq": 12, "timestamp": 1_005u64, "parentSeq": 11, "requestId": "r2", "uuid": "u2a", "parentUuid": "u2", "role": "assistant", "display": { "completion": { "status": "answered", "message": "好的。" } }, "message": { "text": "好的。" } }),
+        json!({ "version": 1, "sessionId": "sess-rb", "type": "request_committed", "seq": 13, "timestamp": 1_006u64, "parentSeq": 12, "requestId": "r2" }),
+    ];
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("sess-rb.jsonl"))
+        .unwrap();
+    for event in continuation {
+        use std::io::Write;
+        writeln!(file, "{event}").unwrap();
+    }
+
+    // 再回退新轮（turnIndex=1）：head 必须落活跃链前驱 seq 4（旧实现 branch
+    // 到 seq 9 的 branch_moved → 活跃链清空、head 9）。
+    let (status, body) = call(
+        app.clone(),
+        "POST",
+        "/api/v1/sessions/sess-rb/rollback-turn",
+        Some(r#"{ "turnIndex": 1 }"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    assert_eq!(body["head"], json!(4), "{body}");
+    assert_eq!(body["rolledBackTurns"], json!(1));
+    assert_eq!(body["branchCount"], json!(2));
+
+    // 读面只剩第一轮（旧实现此处消息为空、head 9）。
+    let (status, derived) = call(app, "GET", "/api/v1/sessions/sess-rb", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(derived["session"]["head"], json!(4));
+    assert_eq!(derived["session"]["branchCount"], json!(2));
+    let texts = derived["session"]["messages"].to_string();
+    assert!(
+        texts.contains("先打个招呼"),
+        "回退后读面必须保留第一轮 user 消息：{texts}"
+    );
+    assert!(
+        !texts.contains("第二问"),
+        "回退后读面不得带被撤销轮：{texts}"
+    );
+}
+
+/// 1766 号：轮锚即活跃链根（无 session_created 的 transcript，锚 seq 0 在链
+/// 位 0）→ resetLeaf（toSeq=null，head 置空，后续写入开新链根）。旧实现
+/// saturating_sub → branch 目标 0 = 锚自身（被回退轮的锚留在链上、head 0）。
+#[tokio::test]
+async fn rollback_turn_zero_on_anchor_root_resets_leaf() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".inkos").join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let event = |head: Value, tail: Value| -> Value {
+        let mut merged = head.as_object().cloned().unwrap();
+        if let Some(tail_obj) = tail.as_object() {
+            for (key, value) in tail_obj {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        Value::Object(merged)
+    };
+    let head = || json!({ "version": 1, "sessionId": "sess-root" });
+    let events = [
+        event(
+            head(),
+            json!({ "type": "request_started", "seq": 0, "timestamp": 1_000u64, "parentSeq": null, "requestId": "r0", "input": "唯一一问" }),
+        ),
+        event(
+            head(),
+            json!({ "type": "message", "seq": 1, "timestamp": 1_000u64, "parentSeq": 0, "requestId": "r0", "uuid": "u0", "parentUuid": null, "role": "user", "message": { "text": "唯一一问" } }),
+        ),
+        event(
+            head(),
+            json!({ "type": "message", "seq": 2, "timestamp": 1_000u64, "parentSeq": 1, "requestId": "r0", "uuid": "u0a", "parentUuid": "u0", "role": "assistant", "display": { "completion": { "status": "answered", "message": "答。" } }, "message": { "text": "答。" } }),
+        ),
+        event(
+            head(),
+            json!({ "type": "request_committed", "seq": 3, "timestamp": 1_001u64, "parentSeq": 2, "requestId": "r0" }),
+        ),
+    ];
+    let lines: Vec<String> = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .collect();
+    std::fs::write(
+        dir.join("sess-root.jsonl"),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
+    let app = app(root.path());
+
+    let (status, body) = call(
+        app.clone(),
+        "POST",
+        "/api/v1/sessions/sess-root/rollback-turn",
+        Some(r#"{ "turnIndex": 0 }"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    assert_eq!(body["ok"], json!(true));
+    assert_eq!(
+        body["head"],
+        json!(null),
+        "锚即链根 → resetLeaf head=null：{body}"
+    );
+    assert_eq!(body["branchCount"], json!(1));
+    assert_eq!(body["rolledBackTurns"], json!(1));
+
+    let (status, derived) = call(app, "GET", "/api/v1/sessions/sess-root", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(derived["session"]["head"], json!(null));
+}
+
+/// 1766 号：turnIndex 接受整数值的 JSON number 形态——`1.0` 与 `1` 同一数学
+/// 值（TS Number.isInteger(1.0)=true，此前 Rust as_i64 拒 `1.0` = 跨腿分叉）；
+/// 超 2^53-1（TS MAX_SAFE_INTEGER）双端同界 400。
+#[tokio::test]
+async fn rollback_turn_accepts_integral_float_turn_index() {
+    let root = tempfile::tempdir().unwrap();
+    seed_transcript(root.path(), "sess-rb");
+    let app = app(root.path());
+
+    let (status, body) = call(
+        app.clone(),
+        "POST",
+        "/api/v1/sessions/sess-rb/rollback-turn",
+        Some(r#"{ "turnIndex": 1.0 }"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    assert_eq!(body["head"], json!(4));
+
+    let (status, body) = call(
+        app,
+        "POST",
+        "/api/v1/sessions/sess-rb/rollback-turn",
+        Some(r#"{ "turnIndex": 1e30 }"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body={body}");
+    assert_eq!(body["error"]["code"], json!("INVALID_TURN_INDEX"));
+}
+
+/// 1766 号：损坏 toolExecutions **元素**（tool 非字符串/缺名/元素非对象）经
+/// 端点透传 turn_rollback_plan——跳过不抛且不置 hasUnknownMutation（与 TS
+/// 原样透传同构；旧 TS 实现把非字符串 tool 折叠成 "" 反而误置警示位）。元素
+/// 级损坏是两端 reader 都放行的形态（z.array(z.unknown())/Vec<Value>）；
+/// 数组级损坏（toolExecutions:42）TS reader 整事件抛错属既有读边界分叉，
+/// 不在本端点面捏造。
+#[tokio::test]
+async fn rollback_turn_passes_corrupted_tool_execution_elements_through() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".inkos").join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let event = |head: Value, tail: Value| -> Value {
+        let mut merged = head.as_object().cloned().unwrap();
+        if let Some(tail_obj) = tail.as_object() {
+            for (key, value) in tail_obj {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        Value::Object(merged)
+    };
+    let head = || json!({ "version": 1, "sessionId": "sess-corrupt" });
+    let events = [
+        event(
+            head(),
+            json!({ "type": "session_created", "seq": 0, "timestamp": 1_000u64, "bookId": null, "title": null, "createdAt": 1_000u64, "updatedAt": 1_000u64 }),
+        ),
+        event(
+            head(),
+            json!({ "type": "request_started", "seq": 1, "timestamp": 1_001u64, "requestId": "r0", "input": "损坏轮" }),
+        ),
+        event(
+            head(),
+            json!({ "type": "message", "seq": 2, "timestamp": 1_001u64, "requestId": "r0", "uuid": "u0", "parentUuid": null, "role": "user", "message": { "text": "损坏轮" } }),
+        ),
+        event(
+            head(),
+            json!({ "type": "message", "seq": 3, "timestamp": 1_001u64, "requestId": "r0", "uuid": "u0a", "parentUuid": "u0", "role": "assistant",
+            "display": { "toolExecutions": [42, null, { "tool": 7, "args": { "path": "chapters/x.md" } }, { "args": {} }] }, "message": { "text": "。" } }),
+        ),
+        event(
+            head(),
+            json!({ "type": "request_committed", "seq": 4, "timestamp": 1_002u64, "requestId": "r0" }),
+        ),
+    ];
+    let lines: Vec<String> = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .collect();
+    std::fs::write(
+        dir.join("sess-corrupt.jsonl"),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
+    let app = app(root.path());
+
+    let (status, body) = call(
+        app,
+        "POST",
+        "/api/v1/sessions/sess-corrupt/rollback-turn",
+        Some(r#"{ "turnIndex": 0 }"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    // 全部损坏元素跳过：无触碰面、无未知突变警示位、无突变工具。
+    assert_eq!(body["touchedFiles"], json!([]), "{body}");
+    assert_eq!(body["hasUnknownMutation"], json!(false), "{body}");
+    assert_eq!(body["hasMutatingTools"], json!(false), "{body}");
+    assert_eq!(body["rolledBackTurns"], json!(1));
 }

@@ -1644,4 +1644,36 @@ describe("chat message actions", () => {
     const messages = store.getState().sessions[sessionId]?.messages ?? [];
     expect(messages.map((message) => message.content)).toEqual(["本地未落盘消息"]);
   });
+
+  it("调用方自带同会话快照时免重复 GET（深链恢复/SSE 对账复用载荷，1766）", async () => {
+    const store = createTestStore();
+    fetchJson.mockResolvedValueOnce({
+      session: { sessionId: "s-snap", bookId: null, sessionKind: "chat" },
+    });
+    const sessionId = await store.getState().createSession(null, "chat");
+    fetchJson.mockReset();
+    const snapshot = {
+      session: {
+        sessionId,
+        bookId: null,
+        sessionKind: "chat" as const,
+        messages: [{ role: "user", content: "快照投影", timestamp: 1 }],
+      },
+    };
+
+    // 形状/会话 id 匹配的快照 → 零 fetchJson 调用，直接消费载荷。
+    await store.getState().loadSessionDetail(sessionId, undefined, snapshot);
+    expect(fetchJson).not.toHaveBeenCalled();
+    const messages = store.getState().sessions[sessionId]?.messages ?? [];
+    expect(messages.map((message) => message.content)).toEqual(["快照投影"]);
+
+    // 不匹配的快照（异会话/形状残缺）→ 回落真实拉取（恰 1 次 fetchJson）；
+    // 缺省守卫仍保留本地已有消息（上一条用例的既有契约）。
+    fetchJson.mockResolvedValue({
+      session: { sessionId, bookId: null, sessionKind: "chat" },
+    });
+    await store.getState().loadSessionDetail(sessionId, undefined, { session: { sessionId: "other" } });
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+    expect(store.getState().sessions[sessionId]?.messages.map((message) => message.content)).toEqual(["快照投影"]);
+  });
 });

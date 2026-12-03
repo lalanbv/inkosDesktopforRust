@@ -420,14 +420,20 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     }
   },
 
-  loadSessionDetail: async (sessionId, opts?: { forceReplace?: boolean }) => {
+  loadSessionDetail: async (sessionId, opts?: { forceReplace?: boolean }, snapshot?: unknown) => {
     // 草稿会话：磁盘上还没有文件，直接跳过远端拉取。
     const existing = get().sessions[sessionId];
     if (existing?.isDraft) return;
     if (existing?.isStreaming && existing.stream) return;
 
     try {
-      const data = await fetchJson<SessionResponse>(`/sessions/${sessionId}`);
+      // 调用方已持有同形状快照（ChatPage 深链恢复刚 fetch 的响应、
+      // session:snapshot 对账事件的载荷）时直接采用，免一次重复 GET；
+      // 形状/会话 id 不符一律回落真实拉取（SSE 载荷形状不可信面）。
+      let data = snapshot as SessionResponse | undefined;
+      if (data?.session?.sessionId !== sessionId) {
+        data = await fetchJson<SessionResponse>(`/sessions/${sessionId}`);
+      }
       const detail = data.session;
       if (!detail?.sessionId) return;
       const detailSessionId = detail.sessionId;

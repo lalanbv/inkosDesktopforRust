@@ -339,9 +339,15 @@ pub async fn branch_session(
 
 /// R87 批二（1760 批一数据面 + 1762 端点接线；TS 对偶路由同轮落地，1695
 /// 两腿成对纪律）：聊天轮次检查点「回到本轮之前」。轮锚 = activeChain 上
-/// `request_started` 事件；回退 = branch 到该轮锚前一事件（append-only 可
-/// 切回）；触碰面/未知突变判定走 `utils::turn_rollback_plan`（1760 批一
-/// 纯函数，golden 双端同读）。
+/// `request_started` 事件；回退 = branch 到该轮锚的**活跃链前驱**（append-only
+/// 可切回）。1766 号修复：分支目标此前取锚 seq-1（物理日志前驱）——回退过
+/// 一次再续聊的会话上，锚的物理前驱是 branch_moved 元事件自身，branch 到它
+/// 会让 head 落在 branch_moved 上、活跃链重建即在元事件处断裂 = 整段会话
+/// 读面静默清空（P0）；改取活跃链上前一事件的 seq，锚即链根时 resetLeaf
+/// （head 置空，后续写入开新链根）。触碰面/未知突变判定走
+/// `utils::turn_rollback_plan`（1760 批一纯函数，golden 双端同读）。
+/// turnIndex 接受整数值的 JSON number 形态（`1` 与 `1.0` 同一数学值——TS
+/// `Number.isInteger(1.0)` 为真；两侧同以 ≤2^53-1 为界，越界 400 对齐）。
 ///
 /// 批三/1765 号：`execute: true` = 同时还原文件字节面（缺省 false = 批二
 /// 行为零变化）。章文件走章版本链写回（`books/<id>/chapters/.versions/`
@@ -365,8 +371,20 @@ pub async fn rollback_turn_session(
 
     let root = runtime.state.project_root();
     let payload: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    // 整数值判定与 TS 对齐：Number 侧 as_f64 统一形态（serde_json 对 `1.0`
+    // 存 f64、`1` 存 u64——as_i64 会把后者过前者拒，`1.0` 即被 400 而 Legs
+    // 分叉），要求有限、非负、无小数位且 ≤ 2^53-1（TS MAX_SAFE_INTEGER 同界，
+    // 两侧对超出精度的整数走同一 f64 舍入 → 同一判定）。
     let turn_index = match payload.get("turnIndex") {
-        Some(Value::Number(n)) => n.as_i64().filter(|v| *v >= 0),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|value| {
+                value.is_finite()
+                    && *value >= 0.0
+                    && value.fract() == 0.0
+                    && *value <= 9_007_199_254_740_991.0
+            })
+            .map(|value| value as u64),
         _ => None,
     };
     let Some(turn_index) = turn_index else {
@@ -400,13 +418,15 @@ pub async fn rollback_turn_session(
         return not_found().into_response();
     }
     let chain = active_chain_events(&events);
-    // 轮锚 = request_started 事件（activeChain 顺序即 seq 升序）。
-    let turn_anchors: Vec<u64> = chain
+    // 轮锚 = request_started 事件（activeChain 顺序即 seq 升序）；同时记录
+    // 链位——回退目标取锚的活跃链前驱（1766 号 P0 修复，见函数头注）。
+    let turn_anchors: Vec<(u64, usize)> = chain
         .iter()
-        .filter_map(|event| match event {
+        .enumerate()
+        .filter_map(|(pos, event)| match event {
             crate::interaction::session_transcript::TranscriptEvent::RequestStarted {
                 seq, ..
-            } => Some(*seq),
+            } => Some((*seq, pos)),
             _ => None,
         })
         .collect();
@@ -438,7 +458,7 @@ pub async fn rollback_turn_session(
             _ => None,
         })
         .collect();
-    let Some(plan) = turn_rollback_plan(&messages, turn_index) else {
+    let Some(plan) = turn_rollback_plan(&messages, turn_index as i64) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -450,7 +470,6 @@ pub async fn rollback_turn_session(
         )
             .into_response();
     };
-
     // 批三：文件字节面还原执行（先文件后会话——还原失败时会话未动）。
     let mut file_actions: Vec<Value> = Vec::new();
     let mut unrestorable_mutations: Vec<Value> = Vec::new();
@@ -644,10 +663,19 @@ pub async fn rollback_turn_session(
         files_rolled_back = json!(restored);
     }
 
-    // 会话回退 = branch 到该轮 request_started 之前（新 head = 锚前一事件；
-    // 该轮及其后事件全部弃链，append-only 可再切回）。
-    let raw_to_seq = turn_anchors[turn_index_usize.unwrap()].saturating_sub(1);
-    match branch_book_session(root, &session_id, Some(raw_to_seq)).await {
+    // 会话回退 = branch 到该轮锚的活跃链前驱（该轮及其后事件全部弃链，
+    // append-only 可再切回）；锚即链根 = resetLeaf（head 置空，后续写入开
+    // 新链根）——物理 seq-1 在回退续写过的会话上是 branch_moved 元事件，
+    // branch 到它 = 活跃链整体清空（1766 号 P0）。
+    let raw_to_seq: Option<u64> = {
+        let (_, anchor_pos) = turn_anchors[turn_index_usize.unwrap()];
+        if anchor_pos > 0 {
+            Some(chain[anchor_pos - 1].seq())
+        } else {
+            None
+        }
+    };
+    match branch_book_session(root, &session_id, raw_to_seq).await {
         Ok(result) => {
             let mut response = json!({
                 "ok": true,

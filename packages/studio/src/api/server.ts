@@ -24,6 +24,13 @@ import {
   loadBookSession,
   appendManualSessionMessages,
   readTranscriptEvents,
+  activeChainEvents,
+  turnRollbackPlan,
+  mutationKindOf,
+  type RollbackTurnMessage,
+  turnRollbackRestorePlan,
+  chapterVersionChainKey,
+  deriveBookSessionFromTranscript,
   confirmedRequestInstruction,
   createAndPersistBookSession,
   renameBookSession,
@@ -8284,19 +8291,33 @@ function yamlScalar(value: unknown): string {
   // 回）；轮锚 = activeChain 上 `request_started` 事件（一轮提交的起点）。
   // touchedFiles 仅**列出**受影响改动（施工图风险对策「回退前列出受影响的
   // 改动」）。
+  // 1766 号修复（Rust 对偶腿同轮，1695 成对纪律）：①分支目标改取锚的**活跃
+  // 链前驱**——此前取锚 seq-1（物理日志前驱），回退过一次再续聊的会话上该
+  // 前驱是 branch_moved 元事件自身，branch 到它会让 head 落在元事件上、活跃
+  // 链重建即断裂 = 整段会话读面静默清空（P0）；锚即链根时 resetLeaf（null，
+  // 后续写入开新链根）。②损坏 display 原样透传 turnRollbackPlan（1763 三重
+  // 防御跳过且不置 hasUnknownMutation，与 Rust 原样透传同构）——此前把非字
+  // 符串 tool 折叠成 ""，损坏元素被误升格成「未知工具」警示位（跨腿分叉），
+  // toolExecutions 非数组还会 .map TypeError → 500。③空活跃链与 Rust 同判：
+  // 平铺 404 只看原始 transcript，链空走轮锚越界 TURN_NOT_FOUND。④turnIndex
+  // 与 Rust 同以 MAX_SAFE_INTEGER 为界（`1.0` 与 `1` 同一数学值均收，越界
+  // 400 对齐）。⑤core 符号改静态导入（此前每请求动态 import）。
   // 批三/1765 号：`execute: true` = 同时还原文件字节面（缺省 false = 批二
   // 行为零变化）。章文件走章版本链写回（.versions 按「本轮编辑次数」计数
   // 取改前版，见 turnRollbackRestorePlan）；白名单外写工具逐条降级备案
   // （unrestorableMutations），未知突变工具（表外名）显式 400 不猜不执行。
   // R61 互不干扰：还原只写章文件本体——不 archive（链长不变）、不碰
-  // structure-ops / chapters/.trash / story/snapshots。
+  // structure-ops / chapters/.trash / story/snapshots。1766 合流补强：透传
+  // 后 toolExecutions 可为损坏形态——execute 聚合遍历加数组/元素对象性/
+  // tool 字符串三重守卫（Rust as_array/get("tool")/as_str 同构）。
   app.post("/api/v1/sessions/:sessionId/rollback-turn", async (c) => {
     const sessionId = c.req.param("sessionId");
     const body = await c.req.json<{ turnIndex?: unknown; execute?: unknown }>().catch(
       () => ({}) as { turnIndex?: unknown; execute?: unknown },
     );
     const turnIndex = body.turnIndex;
-    if (typeof turnIndex !== "number" || !Number.isInteger(turnIndex) || turnIndex < 0) {
+    if (typeof turnIndex !== "number" || !Number.isInteger(turnIndex) || turnIndex < 0
+      || turnIndex > Number.MAX_SAFE_INTEGER) {
       throw new ApiError(400, "INVALID_TURN_INDEX", "turnIndex must be a non-negative integer");
     }
     const execute = body.execute === true;
@@ -8304,36 +8325,40 @@ function yamlScalar(value: unknown): string {
     if (chatRequests.has(sessionId)) {
       throw new ApiError(409, "SESSION_BUSY", "Session has an in-flight request; abort it before rolling back");
     }
-    const core = await import("@actalk/inkos-core");
-    const events = core.activeChainEvents(await core.readTranscriptEvents(root, sessionId));
-    if (events.length === 0) return c.json({ error: "Session not found" }, 404);
-    // 轮锚 = request_started 事件（activeChain 顺序即 seq 升序）。
-    const turnAnchors = events
-      .filter((event) => event.type === "request_started")
-      .map((event) => ({ seq: event.seq, requestId: (event as { requestId: string }).requestId }));
+    // 缺会话判据与 Rust 同构：原始 transcript 不存在/空 = 平铺 404；活跃链
+    // 空（如 resetLeaf 后）= 轮锚为空 → 越界 TURN_NOT_FOUND。
+    const transcript = await readTranscriptEvents(root, sessionId);
+    if (transcript.length === 0) return c.json({ error: "Session not found" }, 404);
+    const events = activeChainEvents(transcript);
+    // 轮锚 = request_started 事件（activeChain 顺序即 seq 升序）；同时记录
+    // 链位——回退目标取锚的活跃链前驱（1766 号 P0 修复）。
+    type TurnAnchor = { seq: number; requestId: string; chainPos: number };
+    const turnAnchors: TurnAnchor[] = [];
+    events.forEach((event, chainPos) => {
+      if (event.type === "request_started") {
+        turnAnchors.push({ seq: event.seq, requestId: (event as { requestId: string }).requestId, chainPos });
+      }
+    });
     if (turnIndex >= turnAnchors.length) {
       return c.json({
         error: { code: "TURN_NOT_FOUND", message: `turnIndex ${turnIndex} out of range (${turnAnchors.length} turns)` },
       }, 404);
     }
     // 消息面：activeChain 的 message 事件 → 批一 turnRollbackPlan 输入形态。
+    // display.toolExecutions 原样透传（含损坏形态）——计划函数内部防御。
     const messages = events
       .filter((event) => event.type === "message")
       .map((event) => {
         const message = event as unknown as {
-          role: string;
-          display?: { toolExecutions?: ReadonlyArray<{ tool?: unknown; args?: unknown; result?: unknown }> };
+          role: unknown;
+          display?: { toolExecutions?: unknown };
         };
         return {
           role: message.role,
-          toolExecutions: (message.display?.toolExecutions ?? []).map((execution) => ({
-            tool: typeof execution.tool === "string" ? execution.tool : "",
-            args: execution.args,
-            result: execution.result,
-          })),
+          toolExecutions: message.display?.toolExecutions,
         };
       });
-    const plan = core.turnRollbackPlan(messages, turnIndex, core.mutationKindOf);
+    const plan = turnRollbackPlan(messages as RollbackTurnMessage[], turnIndex, mutationKindOf);
     if (!plan) {
       return c.json({ error: { code: "TURN_NOT_FOUND", message: `turnIndex ${turnIndex} out of range (${turnAnchors.length} turns)` } }, 404);
     }
@@ -8361,7 +8386,7 @@ function yamlScalar(value: unknown): string {
       // 会话绑定书（缺省 activeBookId 补全源）。derive 对损坏/简化 transcript
       // 会抛 schema 校验错（1763 同族纪律：损坏数据降级不炸端点）——失败按
       // 无绑定书处理（工具 args 缺 bookId 时逐条 no-active-book 备案）。
-      const session = await core.deriveBookSessionFromTranscript(root, sessionId).catch(() => null);
+      const session = await deriveBookSessionFromTranscript(root, sessionId).catch(() => null);
       const sessionBookId = session?.bookId ?? null;
       // 白名单章编辑工具（章版本链底座覆盖面）：replace/patch——每次执行
       // 恰插一档「改前内容」；其余写工具（delete 走 .trash 复合回滚、
@@ -8377,22 +8402,28 @@ function yamlScalar(value: unknown): string {
         else unrestorable.set(key, { tool, reason, count: 1 });
       };
       for (const message of messages.slice(plan.keepMessageCount)) {
-        for (const execution of message.toolExecutions) {
-          const kind = core.mutationKindOf(execution.tool);
+        // 1766 合流：透传后 toolExecutions 可为损坏形态（非数组/元素非对象/
+        // tool 非字符串）——与 Rust as_array/get("tool")/as_str 守卫同构，
+        // 跳过不抛不计备案（无记录≠未知工具，1763 契约）。
+        const executions = Array.isArray(message.toolExecutions) ? message.toolExecutions : [];
+        for (const execution of executions) {
+          const tool = (execution as { tool?: unknown } | null | undefined)?.tool;
+          if (typeof tool !== "string") continue;
+          const kind = mutationKindOf(tool);
           if (kind === null || kind === "ReadOnly") continue;
-          if (!chapterEditTools.has(execution.tool)) {
-            bump(execution.tool, "no-version-chain");
+          if (!chapterEditTools.has(tool)) {
+            bump(tool, "no-version-chain");
             continue;
           }
-          const args = execution.args as { chapterNumber?: unknown; bookId?: unknown } | undefined;
+          const args = (execution as { args?: unknown }).args as { chapterNumber?: unknown; bookId?: unknown } | undefined;
           const chapterNumber = args?.chapterNumber;
           if (typeof chapterNumber !== "number" || !Number.isInteger(chapterNumber) || chapterNumber < 1) {
-            bump(execution.tool, "unresolvable-chapter");
+            bump(tool, "unresolvable-chapter");
             continue;
           }
           const bookId = typeof args?.bookId === "string" && args.bookId.length > 0 ? args.bookId : sessionBookId;
           if (!bookId) {
-            bump(execution.tool, "no-active-book");
+            bump(tool, "no-active-book");
             continue;
           }
           const key = `${bookId}:${chapterNumber}`;
@@ -8404,12 +8435,12 @@ function yamlScalar(value: unknown): string {
       const state = new StateManager(root);
       const chains: Record<string, ReadonlyArray<{ id: string }>> = {};
       for (const entry of perChapter.values()) {
-        const versions = await core.listChapterVersions(state.bookDir(entry.bookId), entry.chapterNumber);
-        chains[core.chapterVersionChainKey(entry.bookId, entry.chapterNumber)] = versions.map((version) => ({
+        const versions = await listChapterVersions(state.bookDir(entry.bookId), entry.chapterNumber);
+        chains[chapterVersionChainKey(entry.bookId, entry.chapterNumber)] = versions.map((version) => ({
           id: version.id,
         }));
       }
-      const restorePlan = core.turnRollbackRestorePlan({ editedChapters: [...perChapter.values()], chains });
+      const restorePlan = turnRollbackRestorePlan({ editedChapters: [...perChapter.values()], chains });
       let restored = 0;
       for (const action of restorePlan.actions) {
         if (action.action !== "restore") {
@@ -8419,7 +8450,7 @@ function yamlScalar(value: unknown): string {
         const bookDir = state.bookDir(action.bookId);
         const chaptersDir = join(bookDir, "chapters");
         const entries = await readdir(chaptersDir).catch(() => [] as string[]);
-        const chapterFile = core.findChapterFileByNumber(entries, action.chapterNumber);
+        const chapterFile = findChapterFileByNumber(entries, action.chapterNumber);
         if (!chapterFile) {
           fileActions.push({
             bookId: action.bookId,
@@ -8429,7 +8460,7 @@ function yamlScalar(value: unknown): string {
           });
           continue;
         }
-        const content = await core.readChapterVersion(bookDir, action.chapterNumber, action.versionId!);
+        const content = await readChapterVersion(bookDir, action.chapterNumber, action.versionId!);
         // R61 互不干扰：直接写回章文件本体——不 archiveChapterVersion（链
         // 长不变是 R61「最近一笔 structure 永不清除」判定面前提），不碰
         // structure-ops / chapters/.trash / story/snapshots。
@@ -8447,12 +8478,15 @@ function yamlScalar(value: unknown): string {
       filesRolledBack = restored;
     }
 
-    // 会话回退 = branch 到该轮 request_started 之前（新 head = 锚前一事件；
-    // 该轮及其后事件全部弃链，append-only 可再切回）。
-    const rawToSeq = turnAnchors[turnIndex]!.seq - 1;
+    // 会话回退 = branch 到该轮锚的活跃链前驱（该轮及其后事件全部弃链，
+    // append-only 可再切回）；锚即链根 = resetLeaf（null）——物理 seq-1 在
+    // 回退续写过的会话上是 branch_moved 元事件，branch 到它 = 活跃链整体
+    // 清空（1766 号 P0）。
+    const anchor = turnAnchors[turnIndex]!;
+    const rawToSeq = anchor.chainPos > 0 ? events[anchor.chainPos - 1]!.seq : null;
     let branch: Awaited<ReturnType<typeof branchBookSession>>;
     try {
-      branch = await branchBookSession(root, sessionId, rawToSeq < 0 ? 0 : rawToSeq);
+      branch = await branchBookSession(root, sessionId, rawToSeq);
     } catch (error) {
       if (error instanceof BranchTargetNotFoundError) {
         throw new ApiError(400, "INVALID_BRANCH_TARGET", error.message);

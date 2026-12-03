@@ -1629,12 +1629,14 @@ async fn strangler_session_domain_duel() {
     );
 }
 
-/// R87 批二/1763 号：聊天轮次「回到本轮之前」双腿对跑——三轮 mock 聊天后
-/// 双腿 POST rollback-turn：200 响应逐键全等（branch 底座 head/branchCount +
-/// rolledBackTurns + 触碰面〔mock 纯问答轮=空〕+ filesRolledBack=false 显式
-/// 备案）+ 双腿读面只剩已保留轮；越界 turnIndex=5 双腿 404 TURN_NOT_FOUND
-/// 错误体逐键全等；非法 -1 双腿 400 INVALID_TURN_INDEX；回退后再聊一轮 →
-/// branch 链续写。
+/// R87 批二/1764 号（撰写期占 1763、让号后随 1764 落库）：聊天轮次「回到本轮
+/// 之前」双腿对跑——三轮 mock 聊天后双腿 POST rollback-turn：200 响应逐键全等
+/// （branch 底座 head/branchCount + rolledBackTurns + 触碰面〔mock 纯问答轮=
+/// 空〕+ filesRolledBack=false 显式备案）+ 双腿读面只剩已保留轮；越界
+/// turnIndex=5 双腿 404 TURN_NOT_FOUND 错误体逐键全等；非法 -1 双腿 400
+/// INVALID_TURN_INDEX；回退后再聊一轮 → branch 链续写；1766 号补 E 节：
+/// 回退续聊后再回退新轮——分支目标必须是活跃链前驱（旧实现的物理 seq-1 会
+/// branch 到 branch_moved 元事件 = 活跃链整体清空）。
 #[tokio::test]
 async fn rollback_turn_duel() {
     if !duel_enabled() {
@@ -1761,9 +1763,63 @@ async fn rollback_turn_duel() {
         );
     }
 
+    // E) 1766 号 P0 对跑：回退续聊后再回退新轮（turnIndex=1）——分支目标必须
+    //    是新轮锚的**活跃链前驱**（真实 transcript 上 = 新轮 request_started
+    //    前的链上事件，TS 腿续聊轮会先写 session_metadata_updated），而非物理
+    //    seq-1（回退续写会话上可能是 branch_moved 元事件 = 活跃链清空）。确定性
+    //    P0 回归在双腿路由级测试钉死（rollback_turn_route.rs /
+    //    rollback-turn-routes.test.ts：无中介事件的续聊夹具）；本节钉真实链路
+    //    的行为契约：撤销轮读面消失、head 落在被撤销锚之前、双腿 face 全等。
+    let new_turn_commit = committed_seqs(&root, session)
+        .last()
+        .copied()
+        .expect("续聊轮有提交点");
+    let response = client
+        .post(format!(
+            "{}/api/v1/sessions/{}/rollback-turn",
+            ts.base, session
+        ))
+        .header("content-type", "application/json")
+        .body(r#"{"turnIndex":1}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200, "E 节 rollback-turn 失败");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["rolledBackTurns"], 1, "{body}");
+    assert!(
+        body["head"].as_u64().is_some_and(|head| head < new_turn_commit),
+        "E 节回退 head 必须落在新轮锚之前（活跃链前驱语义），head={} new_turn_commit={new_turn_commit} body={body}",
+        body["head"]
+    );
+    for view in [&*rust, &*ts.base] {
+        let (_, body) = get_json(view, &format!("/api/v1/sessions/{session}")).await;
+        assert_eq!(
+            turn_texts(&body["session"]["messages"]),
+            vec![
+                ("user".to_string(), "第一问".to_string()),
+                ("assistant".to_string(), "OK".to_string()),
+            ],
+            "view={view} E 节回退后读面只剩第一轮（物理 seq-1 语义此处为空链/带撤销轮）"
+        );
+        assert!(
+            body["session"]["head"]
+                .as_u64()
+                .is_some_and(|head| head < new_turn_commit),
+            "view={view} E 节回退后读面 head 必须落在被撤销锚之前：{}",
+            body["session"]["head"]
+        );
+    }
+    assert_eq!(
+        session_face(&rust, &ts, session).await,
+        Face::Equal,
+        "E 节二次回退后双端读面不等价"
+    );
+
     eprintln!(
         "R87 rollback-turn 对跑通过：双腿 {{turnIndex:1}} 响应逐键/读面只剩第一轮 + 越界 404 TURN_NOT_FOUND 与 \
-         非法 -1 400 INVALID_TURN_INDEX 双腿逐键全等 + 回退后新聊 branch 链续写"
+         非法 -1 400 INVALID_TURN_INDEX 双腿逐键全等 + 回退后新聊 branch 链续写 + 回退续聊再回退落活跃链前驱（P0）"
     );
 }
 

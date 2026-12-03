@@ -32,7 +32,8 @@ describe("session rollback-turn route (R87 批二)", () => {
       // 第 0 轮：纯对话（无工具执行）。turnRollbackPlan 轮边界=user 消息锚
       //（1760 批一契约）——夹具每轮带 user 消息事件。
       { ...base, type: "request_started", seq: 1, timestamp: 1_001, requestId: "r0", input: "先打个招呼" },
-      { ...base, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "u0", parentUuid: null, role: "user", message: { text: "先打个招呼" } },
+      { ...base, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "u0", parentUuid: null, role: "user",
+        display: { userInput: { text: "先打个招呼", language: "zh", attachments: [] } }, message: { text: "先打个招呼" } },
       { ...base, type: "message", seq: 3, timestamp: 1_001, requestId: "r0", uuid: "u0a", parentUuid: "u0", role: "assistant",
         display: { completion: { status: "answered", message: "你好。" } }, message: { text: "你好。" } },
       { ...base, type: "request_committed", seq: 4, timestamp: 1_002, requestId: "r0" },
@@ -142,6 +143,129 @@ describe("session rollback-turn route (R87 批二)", () => {
     expect(body.rolledBackTurns).toBe(2);
     expect(body.touchedFiles).toEqual(["chapters/0001_风起.md"]);
     expect(body.hasMutatingTools).toBe(true);
+  });
+
+  // ── 1766 号修复回归（engine-rs/tests/rollback_turn_route.rs 对偶）──
+
+  it("re-rolls back the continued chain to its active-chain predecessor instead of wiping it (P0)", async () => {
+    const app = createStudioServer({} as never, root);
+    // 第一次回退（turnIndex=1）→ head 4，branch_moved 落盘。
+    const first = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 1 }),
+    });
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as { head: number }).head).toBe(4);
+
+    // 续聊一轮（显式 parentSeq 接在 head 4 上：seq 10-13）。
+    const base = { version: 1 as const, sessionId: SESSION };
+    const continuation = [
+      { ...base, type: "request_started", seq: 10, timestamp: 1_005, parentSeq: 4, requestId: "r2", input: "第二问" },
+      { ...base, type: "message", seq: 11, timestamp: 1_005, parentSeq: 10, requestId: "r2", uuid: "u2", parentUuid: "u0a", role: "user",
+        display: { userInput: { text: "第二问", language: "zh", attachments: [] } }, message: { text: "第二问" } },
+      { ...base, type: "message", seq: 12, timestamp: 1_005, parentSeq: 11, requestId: "r2", uuid: "u2a", parentUuid: "u2", role: "assistant",
+        display: { completion: { status: "answered", message: "好的。" } }, message: { text: "好的。" } },
+      { ...base, type: "request_committed", seq: 13, timestamp: 1_006, parentSeq: 12, requestId: "r2" },
+    ];
+    await writeFile(transcriptPath(root, SESSION),
+      continuation.map((event) => JSON.stringify(event)).join("\n") + "\n",
+      { encoding: "utf-8", flag: "a" });
+
+    // 再回退新轮（turnIndex=1）：head 必须落活跃链前驱 seq 4——旧实现取锚
+    // seq-1（物理前驱 = branch_moved 元事件）会把整条活跃链读面清空。
+    const second = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 1 }),
+    });
+    expect(second.status).toBe(200);
+    const body = await second.json() as { head: number; rolledBackTurns: number; branchCount: number };
+    expect(body.head).toBe(4);
+    expect(body.rolledBackTurns).toBe(1);
+    expect(body.branchCount).toBe(2);
+
+    const after = await app.request(`/api/v1/sessions/${SESSION}`);
+    const derived = ((await after.json()) as { session: { head: number; branchCount: number; messages: ReadonlyArray<{ role: string; content: string }> } }).session;
+    expect(derived.head).toBe(4);
+    expect(derived.branchCount).toBe(2);
+    const texts = derived.messages.map((message) => message.content).join("\n");
+    expect(texts).toContain("先打个招呼");
+    expect(texts).not.toContain("第二问");
+  });
+
+  it("resets the leaf when the first turn anchor is the chain root", async () => {
+    // 无 session_created 的 transcript：轮锚即链根（seq 0 在链位 0）→
+    // resetLeaf（toSeq=null，head 置空）。旧实现 coerce 到 0 = branch 到锚
+    // 自身（被回退轮的锚留在链上、head 0）。
+    const base = { version: 1 as const, sessionId: SESSION };
+    await writeFile(transcriptPath(root, SESSION), [
+      JSON.stringify({ ...base, type: "request_started", seq: 0, timestamp: 1_000, parentSeq: null, requestId: "r0", input: "唯一一问" }),
+      JSON.stringify({ ...base, type: "message", seq: 1, timestamp: 1_000, parentSeq: 0, requestId: "r0", uuid: "u0", parentUuid: null, role: "user", message: { text: "唯一一问" } }),
+      JSON.stringify({ ...base, type: "message", seq: 2, timestamp: 1_000, parentSeq: 1, requestId: "r0", uuid: "u0a", parentUuid: "u0", role: "assistant",
+        display: { completion: { status: "answered", message: "答。" } }, message: { text: "答。" } }),
+      JSON.stringify({ ...base, type: "request_committed", seq: 3, timestamp: 1_001, parentSeq: 2, requestId: "r0" }),
+    ].join("\n") + "\n", "utf-8");
+    const app = createStudioServer({} as never, root);
+
+    const rolled = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 0 }),
+    });
+    expect(rolled.status).toBe(200);
+    const body = await rolled.json() as { head: number | null; branchCount: number; rolledBackTurns: number };
+    expect(body.head).toBeNull();
+    expect(body.branchCount).toBe(1);
+    expect(body.rolledBackTurns).toBe(1);
+
+    const after = await app.request(`/api/v1/sessions/${SESSION}`);
+    expect(((await after.json()) as { session: { head: number | null } }).session.head).toBeNull();
+  });
+
+  it("accepts integral float turnIndex and rejects beyond MAX_SAFE_INTEGER like the Rust leg", async () => {
+    const app = createStudioServer({} as never, root);
+    // 1.0 与 1 同一数学值（此前 Rust as_i64 拒 1.0 = 跨腿分叉，两侧现同收）。
+    const integral = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 1.0 }),
+    });
+    expect(integral.status).toBe(200);
+    expect(((await integral.json()) as { head: number }).head).toBe(4);
+
+    // 超 2^53-1 双端同界 400（1e30 数学上是整数但超出安全整数界）。
+    const beyond = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 1e30 }),
+    });
+    expect(beyond.status).toBe(400);
+    expect(JSON.stringify(await beyond.json())).toContain("INVALID_TURN_INDEX");
+  });
+
+  it("passes corrupted toolExecutions elements through without false unknown-mutation flags", async () => {
+    // 元素级损坏是两端 reader 都放行的形态（z.array(z.unknown())/Vec<Value>）：
+    // 旧 TS 实现把非字符串 tool 折叠成 "" → 误置 hasUnknownMutation 警示位
+    // （Rust 同数据跳过不置位 = 跨腿分叉）；修复后原样透传计划函数内部防御。
+    const base = { version: 1 as const, sessionId: SESSION };
+    await writeFile(transcriptPath(root, SESSION), [
+      JSON.stringify({ ...base, type: "session_created", seq: 0, timestamp: 1_000, bookId: null, title: null, createdAt: 1_000, updatedAt: 1_000 }),
+      JSON.stringify({ ...base, type: "request_started", seq: 1, timestamp: 1_001, requestId: "r0", input: "损坏轮" }),
+      JSON.stringify({ ...base, type: "message", seq: 2, timestamp: 1_001, requestId: "r0", uuid: "u0", parentUuid: null, role: "user", message: { text: "损坏轮" } }),
+      JSON.stringify({ ...base, type: "message", seq: 3, timestamp: 1_001, requestId: "r0", uuid: "u0a", parentUuid: "u0", role: "assistant",
+        display: { toolExecutions: [42, null, { tool: 7, args: { path: "chapters/x.md" } }, { args: {} }] }, message: { text: "。" } }),
+      JSON.stringify({ ...base, type: "request_committed", seq: 4, timestamp: 1_002, requestId: "r0" }),
+    ].join("\n") + "\n", "utf-8");
+    const app = createStudioServer({} as never, root);
+
+    const rolled = await app.request(`/api/v1/sessions/${SESSION}/rollback-turn`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turnIndex: 0 }),
+    });
+    expect(rolled.status).toBe(200);
+    const body = await rolled.json() as {
+      touchedFiles: readonly string[]; hasUnknownMutation: boolean; hasMutatingTools: boolean; rolledBackTurns: number;
+    };
+    expect(body.touchedFiles).toEqual([]);
+    expect(body.hasUnknownMutation).toBe(false);
+    expect(body.hasMutatingTools).toBe(false);
+    expect(body.rolledBackTurns).toBe(1);
   });
 });
 
