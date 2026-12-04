@@ -23,7 +23,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::agents::rules_reader::{list_available_genres, read_genre_profile};
+use crate::agents::rules_reader::{list_available_genres, read_genre_profile, GenreSource};
 use crate::server::books_routes::BooksRuntime;
 
 /// id 安全校验：`/[/\\\0]/` 或包含 `..`（对齐 TS 正则 + includes）。
@@ -105,14 +105,40 @@ pub async fn list_genres(State(runtime): State<BooksRuntime>) -> impl IntoRespon
     for info in &infos {
         // TS：readGenreProfile 失败（catch）→ language "zh"；
         // `profile.language ?? "zh"` 仅对 null/undefined 回退（空串保持）。
-        let language = read_genre_profile(
-            runtime.state.project_root(),
-            &info.id,
-            &runtime.builtin_genres_dir,
-        )
-        .await
-        .map(|parsed| parsed.profile.language)
-        .unwrap_or_else(|_| "zh".to_string());
+        //
+        // 1776 号 0GC：readGenreProfile 的三级查找第一优先路径就是项目级
+        // `genres/{id}.md`——Project 条目在扫描期读的恰是同一文件（解析成功
+        // 才入表），扫描快照 language 与重读恒等，直接复用免去整份 md 的
+        // 二次读+二次解析。Builtin 条目保留重读守卫：项目级同 id 文件存在时
+        // （含扫描阶段被更靠前的坏文件中断、覆盖文件未入表的形态），TS 语义
+        // 的 language 取自项目级文件——只在此时走 read_genre_profile 全路径。
+        let language = match info.source {
+            GenreSource::Project => info.language.clone(),
+            GenreSource::Builtin => {
+                let project_override = runtime
+                    .state
+                    .project_root()
+                    .join("genres")
+                    .join(format!("{}.md", info.id));
+                if tokio::fs::try_exists(&project_override)
+                    .await
+                    .unwrap_or(false)
+                {
+                    read_genre_profile(
+                        runtime.state.project_root(),
+                        &info.id,
+                        &runtime.builtin_genres_dir,
+                    )
+                    .await
+                    .map(|parsed| parsed.profile.language)
+                    .unwrap_or_else(|_| "zh".to_string())
+                } else {
+                    // 项目级无覆盖 → read_genre_profile 必命中扫描期读过的
+                    // builtin/{id}.md（含 id="other" 自身），取值恒等。
+                    info.language.clone()
+                }
+            }
+        };
         genres.push(json!({
             "id": info.id,
             "name": info.name,

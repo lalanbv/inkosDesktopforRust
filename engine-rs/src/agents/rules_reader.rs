@@ -50,6 +50,9 @@ pub enum GenreSource {
 }
 
 /// 可用题材条目。对齐 TS `listAvailableGenres` 的返回元素。
+/// `language` 为扫描期解析快照（1776 号 0GC：`list_genres` 此前对每个条目
+/// 再 `read_genre_profile` 一次只为取 language——同文件二次读+二次解析；
+/// 消费方语义见 genre_routes::list_genres 的 Builtin 项目覆盖守卫）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
@@ -57,6 +60,7 @@ pub struct GenreInfo {
     pub id: String,
     pub name: String,
     pub source: GenreSource,
+    pub language: String,
 }
 
 /// 读文件，任何失败（不存在 / IO / 编码）→ None。对齐 TS `tryReadFile`。
@@ -144,6 +148,10 @@ async fn scan_genre_dir(dir: &Path, source: GenreSource, results: &mut Vec<Genre
                 id: id.to_string(),
                 name: parsed.profile.name,
                 source,
+                // 1776 号 0GC：language 随扫描期解析一并捕获（parse 恒产出
+                // String——frontmatter 缺省 serde default "zh"，与
+                // read_genre_profile 重读同一文件的取值恒等）。
+                language: parsed.profile.language,
             },
         );
     }

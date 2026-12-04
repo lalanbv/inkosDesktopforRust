@@ -975,8 +975,10 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("read_chain/read_chapter", 188),         //                          151
     ("read_chain/chapter_workspace", 472),    //                     378
     ("read_chain/truth_list", 197),           //                            158
-    ("read_chain/list_genres", 1_091),        //                         873
-    ("read_chain/analytics", 477),            //                             382
+    // 1776 号 0GC：list_genres 二次读+二次解析消除（扫描期捕获 language）后收紧
+    // （1091→560；实测 487，−44.7% 分配 / −29.5% 耗时）。
+    ("read_chain/list_genres", 560), //                         487
+    ("read_chain/analytics", 477),   //                             382
     // 冷路径：整本书分词建投影，本就该分配。
     ("book_search/cold_300ch", 316_708), //                  253_367  I/O + 分词
     // 热路径：内容未变 → 不再分词（此前 254_279 次 / 32MB，与冷路径只差一次落库；

@@ -4038,6 +4038,43 @@ mod books53_e2e {
         assert_eq!(parsed["status"], "ready");
     }
 
+    /// 1776 号：扫描期捕获 language 的守卫语义——Builtin 条目遇项目级同 id
+    /// 覆盖文件（含扫描阶段被更靠前的坏文件中断、覆盖文件未入表的中断形态）
+    /// 时，TS 语义的 language 取自项目级文件而非内置扫描快照。
+    #[tokio::test]
+    async fn genres_list_builtin_entry_language_follows_project_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        fixture53(&root);
+        // 项目级：坏文件 "a_bad.md" 按码点序先于 "xianxia.md"——项目扫描阶段
+        // 在 a_bad 解析失败即中断（TS try/catch 同款），xianxia.md 不入表；
+        // 列表里的 xianxia 仍是 Builtin 来源，但 readGenreProfile 优先项目级。
+        std::fs::create_dir_all(root.join("genres")).unwrap();
+        std::fs::write(
+            root.join("genres").join("a_bad.md"),
+            "not-frontmatter-garbage\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("genres").join("xianxia.md"),
+            "---\nname: 仙侠项目版\nid: xianxia\nlanguage: \"en\"\nchapterTypes: [\"推进章\"]\nfatigueWords: []\nauditDimensions: [1]\n---\n项目正文\n",
+        )
+        .unwrap();
+
+        let (status, parsed) = call(app53(rt53(&root)), "GET", "/api/v1/genres", None).await;
+        assert_eq!(status, StatusCode::OK, "body: {parsed}");
+        let genres = parsed["genres"].as_array().unwrap();
+        assert_eq!(
+            genres.len(),
+            1,
+            "项目扫描中断后仅内置 xianxia 入表: {parsed}"
+        );
+        assert_eq!(genres[0]["id"], "xianxia");
+        assert_eq!(genres[0]["source"], "builtin");
+        // 覆盖文件在（虽未入表）→ language 必取项目级 "en"，非内置快照 "zh"。
+        assert_eq!(genres[0]["language"], "en", "body: {parsed}");
+    }
+
     #[tokio::test]
     async fn genres_crud_full_cycle() {
         let dir = tempfile::tempdir().unwrap();
