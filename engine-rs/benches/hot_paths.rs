@@ -970,14 +970,13 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("story_markdown_render/projections_current_state_100", 10), // 7
     ("export_artifact/build_epub_12x3000", 5_088),          //           4_071  I/O：zip + 文件
     ("backup_export/run_export_12ch", 1_162), //                   930  I/O：tar + gzip
-    ("read_chain/list_books", 812),           //                             650  I/O：全量路由读链
-    // 1778 号 0GC：book_detail/analytics 双重序列化消除（json! to_value Value
-    // 树物化→typed 直序列化）后收紧（book_detail 1311→680 / analytics 477→430；
-    // 实测 593 / 376，−23.3% / −3.1%）。
-    ("read_chain/book_detail", 680),       //                    593
-    ("read_chain/read_chapter", 188),      //                          151
+    // 1779 号 0GC：state_bootstrap index.json/book.json 流式 Visitor 零 Value 物化
+    // （list_books 812→265 实测 229 −38.9%、book_detail 680→515 实测 447 −24.6%）。
+    ("read_chain/list_books", 265), //                    229  I/O：全量路由读链
+    ("read_chain/book_detail", 515), //                    447
+    ("read_chain/read_chapter", 188), //                          151
     ("read_chain/chapter_workspace", 472), //                     378
-    ("read_chain/truth_list", 197),        //                            158
+    ("read_chain/truth_list", 197), //                            158
     // 1776 号 0GC：list_genres 二次读+二次解析消除（扫描期捕获 language）后收紧
     // （1091→560；实测 487，−44.7% 分配 / −29.5% 耗时）。
     ("read_chain/list_genres", 560), //                         487

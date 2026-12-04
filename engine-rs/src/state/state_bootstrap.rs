@@ -274,6 +274,11 @@ async fn resolve_contiguous_artifact_chapter_progress(
 /// 从 `{book_dir}/chapters/index.json`（数组 number 字段）+ `chapters/` 目录的章文件（三种
 /// 命名形态同一集合）提取章节数。
 /// 对齐 TS `loadDurableArtifactChapterNumbers`：两个源任一失败 → 空，最终合并。
+///
+/// 1779 号 0GC：此前 `serde_json::from_str::<Vec<serde_json::Value>>` 把整份 `index.json`
+/// 全量物化成动态 Value 树只为取一个 `number: i64` 整数字段（且再建第二份 `file_chapters`
+/// `Vec`）。改流式 `serde::de::Visitor` + `IgnoredAny` 零 Value 分配直取正整数，并直接
+/// 复用同一 `Vec<i64>` 追加目录章号。
 async fn load_durable_artifact_chapter_numbers(
     store: &dyn StateStore,
     book_dir: &str,
@@ -281,14 +286,9 @@ async fn load_durable_artifact_chapter_numbers(
     let chapters_dir = join_path(book_dir, "chapters");
     let index_path = join_path(&chapters_dir, "index.json");
 
-    // index.json：解析为 [{number}, ...]，取正整数。
-    let index_chapters: Vec<i64> = match store.read_to_string(&index_path).await? {
-        Some(raw) => serde_json::from_str::<Vec<serde_json::Value>>(&raw)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|entry| entry.get("number")?.as_i64())
-            .filter(|n| n.is_positive())
-            .collect(),
+    // index.json：流式解析为 [{number}, ...]，取正整数（与 Vec<Value> 逐边界等价）。
+    let mut all: Vec<i64> = match store.read_to_string(&index_path).await? {
+        Some(raw) => parse_index_chapter_numbers(&raw),
         None => Vec::new(),
     };
 
@@ -300,14 +300,254 @@ async fn load_durable_artifact_chapter_numbers(
     // write-next 写「第 1 章」时同号旧文件清理会把原有的第 1 章清掉（TS 腿 789 号修过
     // 同一个坑，当时也只修了正典命名——1678 号两腿同修）。
     let entries = store.list_dir(&chapters_dir).await?;
-    let file_chapters: Vec<i64> = entries
-        .iter()
-        .filter_map(|name| crate::state::manager::leading_number(name).map(i64::from))
-        .collect();
+    all.reserve(entries.len());
+    for name in &entries {
+        if let Some(n) = crate::state::manager::leading_number(name) {
+            all.push(i64::from(n));
+        }
+    }
 
-    let mut all = index_chapters;
-    all.extend(file_chapters);
     Ok(all)
+}
+
+/// 零 Value 分配解析 `chapters/index.json` 中的正整数 `number` 字段列表（1779 号）。
+/// 语义与 `serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default().into_iter().filter_map(|e| e.get("number")?.as_i64()).filter(|n| n.is_positive()).collect()`
+/// 在全部合法/畸形/非对象/重复键/转义键边界上逐例等价。
+fn parse_index_chapter_numbers(raw: &str) -> Vec<i64> {
+    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct IsNumberKey(bool);
+    impl<'de> de::Deserialize<'de> for IsNumberKey {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct KeyVisitor;
+            impl Visitor<'_> for KeyVisitor {
+                type Value = IsNumberKey;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a JSON object key")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(IsNumberKey(v == "number"))
+                }
+            }
+            deserializer.deserialize_str(KeyVisitor)
+        }
+    }
+
+    struct OptionalI64(Option<i64>);
+    impl<'de> de::Deserialize<'de> for OptionalI64 {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ValVisitor;
+            impl<'de> Visitor<'de> for ValVisitor {
+                type Value = OptionalI64;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("any JSON value")
+                }
+                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(Some(v)))
+                }
+                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(i64::try_from(v).ok()))
+                }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(None))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(None))
+                }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(None))
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(None))
+                }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(OptionalI64(None))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(OptionalI64(None))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(OptionalI64(None))
+                }
+            }
+            deserializer.deserialize_any(ValVisitor)
+        }
+    }
+
+    struct EntryNumber(Option<i64>);
+    impl<'de> de::Deserialize<'de> for EntryNumber {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct EntryVisitor;
+            impl<'de> Visitor<'de> for EntryVisitor {
+                type Value = EntryNumber;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("any JSON array element")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut number: Option<i64> = None;
+                    while let Some(IsNumberKey(is_num)) = map.next_key::<IsNumberKey>()? {
+                        if is_num {
+                            number = map.next_value::<OptionalI64>()?.0;
+                        } else {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                    Ok(EntryNumber(number))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(EntryNumber(None))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(EntryNumber(None))
+                }
+            }
+            deserializer.deserialize_any(EntryVisitor)
+        }
+    }
+
+    struct NumbersVec(Vec<i64>);
+    impl<'de> de::Deserialize<'de> for NumbersVec {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct SeqVisitor;
+            impl<'de> Visitor<'de> for SeqVisitor {
+                type Value = NumbersVec;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a JSON array of chapter entries")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                    while let Some(EntryNumber(num)) = seq.next_element::<EntryNumber>()? {
+                        if let Some(n) = num {
+                            if n > 0 {
+                                out.push(n);
+                            }
+                        }
+                    }
+                    Ok(NumbersVec(out))
+                }
+            }
+            deserializer.deserialize_seq(SeqVisitor)
+        }
+    }
+
+    serde_json::from_str::<NumbersVec>(raw)
+        .map(|v| v.0)
+        .unwrap_or_default()
+}
+
+/// 零 Value 分配判断 `book.json` 的 `language` 字段是否恰为 `"zh"`（1779 号）。
+fn parse_book_language_is_zh(raw: &str) -> bool {
+    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct IsLanguageKey(bool);
+    impl<'de> de::Deserialize<'de> for IsLanguageKey {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct KeyVisitor;
+            impl Visitor<'_> for KeyVisitor {
+                type Value = IsLanguageKey;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a JSON object key")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(IsLanguageKey(v == "language"))
+                }
+            }
+            deserializer.deserialize_str(KeyVisitor)
+        }
+    }
+
+    struct IsZhString(bool);
+    impl<'de> de::Deserialize<'de> for IsZhString {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ValVisitor;
+            impl<'de> Visitor<'de> for ValVisitor {
+                type Value = IsZhString;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("any JSON value")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(IsZhString(v == "zh"))
+                }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(IsZhString(false))
+                }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(IsZhString(false))
+                }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(IsZhString(false))
+                }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(IsZhString(false))
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(IsZhString(false))
+                }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(IsZhString(false))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(IsZhString(false))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(IsZhString(false))
+                }
+            }
+            deserializer.deserialize_any(ValVisitor)
+        }
+    }
+
+    struct BookLang(bool);
+    impl<'de> de::Deserialize<'de> for BookLang {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ObjVisitor;
+            impl<'de> Visitor<'de> for ObjVisitor {
+                type Value = BookLang;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut is_zh = false;
+                    while let Some(IsLanguageKey(is_lang)) = map.next_key::<IsLanguageKey>()? {
+                        if is_lang {
+                            is_zh = map.next_value::<IsZhString>()?.0;
+                        } else {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                    Ok(BookLang(is_zh))
+                }
+            }
+            deserializer.deserialize_map(ObjVisitor)
+        }
+    }
+
+    serde_json::from_str::<BookLang>(raw).is_ok_and(|v| v.0)
 }
 
 // =============================================================================
@@ -323,14 +563,11 @@ pub async fn resolve_runtime_language(
 ) -> crate::Result<crate::utils::language::WritingLanguage> {
     use crate::utils::language::WritingLanguage;
     let path = join_path(book_dir, "book.json");
-    let language = match store.read_to_string(&path).await? {
-        Some(raw) => serde_json::from_str::<serde_json::Value>(&raw)
-            .ok()
-            .and_then(|v| v.get("language")?.as_str().map(|s| s.to_string()))
-            .unwrap_or_default(),
-        None => String::new(),
+    let is_zh = match store.read_to_string(&path).await? {
+        Some(raw) => parse_book_language_is_zh(&raw),
+        None => false,
     };
-    Ok(if language == "zh" {
+    Ok(if is_zh {
         WritingLanguage::Zh
     } else {
         WritingLanguage::En
@@ -2346,5 +2583,61 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
             0
         );
+    }
+
+    #[test]
+    fn parse_index_chapter_numbers_matches_value_reference_on_all_edge_cases() {
+        let reference = |raw: &str| -> Vec<i64> {
+            serde_json::from_str::<Vec<serde_json::Value>>(raw)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|entry| entry.get("number")?.as_i64())
+                .filter(|n| n.is_positive())
+                .collect()
+        };
+        for raw in [
+            r#"[]"#,
+            r#"[{"number":1,"title":"第1章","nested":{"a":[1,2,3]}},{"number":2}]"#,
+            r#"[null,true,42,"bad",[1,2],{"number":0},{"number":-3},{"number":"5"},{"number":1.5},{"number":null},{"number":7}]"#,
+            r#"[{"number":1,"number":9},{"number":4,"number":"override_non_i64"}]"#,
+            r#"[{"\u006eumber":12,"extra":"ok"}]"#,
+            r#"{}"#,
+            r#"not-json"#,
+            r#"[{"number":1}, broken]"#,
+        ] {
+            assert_eq!(
+                parse_index_chapter_numbers(raw),
+                reference(raw),
+                "case: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_book_language_is_zh_matches_value_reference() {
+        let reference = |raw: &str| -> bool {
+            serde_json::from_str::<serde_json::Value>(raw)
+                .ok()
+                .and_then(|v| v.get("language")?.as_str().map(|s| s == "zh"))
+                .unwrap_or(false)
+        };
+        for raw in [
+            r#"{"id":"b1","language":"zh","nested":{"a":[1,2]}}"#,
+            r#"{"id":"b1","language":"en"}"#,
+            r#"{"id":"b1"}"#,
+            r#"{"language":123}"#,
+            r#"{"language":null}"#,
+            r#"{"language":"zh","language":"en"}"#,
+            r#"{"language":"en","language":"zh"}"#,
+            r#"{"\u006canguage":"zh"}"#,
+            r#"[]"#,
+            r#"broken"#,
+        ] {
+            assert_eq!(
+                parse_book_language_is_zh(raw),
+                reference(raw),
+                "case: {raw}"
+            );
+        }
     }
 }
