@@ -1445,14 +1445,15 @@ fn extract_english_title_terms(text: &str) -> HashSet<String> {
 }
 
 fn extract_chinese_title_terms(text: &str) -> HashSet<String> {
-    let mut terms: HashSet<String> = HashSet::new();
-    let segments: Vec<&str> = cjk_segment_re()
-        .find_iter(text)
-        .map(|m| m.as_str())
-        .collect();
+    // 1781 号 0GC：segments 全量 Vec<&str> collect → 惰性 find_iter 流式（711
+    // 号 extract_chinese_title_qualifier 同型）；逐段 `chars: Vec<char>` 收集
+    // → 单缓冲 clear 复用；terms 容量按字符数上界一次保留（免多次扩表 rehash）。
+    let mut terms = HashSet::with_capacity(text.chars().count() / 2 + 8);
     let mut buffer = String::new();
-    for segment in &segments {
-        let chars: Vec<char> = segment.chars().collect();
+    let mut chars: Vec<char> = Vec::new();
+    for segment in cjk_segment_re().find_iter(text) {
+        chars.clear();
+        chars.extend(segment.as_str().chars());
         for start in 0..chars.len() {
             for size in 2..=4usize {
                 if start + size > chars.len() {
@@ -1492,7 +1493,9 @@ fn capitalize(word: &str) -> String {
 
 /// 剥离标点（保留 letter/number）。对齐 TS `s.replace(/[^\p{L}\p{N}]/gu, "")`。
 fn strip_punct(s: &str) -> String {
-    non_alnum_re().replace_all(s, "").to_string()
+    // 1781 号 0GC：`.to_string()` 对 Cow::Owned 分支多一次整串克隆——
+    // `into_owned()` 语义恒等（Owned 移交 / Borrowed 分配）且免克隆。
+    non_alnum_re().replace_all(s, "").into_owned()
 }
 
 /// 子串计数（非重叠）。对齐 TS `content.split(needle).length - 1`。
@@ -1724,6 +1727,82 @@ mod tests {
         let r = resolve_duplicate_title("全新标题", &existing, WritingLanguage::Zh, None);
         assert_eq!(r.title, "全新标题");
         assert!(r.issues.is_empty());
+    }
+
+    /// 1781 号：流式化 `extract_chinese_title_terms` 与参考实现（旧 segments
+    /// collect + 逐段 chars Vec 形态）在全部边界上的逐例等价锁。
+    #[test]
+    fn extract_chinese_title_terms_matches_reference_on_edge_cases() {
+        let reference = |text: &str| -> std::collections::HashSet<String> {
+            let mut terms = std::collections::HashSet::new();
+            let segments: Vec<&str> = cjk_segment_re()
+                .find_iter(text)
+                .map(|m| m.as_str())
+                .collect();
+            let mut buffer = String::new();
+            for segment in &segments {
+                let chars: Vec<char> = segment.chars().collect();
+                for start in 0..chars.len() {
+                    for size in 2..=4usize {
+                        if start + size > chars.len() {
+                            break;
+                        }
+                        buffer.clear();
+                        buffer.extend(&chars[start..start + size]);
+                        let candidate = buffer.trim();
+                        if utf16_len(candidate) < 2 {
+                            continue;
+                        }
+                        if candidate
+                            .chars()
+                            .any(|c| CHINESE_TITLE_STOP_CHARS.contains(&c))
+                        {
+                            continue;
+                        }
+                        if terms.contains(candidate) {
+                            continue;
+                        }
+                        terms.insert(candidate.to_string());
+                    }
+                }
+            }
+            terms
+        };
+        for text in [
+            "",
+            "纯粹 ASCII 没有 CJK 段",
+            "第5章 风起于青萍之末的5种写法",
+            " 多段　全角空格  混合\t制表\n换行 的标题序列，重复重复重复！",
+            "单字",
+            "ab",
+            "标点！？。，、夹在中间的各种形态——以及省略号……",
+        ] {
+            assert_eq!(
+                extract_chinese_title_terms(text),
+                reference(text),
+                "case: {text:?}"
+            );
+        }
+    }
+
+    /// 1781 号：`strip_punct` into_owned 化的语义恒等锁（竖线/空格/全角标点
+    /// 混合形态与空串边界，正则 `[^\p{L}\p{N}]` 全滤后逐例一致）。
+    #[test]
+    fn strip_punct_semantics_unchanged() {
+        for (input, want) in [
+            (
+                "第5章 风起于青萍之末的5种写法",
+                "第5章风起于青萍之末的5种写法",
+            ),
+            ("开局！", "开局"),
+            ("  a b|c  ", "abc"),
+            ("（2）", "2"),
+            ("", ""),
+            ("纯净中文", "纯净中文"),
+            ("English, title!", "Englishtitle"),
+        ] {
+            assert_eq!(strip_punct(input), want, "case: {input:?}");
+        }
     }
 
     // 1584 号 0GC 单遍化的语义锚点直接锁定（此前仅经 violations 间接覆盖，

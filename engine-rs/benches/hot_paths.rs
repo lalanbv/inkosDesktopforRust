@@ -950,11 +950,14 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("sse_broadcast/dispatch/1", 2), //                             2  纯 CPU：载荷序列化 + 入队
     ("sse_broadcast/dispatch/8", 2), //                             2
     ("sse_broadcast/dispatch/32", 2), //                            2
-    ("title_dedup/resolve_no_duplicate_200", 640), //             582  纯 CPU
-    ("title_dedup/resolve_duplicate_hit_200", 1_388), //        1_262  纯 CPU
-    ("paragraph_scan/detect_shape_3000zh", 0), //                   0  **应当零分配**
-    ("ai_tells/scan_3000zh", 68),    //                               62  纯 CPU
-    ("ai_tells/scan_en", 400),       //                                 364  纯 CPU：逐词小写
+    // 1781 号 0GC：strip_punct into_owned 消 Cow 冗余克隆 + terms 流式迭代/
+    // 字符缓冲复用/容量预保留后收紧（no_dup 640→440 实测 381 −34.5%、
+    // hit 1388→290 实测 245 −80.6%；耗时 −7.6% / −9.8%）。
+    ("title_dedup/resolve_no_duplicate_200", 440), //              381  纯 CPU
+    ("title_dedup/resolve_duplicate_hit_200", 290), //             245  纯 CPU
+    ("paragraph_scan/detect_shape_3000zh", 0),     //                   0  **应当零分配**
+    ("ai_tells/scan_3000zh", 68),                  //                               62  纯 CPU
+    ("ai_tells/scan_en", 400), //                                 364  纯 CPU：逐词小写
     ("chapter_index/parse_200", 667), //                          607  纯 CPU：反序列化
     ("tool_registry/lookup_last_hit", 0), //                        0  **应当零分配**
     ("tool_registry/lookup_miss", 0), //                            0  **应当零分配**
