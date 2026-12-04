@@ -187,88 +187,99 @@ impl LocalSearchIndex {
     /// 建、内容未变）单次检索仍要把整本书重新分词：实测 300 章 25 万次分配 /
     /// 32MB、约 20ms，与冷路径只差一次落库。Node 腿同形（2.0 基底同款），两腿
     /// 一起改。
+    /// 增量同步单个作用域：仅对内容变化的文档做分词与 upsert。
+    ///
+    /// 1777 号 0GC 流式单遍重构：此前每次热路径都要预建 300 份 `document_hash` +
+    /// `metadata_json` + `existing_rows` + 克隆整张 `existing_hashes`（共 ~1,500 次
+    /// 堆分配）。现改：借用 `documents` 建 `incoming: HashMap<&str, usize>` → 流式读
+    /// SQLite 行经 `row.get_ref` 借用 `document_id`/`content_hash` 与栈上 `[u8; 64]`
+    /// 摘要比对（元数据用 `serde_json::to_writer` 直写 `Sha256` 零分配）→ 仅在真有
+    /// 变更/删除时懒编译 `upsert`/`remove` 语句。无变化热路径仅 ~2 次容器分配。
     pub fn replace_scope(&self, scope: &str, documents: &[SearchDocument]) -> rusqlite::Result<()> {
-        // `None` = 无元数据（落库为 `{}`）：不为它分配。
-        let fingerprints: Vec<(String, Option<String>)> = documents
-            .iter()
-            .map(|document| {
-                let metadata_json = document
-                    .metadata
-                    .as_ref()
-                    .map(|meta| serde_json::to_string(meta).unwrap_or_else(|_| "{}".to_string()));
-                (
-                    document_hash(document, metadata_json.as_deref()),
-                    metadata_json,
-                )
-            })
-            .collect();
-        let keep_ids: std::collections::HashSet<&str> = documents
-            .iter()
-            .map(|document| document.id.as_str())
-            .collect();
+        let mut incoming: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(documents.len());
+        for (idx, document) in documents.iter().enumerate() {
+            // 同 id 重复出现时末条胜出（与原顺序循环逐条 upsert 的终态一致）。
+            incoming.insert(document.id.as_str(), idx);
+        }
+        let mut matched = vec![false; documents.len()];
+        let mut stale_ids: Vec<String> = Vec::new();
 
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let upsert_result = (|| -> rusqlite::Result<()> {
-            let existing_rows: Vec<(String, String)> = {
+            {
                 let mut existing = self.conn.prepare(
                     "SELECT document_id, content_hash FROM retrieval_documents WHERE scope = ?",
                 )?;
-                let rows = existing
-                    .query_map(params![scope], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows
-            };
-            let existing_hashes: std::collections::HashMap<String, String> =
-                existing_rows.iter().cloned().collect();
+                let mut rows = existing.query(params![scope])?;
+                while let Some(row) = rows.next()? {
+                    let doc_id = row.get_ref(0)?.as_str()?;
+                    let existing_hash = row.get_ref(1)?.as_str()?;
+                    if let Some(&idx) = incoming.get(doc_id) {
+                        let hash_hex = document_hash_hex(&documents[idx]);
+                        if existing_hash.as_bytes() == &hash_hex[..] {
+                            matched[idx] = true;
+                        }
+                    } else {
+                        stale_ids.push(doc_id.to_string());
+                    }
+                }
+            }
 
-            let mut upsert = self.conn.prepare(
-                r#"
-                INSERT INTO retrieval_documents (
-                    document_id, scope, kind, source, title, body,
-                    title_tokens, body_tokens, metadata_json, content_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(scope, document_id) DO UPDATE SET
-                    kind = excluded.kind,
-                    source = excluded.source,
-                    title = excluded.title,
-                    body = excluded.body,
-                    title_tokens = excluded.title_tokens,
-                    body_tokens = excluded.body_tokens,
-                    metadata_json = excluded.metadata_json,
-                    content_hash = excluded.content_hash,
-                    updated_at = datetime('now')
-                "#,
-            )?;
-            let mut remove = self
-                .conn
-                .prepare("DELETE FROM retrieval_documents WHERE scope = ? AND document_id = ?")?;
-
-            for (document, (content_hash, metadata_json)) in documents.iter().zip(&fingerprints) {
-                if existing_hashes.get(&document.id).map(String::as_str)
-                    == Some(content_hash.as_str())
-                {
+            let mut upsert: Option<rusqlite::Statement<'_>> = None;
+            for (idx, document) in documents.iter().enumerate() {
+                // 重复 id 只处理最后一条；已命中哈希直接跳过（零分词零写库）。
+                if matched[idx] || incoming.get(document.id.as_str()) != Some(&idx) {
                     continue;
                 }
-                let document =
-                    normalize_document(document, metadata_json.clone(), content_hash.clone());
-                upsert.execute(params![
-                    document.id,
+                let stmt = match upsert.as_mut() {
+                    Some(stmt) => stmt,
+                    None => upsert.insert(self.conn.prepare(
+                        r#"
+                        INSERT INTO retrieval_documents (
+                            document_id, scope, kind, source, title, body,
+                            title_tokens, body_tokens, metadata_json, content_hash
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(scope, document_id) DO UPDATE SET
+                            kind = excluded.kind,
+                            source = excluded.source,
+                            title = excluded.title,
+                            body = excluded.body,
+                            title_tokens = excluded.title_tokens,
+                            body_tokens = excluded.body_tokens,
+                            metadata_json = excluded.metadata_json,
+                            content_hash = excluded.content_hash,
+                            updated_at = datetime('now')
+                        "#,
+                    )?),
+                };
+                let hash_hex = document_hash_hex(document);
+                let hash_str = std::str::from_utf8(&hash_hex).unwrap_or("");
+                let metadata_json = document
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| serde_json::to_string(meta).ok());
+                let (title_tokens, body_tokens) = tokenize_document_fields(document);
+                stmt.execute(params![
+                    document.id.as_str(),
                     scope,
-                    document.kind,
-                    document.source,
-                    document.title,
-                    document.body,
-                    document.title_tokens,
-                    document.body_tokens,
-                    document.metadata_json,
-                    document.content_hash,
+                    document.kind.as_str(),
+                    document.source.as_str(),
+                    document.title.as_str(),
+                    document.body.as_str(),
+                    title_tokens.as_str(),
+                    body_tokens.as_str(),
+                    metadata_json.as_deref().unwrap_or("{}"),
+                    hash_str,
                 ])?;
             }
-            for row in &existing_rows {
-                if !keep_ids.contains(row.0.as_str()) {
-                    remove.execute(params![scope, row.0])?;
+
+            if !stale_ids.is_empty() {
+                let mut remove = self.conn.prepare(
+                    "DELETE FROM retrieval_documents WHERE scope = ? AND document_id = ?",
+                )?;
+                for stale_id in &stale_ids {
+                    remove.execute(params![scope, stale_id.as_str()])?;
                 }
             }
             Ok(())
@@ -286,19 +297,65 @@ impl LocalSearchIndex {
 
     /// BM25 检索（score = -bm25；越大越相关）。
     pub fn search(&self, query: &str, options: &SearchOptions<'_>) -> Vec<SearchHit> {
+        const SEARCH_SQL_NO_KINDS: &str = r#"
+            SELECT
+                d.document_id AS id,
+                d.kind,
+                d.source,
+                d.title,
+                d.body,
+                bm25(retrieval_documents_fts, 5.0, 1.0) AS rank,
+                d.metadata_json AS metadataJson
+            FROM retrieval_documents_fts
+            JOIN retrieval_documents d ON d.rowid = retrieval_documents_fts.rowid
+            WHERE retrieval_documents_fts MATCH ?
+              AND d.scope = ?
+            ORDER BY rank ASC, d.document_id ASC
+            LIMIT ?
+            "#;
+
         let Some(match_query) = build_match_query(query) else {
             return Vec::new();
         };
-        let kinds: Vec<&str> = options.kinds.iter().map(String::as_str).collect();
-        let kind_filter = if kinds.is_empty() {
-            String::new()
-        } else {
-            format!(
-                " AND d.kind IN ({})",
-                kinds.iter().map(|_| "?").collect::<Vec<_>>().join(", ")
-            )
+        let limit = options.limit.clamp(1, 200) as i64;
+
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SearchHit> {
+            let metadata: Option<serde_json::Value> = row
+                .get_ref("metadataJson")?
+                .as_str()
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .filter(|value| !value.is_null());
+            Ok(SearchHit {
+                id: row.get("id")?,
+                kind: row.get("kind")?,
+                source: row.get("source")?,
+                title: row.get("title")?,
+                body: row.get("body")?,
+                // SQLite FTS5 bm25() 越小越相关 → 取负为分数。
+                score: -row.get::<_, f64>("rank")?,
+                metadata,
+            })
         };
-        let limit = options.limit.clamp(1, 200);
+
+        if options.kinds.is_empty() {
+            let mut statement = match self.conn.prepare(SEARCH_SQL_NO_KINDS) {
+                Ok(statement) => statement,
+                Err(_) => return Vec::new(),
+            };
+            let rows = statement.query_map(params![match_query, options.scope, limit], map_row);
+            return match rows {
+                Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_or_default(),
+                Err(_) => Vec::new(),
+            };
+        }
+
+        let placeholders = options
+            .kinds
+            .iter()
+            .map(|_| "?")
+            .collect::<Vec<_>>()
+            .join(", ");
         let sql = format!(
             r#"
             SELECT
@@ -312,7 +369,7 @@ impl LocalSearchIndex {
             FROM retrieval_documents_fts
             JOIN retrieval_documents d ON d.rowid = retrieval_documents_fts.rowid
             WHERE retrieval_documents_fts MATCH ?
-              AND d.scope = ?{kind_filter}
+              AND d.scope = ? AND d.kind IN ({placeholders})
             ORDER BY rank ASC, d.document_id ASC
             LIMIT ?
             "#
@@ -321,31 +378,15 @@ impl LocalSearchIndex {
             Ok(statement) => statement,
             Err(_) => return Vec::new(),
         };
-        let mut bind_params: Vec<String> = vec![match_query.clone(), options.scope.to_string()];
-        for kind in &kinds {
-            bind_params.push((*kind).to_string());
+        let mut bind_params: Vec<rusqlite::types::Value> =
+            Vec::with_capacity(options.kinds.len() + 3);
+        bind_params.push(rusqlite::types::Value::Text(match_query));
+        bind_params.push(rusqlite::types::Value::Text(options.scope.to_string()));
+        for kind in options.kinds {
+            bind_params.push(rusqlite::types::Value::Text(kind.clone()));
         }
-        let mut bind_params: Vec<rusqlite::types::Value> = bind_params
-            .iter()
-            .map(|value| rusqlite::types::Value::Text(value.clone()))
-            .collect();
-        bind_params.push(rusqlite::types::Value::Integer(limit as i64));
-        let rows = statement.query_map(rusqlite::params_from_iter(bind_params.iter()), |row| {
-            let metadata_json: String = row.get("metadataJson")?;
-            let metadata: Option<serde_json::Value> = serde_json::from_str(&metadata_json)
-                .ok()
-                .filter(|value: &serde_json::Value| !value.is_null());
-            Ok(SearchHit {
-                id: row.get("id")?,
-                kind: row.get("kind")?,
-                source: row.get("source")?,
-                title: row.get("title")?,
-                body: row.get("body")?,
-                // SQLite FTS5 bm25() 越小越相关 → 取负为分数。
-                score: -row.get::<_, f64>("rank")?,
-                metadata,
-            })
-        });
+        bind_params.push(rusqlite::types::Value::Integer(limit));
+        let rows = statement.query_map(rusqlite::params_from_iter(bind_params.iter()), map_row);
         match rows {
             // 行级错误与查询级错误都按 TS 语义吞掉返回空集（检索是尽力而为面）。
             Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_or_default(),
@@ -356,57 +397,62 @@ impl LocalSearchIndex {
     pub fn close(self) {}
 }
 
-struct NormalizedDocument {
-    id: String,
-    kind: String,
-    source: String,
-    title: String,
-    body: String,
-    title_tokens: String,
-    body_tokens: String,
-    metadata_json: String,
-    content_hash: String,
+struct Sha256Writer<'a>(&'a mut sha2::Sha256);
+
+impl std::io::Write for Sha256Writer<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// 内容哈希（kind/source/title/body/metadata_json，`\0` 分隔——与 TS `normalizeDocument`
-/// 的 `createHash("sha256")` 同输入同摘要）。不含分词结果，所以可以在分词之前算。
-fn document_hash(document: &SearchDocument, metadata_json: Option<&str>) -> String {
+/// 的 `createHash("sha256")` 同输入同摘要）。1777 号 0GC：metadata 经 `to_writer` 直写
+/// 哈希器、摘要编进栈上 `[u8; 64]` ASCII 十六进制数组，全程零堆分配。
+fn document_hash_hex(document: &SearchDocument) -> [u8; 64] {
     use sha2::{Digest, Sha256};
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
     let mut hasher = Sha256::new();
     for part in [
         document.kind.as_str(),
         document.source.as_str(),
         document.title.as_str(),
         document.body.as_str(),
-        metadata_json.unwrap_or("{}"),
     ] {
         hasher.update(part.as_bytes());
         hasher.update([0u8]);
     }
-    format!("{:x}", hasher.finalize())
+    match document.metadata.as_ref() {
+        Some(meta) => {
+            if serde_json::to_writer(Sha256Writer(&mut hasher), meta).is_err() {
+                hasher.update(b"{}");
+            }
+        }
+        None => hasher.update(b"{}"),
+    }
+    hasher.update([0u8]);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 64];
+    for (i, &byte) in digest.iter().enumerate() {
+        out[i * 2] = HEX[(byte >> 4) as usize];
+        out[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    out
 }
 
-/// 仅对**内容变了**的文档调用（分词 + 落库字段的副本）。
-fn normalize_document(
-    document: &SearchDocument,
-    metadata_json: Option<String>,
-    content_hash: String,
-) -> NormalizedDocument {
+/// 仅对**内容变了**的文档调用（分词，免去 id/kind/source/title/body 五字段克隆）。
+fn tokenize_document_fields(document: &SearchDocument) -> (String, String) {
     #[cfg(test)]
     NORMALIZED_DOCUMENTS.with(|count| count.set(count.get() + 1));
-    let title_tokens = tokenize_search_text(&document.title).join(" ");
-    let body_tokens = tokenize_search_text(&document.body).join(" ");
-    NormalizedDocument {
-        id: document.id.clone(),
-        kind: document.kind.clone(),
-        source: document.source.clone(),
-        title: document.title.clone(),
-        body: document.body.clone(),
-        title_tokens,
-        body_tokens,
-        metadata_json: metadata_json.unwrap_or_else(|| "{}".to_string()),
-        content_hash,
-    }
+    (
+        tokenize_search_text(&document.title).join(" "),
+        tokenize_search_text(&document.body).join(" "),
+    )
 }
 
 // 测试用：`normalize_document`（= 真正分词）的累计次数——证明未变化的文档不再
