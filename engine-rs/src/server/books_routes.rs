@@ -2329,9 +2329,9 @@ pub(crate) async fn run_resync_chain(
 pub async fn analytics(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if book_id_is_unsafe(&book_id) {
-        return invalid_book_id_response(&book_id);
+        return invalid_book_id_response(&book_id).into_response();
     }
     // TS 契约：loadChapterIndex 缺书不抛错（返回 []）→ 200 空统计；
     // 意外错误才 404（`Book "id" not found`）。
@@ -2341,16 +2341,17 @@ pub async fn analytics(
                 .iter()
                 .map(crate::utils::analytics::AnalyticsChapter::from_meta)
                 .collect();
+            // 1778 号 0GC：typed 直序列化（此前 to_value Value 树物化 + axum 再
+            // 序列化=双重序列化；键序 camelCase 声明序 vs 旧 BTreeMap 排序——
+            // JSON 键序无语义，消费方全走解析后比对）。
             let data = crate::utils::analytics::compute_analytics(&book_id, &chapters);
-            (
-                StatusCode::OK,
-                Json(serde_json::to_value(&data).unwrap_or_default()),
-            )
+            (StatusCode::OK, Json(data)).into_response()
         }
         Err(_) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Book \"{book_id}\" not found") })),
-        ),
+        )
+            .into_response(),
     }
 }
 

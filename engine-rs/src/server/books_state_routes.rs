@@ -59,7 +59,9 @@ use crate::agents::ai_tells::{analyze_ai_tells, AITellIssue, AITellSeverity};
 use crate::interaction::edit_controller::execute_chapter_replace;
 use crate::interaction::export_artifact::{build_export_artifact_with_disclosure, ExportFormat};
 use crate::llm::provider::{LLMMessage, LLMRole};
+use crate::models::book::BookConfig;
 use crate::models::book::{BookStatus, ChapterReviewModeVal};
+use crate::models::chapter::ChapterMeta;
 use crate::server::books_routes::BooksRuntime;
 use crate::state::chapter_delete::{delete_latest_chapter, DeleteRequest};
 use crate::state::chapter_workspace::{
@@ -292,26 +294,41 @@ pub async fn ai_provenance(
     (StatusCode::OK, Json(report)).into_response()
 }
 
+/// `GET /api/v1/books/:id` 响应体（1778 号 0GC）：typed 直序列化——此前
+/// `json!` 对已解析的 `BookConfig`/`Vec<ChapterMeta>` 再做一次 `to_value`
+/// Value 树物化、axum 再把 Value 序列化成字节（双重序列化）；typed 结构体
+/// 由 serde 直接产字节，跳过整棵中间树。键序 book/chapters/nextChapter 与
+/// 旧 BTreeMap 排序一致，消费方全走解析后比对（语义恒等）。
+#[derive(serde::Serialize)]
+struct BookDetailResponse {
+    book: BookConfig,
+    chapters: Vec<ChapterMeta>,
+    #[serde(rename = "nextChapter")]
+    next_chapter: u32,
+}
+
 pub async fn book_detail(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     let book = runtime.state.load_book_config(&book_id).await;
     let chapters = runtime.state.load_chapter_index(&book_id).await;
     let next = runtime.state.get_next_chapter_number(&book_id).await;
     match (book, chapters, next) {
         (Ok(book), Ok(chapters), Ok(next_chapter)) => (
             StatusCode::OK,
-            Json(json!({
-                "book": book,
-                "chapters": chapters,
-                "nextChapter": next_chapter,
-            })),
-        ),
+            Json(BookDetailResponse {
+                book,
+                chapters,
+                next_chapter,
+            }),
+        )
+            .into_response(),
         _ => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": format!("Book \"{book_id}\" not found") })),
-        ),
+        )
+            .into_response(),
     }
 }
 

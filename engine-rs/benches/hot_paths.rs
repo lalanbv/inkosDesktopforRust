@@ -971,14 +971,17 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("export_artifact/build_epub_12x3000", 5_088),          //           4_071  I/O：zip + 文件
     ("backup_export/run_export_12ch", 1_162), //                   930  I/O：tar + gzip
     ("read_chain/list_books", 812),           //                             650  I/O：全量路由读链
-    ("read_chain/book_detail", 1_311),        //                        1_049
-    ("read_chain/read_chapter", 188),         //                          151
-    ("read_chain/chapter_workspace", 472),    //                     378
-    ("read_chain/truth_list", 197),           //                            158
+    // 1778 号 0GC：book_detail/analytics 双重序列化消除（json! to_value Value
+    // 树物化→typed 直序列化）后收紧（book_detail 1311→680 / analytics 477→430；
+    // 实测 593 / 376，−23.3% / −3.1%）。
+    ("read_chain/book_detail", 680),       //                    593
+    ("read_chain/read_chapter", 188),      //                          151
+    ("read_chain/chapter_workspace", 472), //                     378
+    ("read_chain/truth_list", 197),        //                            158
     // 1776 号 0GC：list_genres 二次读+二次解析消除（扫描期捕获 language）后收紧
     // （1091→560；实测 487，−44.7% 分配 / −29.5% 耗时）。
     ("read_chain/list_genres", 560), //                         487
-    ("read_chain/analytics", 477),   //                             382
+    ("read_chain/analytics", 430),   //                             376
     // 冷路径：整本书分词建投影，本就该分配。
     // 1777 号 0GC：local_search 流式单遍重构后收紧（cold 316,708→262,000 /
     // warm 2,098→170；warm 实测 142，−91.5% 分配 / −70.1% 字节 / −6.7% 耗时）。
