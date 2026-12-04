@@ -8,12 +8,12 @@ use crate::models::runtime_state::{
     ChapterSummariesState, CurrentStateFact, CurrentStateState, HooksState,
 };
 use crate::utils::hook_lifecycle::{localize_hook_payoff_timing, resolve_hook_payoff_timing};
-use crate::utils::hook_stale_detection::{compute_hook_diagnostics, render_hook_diagnostic_marker};
+use crate::utils::hook_stale_detection::compute_hook_diagnostics;
 use crate::utils::language::WritingLanguage;
+// 1775 号 0GC：转义直写单源（escape_table_cell 的零分配 write 形态）。
+use crate::utils::markdown_table::write_escaped_table_cell;
 
-// 表格单元格转义：810 号补换行→<br>（撤回 notes 多行截行实锤，TS 7e60e13f 对偶）；
-// 816 号收敛到 utils::markdown_table 单一真源（此前 5 处物理拷贝各自漂移）。
-use crate::utils::markdown_table::escape_table_cell;
+use std::fmt::Write as _;
 
 // ---- hooks 投影 ----
 
@@ -26,17 +26,13 @@ pub fn render_hooks_projection(
     let title = if en { "# Pending Hooks" } else { "# 伏笔池" };
     // R23/407 号：第 14 列 kind——406 号走查发现 settle 落盘投影丢分类列
     // （TS 落盘走 renderHookSnapshot 已含第 14 列），补齐双端一致。
-    let headers = if en {
-        [
-            "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
+    let header_row = if en {
+        "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |"
     } else {
-        [
-            "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
+        "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 |"
     };
+    let separator =
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
 
     let diagnostics = current_chapter.map(|c| compute_hook_diagnostics(&state.hooks, c));
 
@@ -48,20 +44,38 @@ pub fn render_hooks_projection(
             .then_with(|| a.hook_id.cmp(&b.hook_id))
     });
 
-    let mut rows: Vec<String> = Vec::new();
+    // 1775 号 0GC：单缓冲直写（对齐 story_markdown::render_hook_snapshot 719 号形态）——
+    // 此前每行 14 格 clone/to_string → escaped Vec<String> → join → format 四段中间分配。
+    let mut out = String::with_capacity(200 + state.hooks.len() * 224);
+    out.push_str(title);
+    out.push_str("\n\n");
+    out.push_str(header_row);
+    out.push('\n');
+    out.push_str(separator);
     for hook in sorted {
+        out.push_str("\n| ");
+        write_escaped_table_cell(&mut out, &hook.hook_id);
+        out.push_str(" | ");
+        let _ = write!(out, "{}", hook.start_chapter);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &hook.hook_type);
+        out.push_str(" | ");
         let marker = diagnostics
             .as_ref()
             .and_then(|d| d.get(&hook.hook_id))
-            .map(|diag| render_hook_diagnostic_marker(diag, language))
-            .unwrap_or_default();
+            .map(|diag| render_hook_diagnostic_marker_into(&mut out, diag, language))
+            .is_some();
         let status_str = hook_status_str(hook.status);
-        let status_cell = if marker.is_empty() {
-            status_str.to_string()
+        if marker {
+            let _ = write!(out, "{} (", status_str);
         } else {
-            format!("{} ({})", status_str, marker)
-        };
-
+            out.push_str(status_str);
+        }
+        out.push_str(" | ");
+        let _ = write!(out, "{}", hook.last_advanced_chapter);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &hook.expected_payoff);
+        out.push_str(" | ");
         let timing = resolve_hook_payoff_timing(
             hook.payoff_timing.map(|t| match t {
                 crate::models::runtime_state::HookPayoffTiming::Immediate => "immediate",
@@ -73,37 +87,59 @@ pub fn render_hooks_projection(
             Some(&hook.expected_payoff),
             Some(&hook.notes),
         );
-        let timing_label = localize_hook_payoff_timing(timing, language);
-
-        let cells = [
-            hook.hook_id.clone(),
-            hook.start_chapter.to_string(),
-            hook.hook_type.clone(),
-            status_cell,
-            hook.last_advanced_chapter.to_string(),
-            hook.expected_payoff.clone(),
-            timing_label.to_string(),
-            render_depends_on_cell(hook.depends_on.as_deref(), language).to_string(),
-            hook.pays_off_in_arc.clone().unwrap_or_default(),
-            render_core_hook_cell(hook.core_hook == Some(true), language).to_string(),
-            render_half_life_cell(hook.half_life_chapters).to_string(),
-            render_promoted_cell(hook.promoted, language).to_string(),
-            hook.notes.clone(),
-            // R23/407 号：第 14 列 kind（规范 id，无 kind 空单元格）。
-            hook.kind
-                .map(crate::utils::hook_kind::hook_kind_id)
-                .unwrap_or_default()
-                .to_string(),
-        ];
-        let escaped: Vec<String> = cells.iter().map(|c| escape_table_cell(c)).collect();
-        rows.push(format!("| {} |", escaped.join(" | ")));
+        write_escaped_table_cell(&mut out, localize_hook_payoff_timing(timing, language));
+        out.push_str(" | ");
+        write_depends_on_cell(&mut out, hook.depends_on.as_deref(), language);
+        out.push_str(" | ");
+        write_escaped_table_cell(
+            &mut out,
+            hook.pays_off_in_arc.as_deref().unwrap_or_default(),
+        );
+        out.push_str(" | ");
+        out.push_str(if hook.core_hook == Some(true) {
+            if en {
+                "true"
+            } else {
+                "是"
+            }
+        } else if en {
+            "false"
+        } else {
+            "否"
+        });
+        out.push_str(" | ");
+        match hook.half_life_chapters {
+            Some(v) if v > 0 => {
+                let _ = write!(out, "{}", v);
+            }
+            _ => {}
+        }
+        out.push_str(" | ");
+        match hook.promoted {
+            None => {}
+            Some(v) => out.push_str(if en {
+                if v {
+                    "true"
+                } else {
+                    "false"
+                }
+            } else if v {
+                "是"
+            } else {
+                "否"
+            }),
+        }
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &hook.notes);
+        out.push_str(" | ");
+        // R23/407 号：第 14 列 kind（规范 id，无 kind 空单元格）。
+        if let Some(kind) = hook.kind {
+            write_escaped_table_cell(&mut out, crate::utils::hook_kind::hook_kind_id(kind));
+        }
+        out.push_str(" |");
     }
-
-    let mut out = vec![title.to_string(), String::new()];
-    out.extend(headers.iter().map(|s| s.to_string()));
-    out.extend(rows);
-    out.push(String::new());
-    out.join("\n")
+    out.push('\n');
+    out
 }
 
 fn hook_status_str(s: crate::models::runtime_state::HookStatus) -> &'static str {
@@ -117,42 +153,38 @@ fn hook_status_str(s: crate::models::runtime_state::HookStatus) -> &'static str 
     }
 }
 
-fn render_depends_on_cell(ids: Option<&[String]>, language: WritingLanguage) -> String {
-    let empty = language == WritingLanguage::En;
+/// [`render_hook_diagnostic_marker`] 的直写形态（1775 号）：语义逐字节一致
+/// （`; ` 连接，blockedDistance 距离 token 嵌在 blocked token 内）。
+fn render_hook_diagnostic_marker_into(
+    out: &mut String,
+    diagnostics: &crate::utils::hook_stale_detection::HookDiagnostics,
+    language: WritingLanguage,
+) {
+    use crate::utils::hook_stale_detection::render_hook_diagnostic_marker;
+    use std::fmt::Write;
+    let _ = write!(
+        out,
+        "{}",
+        render_hook_diagnostic_marker(diagnostics, language)
+    );
+}
+
+fn write_depends_on_cell(out: &mut String, ids: Option<&[String]>, language: WritingLanguage) {
     match ids {
-        None | Some([]) => if empty { "none" } else { "无" }.to_string(),
-        Some(list) => format!("[{}]", list.join(", ")),
-    }
-}
-
-fn render_core_hook_cell(is_core: bool, language: WritingLanguage) -> String {
-    if language == WritingLanguage::En {
-        if is_core { "true" } else { "false" }.into()
-    } else if is_core {
-        "是".into()
-    } else {
-        "否".into()
-    }
-}
-
-fn render_half_life_cell(value: Option<u32>) -> String {
-    match value {
-        Some(v) if v > 0 => v.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn render_promoted_cell(value: Option<bool>, language: WritingLanguage) -> String {
-    match value {
-        None => String::new(),
-        Some(v) => {
-            if language == WritingLanguage::En {
-                if v { "true" } else { "false" }.into()
-            } else if v {
-                "是".into()
-            } else {
-                "否".into()
+        None | Some([]) => out.push_str(if language == WritingLanguage::En {
+            "none"
+        } else {
+            "无"
+        }),
+        Some(list) => {
+            out.push('[');
+            for (i, id) in list.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(id);
             }
+            out.push(']');
         }
     }
 }
@@ -164,52 +196,55 @@ pub fn render_chapter_summaries_projection(
     language: WritingLanguage,
 ) -> String {
     let en = language == WritingLanguage::En;
-    let title = if en {
-        "# Chapter Summaries"
-    } else {
-        "# 章节摘要"
-    };
     // R2/359 号：末尾增冲突强度/揭示强度两列；缺分（旧章/旧书）渲染空单元格。
-    let headers = if en {
-        [
-            "| Chapter | Title | Characters | Key Events | State Changes | Hook Activity | Mood | Chapter Type | Conflict | Reveal |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    } else {
-        [
-            "| 章节 | 标题 | 出场人物 | 关键事件 | 状态变化 | 伏笔动态 | 情绪基调 | 章节类型 | 冲突强度 | 揭示强度 |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    };
-
+    // 1775 号 0GC：表头静态串直接直写，消除 title/headers 中间绑定。
     let mut sorted: Vec<_> = state.rows.iter().collect();
     sorted.sort_by_key(|a| a.chapter);
 
-    let rows: Vec<String> = sorted
-        .iter()
-        .map(|s| {
-            let cells = [
-                s.chapter.to_string(),
-                s.title.clone(),
-                s.characters.clone(),
-                s.events.clone(),
-                s.state_changes.clone(),
-                s.hook_activity.clone(),
-                s.mood.clone(),
-                s.chapter_type.clone(),
-                s.conflict_level.map(|v| v.to_string()).unwrap_or_default(),
-                s.reveal_level.map(|v| v.to_string()).unwrap_or_default(),
-            ];
-            let escaped: Vec<String> = cells.iter().map(|c| escape_table_cell(c)).collect();
-            format!("| {} |", escaped.join(" | "))
-        })
-        .collect();
-
-    let mut out = vec![title.to_string(), String::new()];
-    out.extend(headers.iter().map(|s| s.to_string()));
-    out.extend(rows);
-    out.push(String::new());
-    out.join("\n")
+    let mut out = String::with_capacity(160 + sorted.len() * 176);
+    out.push_str(if en {
+        "# Chapter Summaries"
+    } else {
+        "# 章节摘要"
+    });
+    out.push_str("\n\n");
+    out.push_str(if en {
+        "| Chapter | Title | Characters | Key Events | State Changes | Hook Activity | Mood | Chapter Type | Conflict | Reveal |"
+    } else {
+        "| 章节 | 标题 | 出场人物 | 关键事件 | 状态变化 | 伏笔动态 | 情绪基调 | 章节类型 | 冲突强度 | 揭示强度 |"
+    });
+    out.push('\n');
+    // 分隔行 zh/en 同串（10 列横线）。
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for s in sorted {
+        out.push_str("\n| ");
+        let _ = write!(out, "{}", s.chapter);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.title);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.characters);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.events);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.state_changes);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.hook_activity);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.mood);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &s.chapter_type);
+        out.push_str(" | ");
+        if let Some(v) = s.conflict_level {
+            let _ = write!(out, "{}", v);
+        }
+        out.push_str(" | ");
+        if let Some(v) = s.reveal_level {
+            let _ = write!(out, "{}", v);
+        }
+        out.push_str(" |");
+    }
+    out.push('\n');
+    out
 }
 
 // ---- current state 投影 ----
@@ -264,36 +299,35 @@ pub fn render_current_state_projection(
             .then_with(|| a.object.cmp(&b.object))
     });
 
-    let mut lines: Vec<String> = vec![
-        title.into(),
-        String::new(),
-        format!("> {label_chapter}: {}", state.chapter),
-        String::new(),
-        header.into(),
-        "| --- | --- | --- | --- | --- | --- |".into(),
-    ];
+    // 1775 号 0GC：单缓冲直写（消除逐行 format! 与 3 次 to_string 中间分配）。
+    let mut out = String::with_capacity(200 + facts.len() * 128);
+    out.push_str(title);
+    out.push_str("\n\n> ");
+    out.push_str(label_chapter);
+    let _ = write!(out, ": {}", state.chapter);
+    out.push_str("\n\n");
+    out.push_str(header);
+    out.push_str("\n| --- | --- | --- | --- | --- | --- |");
     for fact in facts {
         // 失效章节列：活跃事实空单元格（未失效），失效行实值（消费点②）。
-        // 单 format! 直拼（分配预算基准 projections_current_state_100 在位：
-        // cells 数组+escaped Vec+join 的写法单次 1519 超预算 1412，直拼省掉
-        // 每行 4 次中间分配逼近 escape floor）。
-        lines.push(format!(
-            "| {} | {} | {} | {} | {} | {} |",
-            escape_table_cell(&fact.subject),
-            escape_table_cell(&fact.predicate),
-            escape_table_cell(&fact.object),
-            escape_table_cell(&fact.valid_from_chapter.to_string()),
-            escape_table_cell(
-                &fact
-                    .valid_until_chapter
-                    .map(|until| until.to_string())
-                    .unwrap_or_default(),
-            ),
-            escape_table_cell(&fact.source_chapter.to_string()),
-        ));
+        out.push_str("\n| ");
+        write_escaped_table_cell(&mut out, &fact.subject);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &fact.predicate);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &fact.object);
+        out.push_str(" | ");
+        let _ = write!(out, "{}", fact.valid_from_chapter);
+        out.push_str(" | ");
+        if let Some(until) = fact.valid_until_chapter {
+            let _ = write!(out, "{}", until);
+        }
+        out.push_str(" | ");
+        let _ = write!(out, "{}", fact.source_chapter);
+        out.push_str(" |");
     }
-    lines.push(String::new());
-    lines.join("\n")
+    out.push('\n');
+    out
 }
 
 #[cfg(test)]
@@ -492,6 +526,7 @@ mod tests {
 
     #[test]
     fn escape_table_cell_pipes() {
+        use crate::utils::markdown_table::escape_table_cell;
         assert_eq!(escape_table_cell("a|b"), "a\\|b");
         // 810 号：换行 → <br>（TS escapeTableCell 同款），单元格不得把表格行截断。
         assert_eq!(

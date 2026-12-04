@@ -961,20 +961,22 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("tool_registry/schemas_book_session_layer", 158), //         144  纯 CPU：schema 投影
     ("sse_parse/parse_full_stream", 408), //                      371  纯 CPU：事件构造
     ("sse_parse/push_chunked_64b", 536), //                       488  纯 CPU：跨块缓冲
-    ("story_markdown_render/render_hook_snapshot_100", 392), //   357  纯 CPU：渲染
-    ("story_markdown_render/resolve_timing_x100", 0), //           0  **应当零分配**
-    ("story_markdown_render/projections_hooks_100", 4_584), //  4_168  纯 CPU：投影渲染
-    ("story_markdown_render/projections_summaries_100", 2_321), // 2_110
-    ("story_markdown_render/projections_current_state_100", 1_412), // 1_284
-    ("export_artifact/build_epub_12x3000", 5_088), //           4_071  I/O：zip + 文件
+    // 1775 号 0GC：四项 story_markdown_render 投影/快照直写化后收紧预算
+    // （旧值 392/4584/2321/1412 → 新值 25/620/8/10，分配 −94%/−86%/−99.6%/−99.5%）。
+    ("story_markdown_render/render_hook_snapshot_100", 25), //      21  纯 CPU：渲染
+    ("story_markdown_render/resolve_timing_x100", 0),       //           0  **应当零分配**
+    ("story_markdown_render/projections_hooks_100", 620),   //     566  纯 CPU：投影渲染
+    ("story_markdown_render/projections_summaries_100", 8), //      2
+    ("story_markdown_render/projections_current_state_100", 10), // 7
+    ("export_artifact/build_epub_12x3000", 5_088),          //           4_071  I/O：zip + 文件
     ("backup_export/run_export_12ch", 1_162), //                   930  I/O：tar + gzip
-    ("read_chain/list_books", 812),  //                             650  I/O：全量路由读链
-    ("read_chain/book_detail", 1_311), //                        1_049
-    ("read_chain/read_chapter", 188), //                          151
-    ("read_chain/chapter_workspace", 472), //                     378
-    ("read_chain/truth_list", 197),  //                            158
-    ("read_chain/list_genres", 1_091), //                         873
-    ("read_chain/analytics", 477),   //                             382
+    ("read_chain/list_books", 812),           //                             650  I/O：全量路由读链
+    ("read_chain/book_detail", 1_311),        //                        1_049
+    ("read_chain/read_chapter", 188),         //                          151
+    ("read_chain/chapter_workspace", 472),    //                     378
+    ("read_chain/truth_list", 197),           //                            158
+    ("read_chain/list_genres", 1_091),        //                         873
+    ("read_chain/analytics", 477),            //                             382
     // 冷路径：整本书分词建投影，本就该分配。
     ("book_search/cold_300ch", 316_708), //                  253_367  I/O + 分词
     // 热路径：内容未变 → 不再分词（此前 254_279 次 / 32MB，与冷路径只差一次落库；

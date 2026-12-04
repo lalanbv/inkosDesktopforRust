@@ -40,6 +40,53 @@ pub fn escape_table_cell(value: &str) -> String {
         .to_string()
 }
 
+/// [`escape_table_cell`] 的零分配直写形态（1775 号）：把转义后的单元格追加到
+/// 既有缓冲区（trim 语义与转义序列逐字节一致，常见无转义单元格只做一次字节
+/// 扫描 + trim 计算，零堆分配）。落盘投影渲染热路径一律走本形态。
+pub fn write_escaped_table_cell(out: &mut String, value: &str) {
+    let trimmed = value.trim();
+    let mut needs_escape = false;
+    for &b in trimmed.as_bytes() {
+        if b == b'|' || b == b'\n' || b == b'\r' {
+            needs_escape = true;
+            break;
+        }
+    }
+    if !needs_escape {
+        out.push_str(trimmed);
+        return;
+    }
+    // 逐字符直写：`|`→`\|`、`\r\n`→`<br>`（`\r` 不后随 `\n` 单独处理同 `escape_table_cell`）。
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'|' => {
+                out.push_str("\\|");
+                i += 1;
+            }
+            b'\r' if i + 1 < bytes.len() && bytes[i + 1] == b'\n' => {
+                out.push_str("<br>");
+                i += 2;
+            }
+            b'\n' | b'\r' => {
+                out.push_str("<br>");
+                i += 1;
+            }
+            _ => {
+                // 非 ASCII 按字节起点找到 UTF-8 字符边界整字符写入。
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                    i += 1;
+                }
+                out.push_str(&trimmed[start..i]);
+            }
+        }
+    }
+}
+
 /// 解析：单元格回读还原（`<br>` 三形态 → 换行、`\|` → `|`）。
 pub fn restore_table_cell(cell: &str) -> String {
     restore_br_re().replace_all(cell, "\n").replace("\\|", "|")
@@ -72,6 +119,30 @@ mod tests {
         assert_eq!(escape_table_cell("既有。\n依据。"), "既有。<br>依据。");
         assert_eq!(escape_table_cell("a\r\nb"), "a<br>b");
         assert_eq!(escape_table_cell("  x  "), "x");
+    }
+
+    #[test]
+    fn write_escaped_matches_escape_byte_for_byte() {
+        for value in [
+            "a|b",
+            "既有。\n依据。",
+            "a\r\nb",
+            "  x  ",
+            "  ",
+            "\r",
+            "plain 中文，无转义",
+            "多|段|竖线\n混合\r\n形态",
+            "emoji 🎭|tail",
+        ] {
+            let mut direct = String::new();
+            write_escaped_table_cell(&mut direct, value);
+            assert_eq!(direct, escape_table_cell(value), "case: {value:?}");
+        }
+        // 空缓冲复用（直写形态的调用序）：" c " 经 trim 后为 "c"。
+        let mut reused = String::from("pre");
+        write_escaped_table_cell(&mut reused, "a|b");
+        write_escaped_table_cell(&mut reused, " c ");
+        assert_eq!(reused, "prea\\|bc");
     }
 
     #[test]

@@ -15,6 +15,7 @@
 //! 的多形态（7/8/11/12/13 列）行解析均为 load-bearing，state-bootstrap 直接消费产出填充持久化状态。
 
 use regex::Regex;
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use crate::models::runtime_state::{HookRecord, HookStatus};
@@ -202,10 +203,9 @@ pub fn parse_markdown_table_rows(markdown: &str) -> Vec<Vec<String>> {
 }
 
 // 811/812 号：拆分感知转义 + 单元格回读还原；816 号收敛到 utils::markdown_table 单一真源
-//（与渲染侧 escape_table_cell 成对，TS utils/markdown-table.ts 同集）。
-use crate::utils::markdown_table::{
-    escape_table_cell, restore_table_cell, split_table_row_escaped,
-};
+//（与渲染侧 write_escaped_table_cell 成对，TS utils/markdown-table.ts 同集）。
+// 1775 号 0GC：渲染侧改直写形态后，escape_table_cell 仅测试模块消费。
+use crate::utils::markdown_table::{restore_table_cell, split_table_row_escaped};
 
 /// 解析章节摘要 markdown 表格 → [`StoredSummary`] 列表。
 /// 对齐 TS `parseChapterSummariesMarkdown`：首列须为纯数字（章节号）。
@@ -377,8 +377,24 @@ pub fn render_hook_snapshot(
         out.push_str(" | ");
         push_escaped_cell(&mut out, localize_hook_payoff_timing(timing, language));
         out.push_str(" | ");
-        let depends = render_depends_on_cell(hook.depends_on.as_deref(), language);
-        push_escaped_cell(&mut out, &depends);
+        // 1775 号 0GC：四格改为零分配直写（原 4 个 helper 各返 String 分配一次）。
+        let depends_empty = hook.depends_on.as_ref().is_none_or(|ids| ids.is_empty());
+        if depends_empty {
+            push_escaped_cell(&mut out, if en { "none" } else { "无" });
+        } else {
+            let ids = hook.depends_on.as_deref().unwrap_or_default();
+            let mut depends =
+                String::with_capacity(ids.iter().map(String::len).sum::<usize>() + 2 * ids.len());
+            depends.push('[');
+            for (i, id) in ids.iter().enumerate() {
+                if i > 0 {
+                    depends.push_str(", ");
+                }
+                depends.push_str(id);
+            }
+            depends.push(']');
+            push_escaped_cell(&mut out, &depends);
+        }
         out.push_str(" | ");
         push_escaped_cell(
             &mut out,
@@ -387,13 +403,43 @@ pub fn render_hook_snapshot(
         out.push_str(" | ");
         push_escaped_cell(
             &mut out,
-            &render_core_hook_cell(hook.core_hook == Some(true), language),
+            if hook.core_hook == Some(true) {
+                if en {
+                    "true"
+                } else {
+                    "是"
+                }
+            } else if en {
+                "false"
+            } else {
+                "否"
+            },
         );
         out.push_str(" | ");
-        let half_life = render_half_life_cell(hook.half_life_chapters);
-        push_escaped_cell(&mut out, &half_life);
+        match hook.half_life_chapters {
+            Some(v) if v > 0 => {
+                let _ = write!(out, "{}", v);
+            }
+            _ => {}
+        }
         out.push_str(" | ");
-        push_escaped_cell(&mut out, &render_promoted_cell(hook.promoted, language));
+        match hook.promoted {
+            None => {}
+            Some(v) => push_escaped_cell(
+                &mut out,
+                if en {
+                    if v {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                } else if v {
+                    "是"
+                } else {
+                    "否"
+                },
+            ),
+        }
         out.push_str(" | ");
         push_escaped_cell(&mut out, &hook.notes);
         out.push_str(" | ");
@@ -404,6 +450,62 @@ pub fn render_hook_snapshot(
                 .map(crate::utils::hook_kind::hook_kind_id)
                 .unwrap_or_default(),
         );
+        out.push_str(" |");
+    }
+    out
+}
+
+/// 渲染章节摘要快照表（空表 → `- none`）。
+///
+/// 对齐 TS `renderSummarySnapshot`：10 列固定表头（zh/en 双语，R2/358 号起
+/// 增冲突强度/揭示强度两列），单元格 `escapeTableCell`（`|` 转义 + trim），
+/// 无标题行、无尾随空行。缺分渲染空单元格，保持旧表消费者无感。
+/// 1775 号 0GC：`escape_table_cell` 直写形态（消除 10 格 to_string/clone +
+/// escaped Vec + join 中间分配），转义面与 [`escape_table_cell`] 单源一致。
+pub fn render_summary_snapshot(
+    summaries: &[StoredSummary],
+    language: crate::utils::language::WritingLanguage,
+) -> String {
+    use crate::utils::markdown_table::write_escaped_table_cell;
+
+    if summaries.is_empty() {
+        return "- none".to_string();
+    }
+
+    let en = language == crate::utils::language::WritingLanguage::En;
+    let mut out = String::with_capacity(280 + summaries.len() * 176);
+    out.push_str(if en {
+        "| chapter | title | characters | events | stateChanges | hookActivity | mood | chapterType | conflict | reveal |"
+    } else {
+        "| 章节 | 标题 | 出场人物 | 关键事件 | 状态变化 | 伏笔动态 | 情绪基调 | 章节类型 | 冲突强度 | 揭示强度 |"
+    });
+    out.push('\n');
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for summary in summaries {
+        out.push_str("\n| ");
+        let _ = write!(out, "{}", summary.chapter);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.title);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.characters);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.events);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.state_changes);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.hook_activity);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.mood);
+        out.push_str(" | ");
+        write_escaped_table_cell(&mut out, &summary.chapter_type);
+        out.push_str(" | ");
+        if let Some(v) = summary.conflict_level {
+            let _ = write!(out, "{}", v);
+        }
+        out.push_str(" | ");
+        if let Some(v) = summary.reveal_level {
+            let _ = write!(out, "{}", v);
+        }
         out.push_str(" |");
     }
     out
@@ -420,107 +522,9 @@ fn hook_payoff_timing_str(t: crate::models::runtime_state::HookPayoffTiming) -> 
     }
 }
 
-/// 渲染章节摘要快照表（空表 → `- none`）。
-///
-/// 对齐 TS `renderSummarySnapshot`：10 列固定表头（zh/en 双语，R2/358 号起
-/// 增冲突强度/揭示强度两列），单元格 `escapeTableCell`（`|` 转义 + trim），
-/// 无标题行、无尾随空行。缺分渲染空单元格，保持旧表消费者无感。
-pub fn render_summary_snapshot(
-    summaries: &[StoredSummary],
-    language: crate::utils::language::WritingLanguage,
-) -> String {
-    if summaries.is_empty() {
-        return "- none".to_string();
-    }
-
-    let en = language == crate::utils::language::WritingLanguage::En;
-    let headers: [&str; 2] = if en {
-        [
-            "| chapter | title | characters | events | stateChanges | hookActivity | mood | chapterType | conflict | reveal |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    } else {
-        [
-            "| 章节 | 标题 | 出场人物 | 关键事件 | 状态变化 | 伏笔动态 | 情绪基调 | 章节类型 | 冲突强度 | 揭示强度 |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    };
-
-    let mut lines: Vec<String> = headers.iter().map(|s| s.to_string()).collect();
-    for summary in summaries {
-        let cells = [
-            summary.chapter.to_string(),
-            summary.title.clone(),
-            summary.characters.clone(),
-            summary.events.clone(),
-            summary.state_changes.clone(),
-            summary.hook_activity.clone(),
-            summary.mood.clone(),
-            summary.chapter_type.clone(),
-            summary
-                .conflict_level
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-            summary
-                .reveal_level
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        ];
-        let escaped: Vec<String> = cells.iter().map(|c| escape_table_cell(c)).collect();
-        lines.push(format!("| {} |", escaped.join(" | ")));
-    }
-    lines.join("\n")
-}
-
-fn render_depends_on_cell(
-    ids: Option<&[String]>,
-    language: crate::utils::language::WritingLanguage,
-) -> String {
-    let empty = ids.map(|v| v.is_empty()).unwrap_or(true);
-    if empty {
-        return if language == crate::utils::language::WritingLanguage::En {
-            "none".to_string()
-        } else {
-            "无".to_string()
-        };
-    }
-    format!("[{}]", ids.unwrap().join(", "))
-}
-
-fn render_core_hook_cell(
-    is_core: bool,
-    language: crate::utils::language::WritingLanguage,
-) -> String {
-    if language == crate::utils::language::WritingLanguage::En {
-        return if is_core { "true" } else { "false" }.to_string();
-    }
-    if is_core { "是" } else { "否" }.to_string()
-}
-
-fn render_half_life_cell(value: Option<u32>) -> String {
-    match value {
-        Some(v) if v > 0 => v.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn render_promoted_cell(
-    value: Option<bool>,
-    language: crate::utils::language::WritingLanguage,
-) -> String {
-    match value {
-        None => String::new(),
-        Some(v) => {
-            if language == crate::utils::language::WritingLanguage::En {
-                v.to_string()
-            } else if v {
-                "是".to_string()
-            } else {
-                "否".to_string()
-            }
-        }
-    }
-}
+// 1775 号 0GC：render_depends_on_cell / render_core_hook_cell / render_half_life_cell /
+// render_promoted_cell 四个返 String 的 helper 随快照直写化退役（语义并入
+// render_hook_snapshot 行内直写，与 projections.rs 同族）。
 
 // 表格单元格转义（fork 格式台账/摘要渲染）：812 号补换行→<br>；816 号起走
 // utils::markdown_table::escape_table_cell 单一真源（见上方 use）。
