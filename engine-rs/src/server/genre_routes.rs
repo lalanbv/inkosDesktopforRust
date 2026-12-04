@@ -98,10 +98,26 @@ fn build_genre_frontmatter(p: &Value, name: &Value, id: &Value, body: &str) -> S
 
 // ── GET /api/v1/genres ───────────────────────────────────────────
 
+/// `GET /api/v1/genres` 响应体（1782 号 0GC）：typed 直序列化——此前外层
+/// `json!` + 逐条目 `json!` Value 树物化、axum 再序列化（双重序列化）；
+/// 字段按声明序（与旧 BTreeMap 键序一致，解析面语义恒等）。
+#[derive(serde::Serialize)]
+struct GenreEntryResponse {
+    id: String,
+    language: String,
+    name: String,
+    source: GenreSource,
+}
+
+#[derive(serde::Serialize)]
+struct GenreListResponse {
+    genres: Vec<GenreEntryResponse>,
+}
+
 pub async fn list_genres(State(runtime): State<BooksRuntime>) -> impl IntoResponse {
     let infos =
         list_available_genres(runtime.state.project_root(), &runtime.builtin_genres_dir).await;
-    let mut genres: Vec<Value> = Vec::with_capacity(infos.len());
+    let mut genres: Vec<GenreEntryResponse> = Vec::with_capacity(infos.len());
     for info in &infos {
         // TS：readGenreProfile 失败（catch）→ language "zh"；
         // `profile.language ?? "zh"` 仅对 null/undefined 回退（空串保持）。
@@ -139,14 +155,14 @@ pub async fn list_genres(State(runtime): State<BooksRuntime>) -> impl IntoRespon
                 }
             }
         };
-        genres.push(json!({
-            "id": info.id,
-            "name": info.name,
-            "source": info.source,
-            "language": language,
-        }));
+        genres.push(GenreEntryResponse {
+            id: info.id.clone(),
+            language,
+            name: info.name.clone(),
+            source: info.source,
+        });
     }
-    (StatusCode::OK, Json(json!({ "genres": genres })))
+    (StatusCode::OK, Json(GenreListResponse { genres }))
 }
 
 // ── GET /api/v1/genres/:id ───────────────────────────────────────

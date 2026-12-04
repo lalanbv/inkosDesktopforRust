@@ -979,13 +979,16 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // 1780 号 0GC：book_detail 融合读消除同文件双轨（load_chapter_index 与
     // durable 链各自读取+解析同一份 index.json）后收紧（680→440；融合实测
     // 429，回退双调用形态 447 越线）。
-    ("read_chain/book_detail", 440),       //                    429
-    ("read_chain/read_chapter", 188),      //                          151
-    ("read_chain/chapter_workspace", 472), //                     378
+    ("read_chain/book_detail", 440),  //                    429
+    ("read_chain/read_chapter", 188), //                          151
+    // 1782 号 0GC：chapter_workspace/list_genres 双重序列化消除（json! Value
+    // 树物化→typed 直序列化）后收紧（workspace 472→382 实测 378、json! 形态
+    // 384 越线；list_genres 560→480 实测 468、json! 形态 487 越线）。
+    ("read_chain/chapter_workspace", 382), //                     378
     ("read_chain/truth_list", 197),        //                            158
     // 1776 号 0GC：list_genres 二次读+二次解析消除（扫描期捕获 language）后收紧
     // （1091→560；实测 487，−44.7% 分配 / −29.5% 耗时）。
-    ("read_chain/list_genres", 560), //                         487
+    ("read_chain/list_genres", 480), //                         468
     ("read_chain/analytics", 430),   //                             376
     // 冷路径：整本书分词建投影，本就该分配。
     // 1777 号 0GC：local_search 流式单遍重构后收紧（cold 316,708→262,000 /

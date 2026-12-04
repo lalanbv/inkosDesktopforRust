@@ -776,16 +776,43 @@ fn internal_error(message: impl std::fmt::Display) -> (StatusCode, Json<Value>) 
 
 // ── GET /api/v1/books/:id/chapters/:num/workspace ────────────────
 
+/// `GET /books/:id/chapters/:num/workspace` 响应体（1782 号 0GC）：typed 直序列化
+/// ——此前外层 `json!` + 逐版本 `json!` 双层 Value 树物化、axum 再序列化（双重
+/// 序列化）；字段按声明序（与旧 BTreeMap 键序一致）。
+#[derive(serde::Serialize)]
+struct WorkspaceVersionEntry {
+    #[serde(rename = "chapterNumber")]
+    chapter_number: u32,
+    #[serde(rename = "characterCount")]
+    character_count: usize,
+    #[serde(rename = "createdAt")]
+    created_at: String,
+    id: String,
+    source: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct ChapterWorkspaceResponse {
+    brief: String,
+    #[serde(rename = "canDelete")]
+    can_delete: bool,
+    #[serde(rename = "chapterNumber")]
+    chapter_number: u32,
+    plan: Option<String>,
+    versions: Vec<WorkspaceVersionEntry>,
+}
+
 pub async fn chapter_workspace(
     State(runtime): State<BooksRuntime>,
     Path((book_id, chapter)): Path<(String, String)>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     // TS parseInt + Number.isInteger + num >= 1 → 400。
     let Some(number) = ts_parse_int(&chapter).filter(|n| *n >= 1) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Invalid chapter number" })),
-        );
+        )
+            .into_response();
     };
     let number = number as u32;
     let store = FsStateStore;
@@ -795,41 +822,40 @@ pub async fn chapter_workspace(
         .to_string_lossy()
         .into_owned();
     let Ok(brief) = read_chapter_user_brief(&store, &book_dir, number).await else {
-        return internal_error("workspace brief read failed");
+        return internal_error("workspace brief read failed").into_response();
     };
     let Ok(plan) = read_chapter_plan_document(&store, &book_dir, number).await else {
-        return internal_error("workspace plan read failed");
+        return internal_error("workspace plan read failed").into_response();
     };
     let Ok(versions) = list_chapter_versions(&store, &book_dir, number).await else {
-        return internal_error("workspace versions read failed");
+        return internal_error("workspace versions read failed").into_response();
     };
     let index = match runtime.state.load_chapter_index(&book_id).await {
         Ok(index) => index,
-        Err(error) => return internal_error(error),
+        Err(error) => return internal_error(error).into_response(),
     };
     let latest = index.iter().map(|m| m.number).max().unwrap_or(0);
-    let versions: Vec<Value> = versions
+    let entries = versions
         .iter()
-        .map(|v| {
-            json!({
-                "id": v.id,
-                "chapterNumber": v.chapter_number,
-                "source": v.source.as_id_segment(),
-                "createdAt": v.created_at,
-                "characterCount": v.character_count,
-            })
+        .map(|v| WorkspaceVersionEntry {
+            chapter_number: v.chapter_number,
+            character_count: v.character_count,
+            created_at: v.created_at.clone(),
+            id: v.id.clone(),
+            source: v.source.as_id_segment(),
         })
         .collect();
     (
         StatusCode::OK,
-        Json(json!({
-            "chapterNumber": number,
-            "brief": brief,
-            "plan": plan,
-            "versions": versions,
-            "canDelete": number == latest,
-        })),
+        Json(ChapterWorkspaceResponse {
+            brief,
+            can_delete: number == latest,
+            chapter_number: number,
+            plan,
+            versions: entries,
+        }),
     )
+        .into_response()
 }
 
 // ── PUT /api/v1/books/:id/chapters/:num/workspace/brief ──────────
