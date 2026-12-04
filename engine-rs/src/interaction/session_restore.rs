@@ -8,6 +8,7 @@
 //! pi-agent 块模型的适配层——Rust agent loop 为 OpenAI 文本形态，历史本就
 //! text-only，无需该层（偏差备案见 68 号记录）。
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -23,12 +24,30 @@ fn is_object(value: &Value) -> bool {
     value.is_object()
 }
 
-fn content_blocks(message: &Value) -> Vec<&Value> {
+/// 零分配借用消息 `content` 块切片（1774 号：原返 `Vec<&Value>` 每条助手消息分配 3 次）。
+fn content_blocks(message: &Value) -> &[Value] {
     message
         .get("content")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().collect())
-        .unwrap_or_default()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// 零分配检查正文内容 trim 后是否非空（等价 `!text_from_content(c).trim().is_empty()`）。
+fn has_non_empty_text(content: &Value) -> bool {
+    if let Some(text) = content.as_str() {
+        return !text.trim().is_empty();
+    }
+    let Some(blocks) = content.as_array() else {
+        return false;
+    };
+    blocks.iter().any(|block| {
+        block.get("type").and_then(Value::as_str) == Some("text")
+            && block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+    })
 }
 
 fn text_from_content(content: &Value) -> String {
@@ -38,32 +57,124 @@ fn text_from_content(content: &Value) -> String {
     let Some(blocks) = content.as_array() else {
         return String::new();
     };
-    blocks
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .collect()
+    let mut total_len = 0usize;
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                total_len += text.len();
+            }
+        }
+    }
+    if total_len == 0 {
+        return String::new();
+    }
+    let mut out = String::with_capacity(total_len);
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                out.push_str(text);
+            }
+        }
+    }
+    out
+}
+
+/// 单次分配提取并 trim 正文（避免 `text_from_content().trim().to_string()` 双重分配）。
+fn text_from_content_trimmed(content: &Value) -> String {
+    if let Some(text) = content.as_str() {
+        let trimmed = text.trim();
+        return if trimmed.is_empty() {
+            String::new()
+        } else {
+            trimmed.to_string()
+        };
+    }
+    let Some(blocks) = content.as_array() else {
+        return String::new();
+    };
+    let mut count = 0usize;
+    let mut first: Option<&str> = None;
+    let mut total_len = 0usize;
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                if count == 0 {
+                    first = Some(text);
+                }
+                count += 1;
+                total_len += text.len();
+            }
+        }
+    }
+    if total_len == 0 {
+        return String::new();
+    }
+    if count == 1 {
+        let trimmed = first.unwrap_or("").trim();
+        return if trimmed.is_empty() {
+            String::new()
+        } else {
+            trimmed.to_string()
+        };
+    }
+    let mut out = String::with_capacity(total_len);
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                out.push_str(text);
+            }
+        }
+    }
+    let trimmed_end = out.trim_end().len();
+    out.truncate(trimmed_end);
+    let leading = out.len() - out.trim_start().len();
+    if leading > 0 {
+        out.drain(..leading);
+    }
+    out
 }
 
 fn thinking_from_content(content: &Value) -> Option<String> {
     let blocks = content.as_array()?;
-    let value: String = blocks
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("thinking"))
-        .filter_map(|block| block.get("thinking").and_then(Value::as_str))
-        .collect();
-    (!value.is_empty()).then_some(value)
+    let mut total_len = 0usize;
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("thinking") {
+            if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                total_len += text.len();
+            }
+        }
+    }
+    if total_len == 0 {
+        return None;
+    }
+    let mut out = String::with_capacity(total_len);
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("thinking") {
+            if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                out.push_str(text);
+            }
+        }
+    }
+    Some(out)
 }
 
-fn join_thinking(parts: Vec<Option<String>>) -> Option<String> {
-    let values: Vec<String> = parts
-        .into_iter()
-        .filter_map(|part| {
-            let trimmed = part?.trim().to_string();
-            (!trimmed.is_empty()).then_some(trimmed)
-        })
-        .collect();
-    (!values.is_empty()).then(|| values.join("\n\n---\n\n"))
+/// 零中间 Vec 拼接思考段落（1774 号：消除原 `pending_thinking.clone()` + `Vec<String>` + 逐项 `.trim().to_string()`）。
+fn join_thinking_strs<'a>(parts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut out: Option<String> = None;
+    for part in parts {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match out.as_mut() {
+            None => out = Some(trimmed.to_string()),
+            Some(buf) => {
+                buf.push_str("\n\n---\n\n");
+                buf.push_str(trimmed);
+            }
+        }
+    }
+    out
 }
 
 fn has_tool_call_content(message: &Value) -> bool {
@@ -99,19 +210,36 @@ fn user_input_content(user_input: &Value) -> String {
     } else {
         "附件："
     };
-    let mut lines = vec![text.to_string(), String::new(), label.to_string()];
-    if let Some(attachments) = user_input.get("attachments").and_then(Value::as_array) {
+    let attachments = user_input.get("attachments").and_then(Value::as_array);
+    let extra_len: usize = attachments
+        .map(|items| {
+            items
+                .iter()
+                .map(|a| {
+                    3 + a
+                        .get("filename")
+                        .and_then(Value::as_str)
+                        .map_or(0, str::len)
+                })
+                .sum()
+        })
+        .unwrap_or(0);
+    let mut out = String::with_capacity(text.len() + 2 + label.len() + extra_len);
+    out.push_str(text);
+    out.push_str("\n\n");
+    out.push_str(label);
+    if let Some(attachments) = attachments {
         for attachment in attachments {
-            lines.push(format!(
-                "- {}",
+            out.push_str("\n- ");
+            out.push_str(
                 attachment
                     .get("filename")
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-            ));
+                    .unwrap_or_default(),
+            );
         }
     }
-    lines.join("\n")
+    out
 }
 
 /// message 事件（宽松引用形态——借用事件字段）。
@@ -170,44 +298,47 @@ pub fn committed_message_events<'e>(
     events: &[&'e TranscriptEvent],
     session_kind: Option<&str>,
 ) -> Vec<&'e TranscriptEvent> {
-    let request_kinds: HashMap<&'e str, Option<&'e str>> = events
-        .iter()
-        .copied()
-        .filter_map(|event| match event {
-            TranscriptEvent::RequestStarted {
-                request_id,
-                session_kind,
-                ..
-            } => Some((request_id.as_str(), session_kind.map(|k| k.as_str()))),
-            _ => None,
-        })
-        .collect();
-    let committed: HashSet<&'e str> = events
-        .iter()
-        .copied()
-        .filter_map(|event| match event {
-            TranscriptEvent::RequestCommitted { request_id, .. } => Some(request_id.as_str()),
-            _ => None,
-        })
-        .filter(|request_id| {
-            match session_kind.zip(request_kinds.get(request_id).copied().flatten()) {
+    // 1774 号：session_kind 为 None（会话读面 99% 场景）时跳过构建 request_kinds HashMap。
+    let request_kinds: HashMap<&'e str, Option<&'e str>> = if session_kind.is_some() {
+        events
+            .iter()
+            .copied()
+            .filter_map(|event| match event {
+                TranscriptEvent::RequestStarted {
+                    request_id,
+                    session_kind,
+                    ..
+                } => Some((request_id.as_str(), session_kind.map(|k| k.as_str()))),
+                _ => None,
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut committed: HashSet<&'e str> = HashSet::with_capacity(events.len() / 5 + 1);
+    for event in events.iter().copied() {
+        if let TranscriptEvent::RequestCommitted { request_id, .. } = event {
+            let id = request_id.as_str();
+            let matches = match session_kind.zip(request_kinds.get(id).copied().flatten()) {
                 // 请求未声明 kind（legacy）→ 视为匹配任意过滤 kind
                 None => true,
                 Some((kind, event_kind)) => event_kind == kind,
+            };
+            if matches {
+                committed.insert(id);
             }
-        })
-        .collect();
-    let mut messages: Vec<&'e TranscriptEvent> = events
-        .iter()
-        .copied()
-        .filter(|event| {
-            matches!(event, TranscriptEvent::Message { .. })
-                && event
-                    .message_request_id()
-                    .map(|id| committed.contains(id))
-                    .unwrap_or(false)
-        })
-        .collect();
+        }
+    }
+    let mut messages: Vec<&'e TranscriptEvent> = Vec::with_capacity(events.len() / 2 + 1);
+    for event in events.iter().copied() {
+        if matches!(event, TranscriptEvent::Message { .. })
+            && event
+                .message_request_id()
+                .is_some_and(|id| committed.contains(id))
+        {
+            messages.push(event);
+        }
+    }
     messages.sort_by_key(|event| event.seq());
     messages
 }
@@ -266,53 +397,54 @@ fn tool_label(tool: &str) -> &str {
 
 const EXPIRED_SKILL_RESULT_TEXT: &str = "Skill instructions expired after their original turn.";
 
-/// 调用配对表的行：id 与工具名借用事件里的串（1671 号：此前每条调用复制两个
-/// String，配对表的键再复制两个）。
+/// 调用配对表的行：id 与工具名借用事件里的串；args 优先 `Cow::Borrowed` 零拷贝借用
+/// 事件内 `Value::Object`（1774 号：免去入表时整棵 JSON 对象深克隆，仅在配对产出时拷贝）。
 struct RestoredToolCall<'a> {
     #[allow(dead_code)]
     id: &'a str,
     tool: &'a str,
-    args: Option<Value>,
+    args: Option<Cow<'a, Value>>,
     timestamp: u64,
 }
 
-fn object_args(value: Option<&Value>) -> Option<Value> {
+fn object_args<'a>(value: Option<&'a Value>) -> Option<Cow<'a, Value>> {
     let value = value?;
     if value.is_object() {
-        return Some(value.clone());
+        return Some(Cow::Borrowed(value));
     }
     let text = value.as_str()?;
     if text.trim().is_empty() {
         return None;
     }
     let parsed: Value = serde_json::from_str(text).ok()?;
-    parsed.is_object().then_some(parsed)
+    parsed.is_object().then_some(Cow::Owned(parsed))
 }
 
 /// `messageEventsToInteractionMessages`：工具执行卡聚合 + thinking 合并 + play 卡独立。
 pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]) -> Vec<Value> {
-    let mut messages: Vec<Value> = Vec::new();
-    // 调用配对表：键与行内字符串都借用事件（请求 id + 调用 id → 调用块）。
+    let mut messages: Vec<Value> = Vec::with_capacity(events.len() / 2 + 1);
+    // 调用配对表：键与行内字符串/对象均借用事件（请求 id + 调用 id → 调用块）。
     let mut tool_calls: HashMap<(&'a str, &'a str), RestoredToolCall<'a>> = HashMap::new();
-    // use_skill 调用轮的 thinking 不还原（restore.ts requestIdsUsingSkill）
-    let skill_request_ids: HashSet<&'a str> = events
-        .iter()
-        .copied()
-        .filter_map(|event| {
-            let reference = as_message_ref(event)?;
-            if reference.role != "assistant" {
-                return None;
-            }
-            let uses_skill = content_blocks(reference.message).iter().any(|block| {
-                block.get("type").and_then(Value::as_str) == Some("toolCall")
-                    && block.get("name").and_then(Value::as_str) == Some("use_skill")
-            });
-            uses_skill.then_some(reference.request_id)
-        })
-        .collect();
+    // use_skill 调用轮的 thinking 不还原（restore.ts requestIdsUsingSkill）；
+    // 1774 号：无 use_skill 时 HashSet 保持 0 容量零堆分配。
+    let mut skill_request_ids: HashSet<&'a str> = HashSet::new();
+    for event in events.iter().copied() {
+        let Some(reference) = as_message_ref(event) else {
+            continue;
+        };
+        if reference.role != "assistant" {
+            continue;
+        }
+        if content_blocks(reference.message).iter().any(|block| {
+            block.get("type").and_then(Value::as_str) == Some("toolCall")
+                && block.get("name").and_then(Value::as_str) == Some("use_skill")
+        }) {
+            skill_request_ids.insert(reference.request_id);
+        }
+    }
 
     let mut pending_tool_executions: Vec<Value> = Vec::new();
-    let mut pending_thinking: Vec<Option<String>> = Vec::new();
+    let mut pending_thinking: Vec<String> = Vec::new();
     let mut active_request_id: Option<&str> = None;
 
     // 独立卡判定：fork 写入的互动叙事工具（play_* 完成）与 2.0 写入的沉浸场景
@@ -369,16 +501,15 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
                 );
             }
 
-            let is_skill_request = skill_request_ids.contains(reference.request_id);
+            let is_skill_request =
+                !skill_request_ids.is_empty() && skill_request_ids.contains(reference.request_id);
+            let msg_content = reference.message.get("content").unwrap_or(&Value::Null);
             let current_thinking = if is_skill_request {
                 None
             } else {
-                thinking_from_content(reference.message.get("content").unwrap_or(&Value::Null))
+                thinking_from_content(msg_content)
             };
-            let current_text =
-                text_from_content(reference.message.get("content").unwrap_or(&Value::Null))
-                    .trim()
-                    .to_string();
+            let has_text = has_non_empty_text(msg_content);
             let legacy_tool_executions = reference.legacy_tool_executions;
             let has_legacy_display = current_thinking.is_some()
                 || reference.completion.is_some()
@@ -388,7 +519,7 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
                     .unwrap_or(false);
             if !pending_tool_executions.is_empty()
                 && !has_completed_play_tool(&pending_tool_executions)
-                && current_text.is_empty()
+                && !has_text
                 && current_thinking.is_none()
                 && !has_tool_call_content(reference.message)
                 && !has_legacy_display
@@ -403,25 +534,36 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
                 .completion
                 .and_then(|completion| completion.get("message"))
                 .and_then(Value::as_str);
-            let raw_text = completion_message.map(str::to_string).unwrap_or_else(|| {
-                text_from_content(reference.message.get("content").unwrap_or(&Value::Null))
-            });
             let suppress_text = has_completed_play_tool(&pending_tool_executions);
-            let content = match completion_message {
-                Some(message) => message.to_string(),
-                None if suppress_text => String::new(),
-                None => raw_text.clone(),
-            };
-            let thinking = if is_skill_request {
+            // 1774 号：单次提取正文并直接移入目标（content 或 suppressed thinking），零 clone。
+            let (content, suppressed_text): (String, Option<Cow<'_, str>>) =
+                match completion_message {
+                    Some(message) => (
+                        message.to_string(),
+                        suppress_text.then_some(Cow::Borrowed(message)),
+                    ),
+                    None if suppress_text => (
+                        String::new(),
+                        Some(Cow::Owned(text_from_content(msg_content))),
+                    ),
+                    None => (text_from_content(msg_content), None),
+                };
+            let thinking = if is_skill_request
+                || (pending_thinking.is_empty()
+                    && current_thinking.is_none()
+                    && reference.legacy_thinking.is_none()
+                    && suppressed_text.is_none())
+            {
                 None
             } else {
-                let mut parts = pending_thinking.clone();
-                parts.push(current_thinking.clone());
-                parts.push(reference.legacy_thinking.map(str::to_string));
-                if suppress_text {
-                    parts.push(Some(raw_text.clone()));
-                }
-                join_thinking(parts)
+                join_thinking_strs(
+                    pending_thinking
+                        .iter()
+                        .map(String::as_str)
+                        .chain(current_thinking.as_deref())
+                        .chain(reference.legacy_thinking)
+                        .chain(suppressed_text.as_deref()),
+                )
             };
             // 工具卡直接移入消息（1671 号：此前先 clone 一份、`json!` 再深克隆
             // 一份）。能走到这里的分支里 pending 非空 ⇔ 消息必然发出（下方两处早退
@@ -436,8 +578,10 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
                 .map(|t| !t.is_empty())
                 .unwrap_or(false);
             if content.is_empty() && thinking.is_none() && !has_tools {
-                if has_tool_call_content(reference.message) && current_thinking.is_some() {
-                    pending_thinking.push(current_thinking);
+                if has_tool_call_content(reference.message) {
+                    if let Some(thought) = current_thinking {
+                        pending_thinking.push(thought);
+                    }
                 }
                 continue;
             }
@@ -446,9 +590,9 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
             }
             // 消息对象手工装配：正文 / 思考 / 工具卡移入，不经 `json!` 克隆。
             let mut message = serde_json::Map::new();
-            message.insert("role".into(), json!("assistant"));
+            message.insert("role".into(), Value::String("assistant".into()));
             message.insert("content".into(), Value::String(content));
-            message.insert("timestamp".into(), json!(reference.timestamp));
+            message.insert("timestamp".into(), Value::from(reference.timestamp));
             let obj = &mut message;
             if let Some(thinking) = thinking {
                 obj.insert("thinking".into(), Value::String(thinking));
@@ -492,44 +636,40 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
                 Some(index) => &tool[index + 2..],
                 None => tool,
             };
-            let args = call.and_then(|c| c.args.clone());
+            let args_ref = call.and_then(|c| c.args.as_deref());
             let agent = if action == "sub_agent" {
-                args.as_ref()
+                args_ref
                     .and_then(|a| a.get("agent"))
                     .and_then(Value::as_str)
-                    .map(str::to_string)
             } else {
                 None
             };
-            let text = text_from_content(raw.get("content").unwrap_or(&Value::Null))
-                .trim()
-                .to_string();
+            let text = text_from_content_trimmed(raw.get("content").unwrap_or(&Value::Null));
             let is_error = raw.get("isError") == Some(&Value::Bool(true));
-            let details = raw.get("details").cloned();
             let expired_skill = action == "use_skill";
             let label = if action == "sub_agent" {
-                agent
-                    .as_deref()
-                    .map(agent_label)
-                    .unwrap_or("sub_agent")
-                    .to_string()
+                agent.map(agent_label).unwrap_or("sub_agent")
             } else {
-                tool_label(action).to_string()
+                tool_label(action)
             };
-            let mut execution = json!({
-                "id": tool_call_id,
-                "tool": action,
-                "status": if is_error { "error" } else { "completed" },
-                "startedAt": call.map(|c| c.timestamp).unwrap_or(reference.timestamp),
-                "completedAt": reference.timestamp,
-            });
-            let obj = execution.as_object_mut().unwrap();
-            obj.insert("label".into(), Value::String(label));
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), Value::String(tool_call_id.to_string()));
+            obj.insert("tool".into(), Value::String(action.to_string()));
+            obj.insert(
+                "status".into(),
+                Value::String(if is_error { "error" } else { "completed" }.into()),
+            );
+            obj.insert(
+                "startedAt".into(),
+                Value::from(call.map(|c| c.timestamp).unwrap_or(reference.timestamp)),
+            );
+            obj.insert("completedAt".into(), Value::from(reference.timestamp));
+            obj.insert("label".into(), Value::String(label.to_string()));
             if let Some(agent) = agent {
-                obj.insert("agent".into(), json!(agent));
+                obj.insert("agent".into(), Value::String(agent.to_string()));
             }
-            if let Some(args) = args {
-                obj.insert("args".into(), args);
+            if let Some(args) = args_ref {
+                obj.insert("args".into(), args.clone());
             }
             // 读面不二次截断：结果上限由写入点定（fork 写入 ≤2000/错误 ≤500；
             // 2.0 写入由各工具自定）。此前读面再裁 200/500 且无省略号——重载后的
@@ -541,25 +681,31 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
                 } else {
                     text
                 };
-                obj.insert("error".into(), json!(error));
+                obj.insert("error".into(), Value::String(error));
             } else if expired_skill {
-                obj.insert("result".into(), json!(EXPIRED_SKILL_RESULT_TEXT));
+                obj.insert(
+                    "result".into(),
+                    Value::String(EXPIRED_SKILL_RESULT_TEXT.to_string()),
+                );
                 obj.insert("details".into(), json!({ "kind": "skill_expired" }));
             } else {
                 if !text.is_empty() {
-                    obj.insert("result".into(), json!(text));
+                    obj.insert("result".into(), Value::String(text));
                 }
-                if let Some(details) = details {
-                    obj.insert("details".into(), details);
+                if let Some(details) = raw.get("details") {
+                    obj.insert("details".into(), details.clone());
                 }
             }
-            pending_tool_executions.push(execution);
+            pending_tool_executions.push(Value::Object(obj));
             continue;
         }
 
         // user / system
         pending_tool_executions.clear();
         pending_thinking.clear();
+        if reference.role != "user" && reference.role != "system" {
+            continue;
+        }
         // 2.0 带附件输入以 `display.userInput` 为作者可见正文（附件清单随文）。
         let content = if reference.role == "user" {
             match reference.user_input {
@@ -569,22 +715,18 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
         } else {
             text_from_content(reference.message.get("content").unwrap_or(&Value::Null))
         };
-        if reference.role == "system" {
-            if !content.is_empty() {
-                messages.push(json!({ "role": "system", "content": content, "timestamp": reference.timestamp }));
-            }
-            continue;
-        }
-        if reference.role == "user" && !content.is_empty() {
-            messages.push(
-                json!({ "role": "user", "content": content, "timestamp": reference.timestamp }),
-            );
+        if !content.is_empty() {
+            let mut msg = serde_json::Map::new();
+            msg.insert("role".into(), Value::String(reference.role.to_string()));
+            msg.insert("content".into(), Value::String(content));
+            msg.insert("timestamp".into(), Value::from(reference.timestamp));
+            messages.push(Value::Object(msg));
         }
     }
 
     // 尾部 pending 工具卡挂到最后一条 assistant 消息
     if !pending_tool_executions.is_empty() {
-        let thinking = join_thinking(pending_thinking);
+        let thinking = join_thinking_strs(pending_thinking.iter().map(String::as_str));
         let timestamp = pending_tool_executions
             .iter()
             .map(|execution| {
@@ -595,44 +737,43 @@ pub fn message_events_to_interaction_messages<'a>(events: &[&'a TranscriptEvent]
             })
             .max()
             .unwrap_or(0);
-        if let Some(last) = messages.last_mut() {
-            if last["role"] == "assistant" {
-                let obj = last.as_object_mut().unwrap();
-                if let Some(thinking) = thinking {
-                    let merged = join_thinking(vec![
-                        obj.get("thinking")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        Some(thinking),
-                    ]);
-                    obj.insert("thinking".into(), json!(merged));
+        let attach_to_last = messages
+            .last()
+            .is_some_and(|last| last["role"] == "assistant");
+        if attach_to_last {
+            let obj = messages.last_mut().unwrap().as_object_mut().unwrap();
+            if let Some(thinking) = thinking {
+                let merged = join_thinking_strs(
+                    obj.get("thinking")
+                        .and_then(Value::as_str)
+                        .into_iter()
+                        .chain(std::iter::once(thinking.as_str())),
+                );
+                if let Some(merged) = merged {
+                    obj.insert("thinking".into(), Value::String(merged));
                 }
-                let mut tools = obj
-                    .get("toolExecutions")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                tools.extend(pending_tool_executions.clone());
-                obj.insert("toolExecutions".into(), json!(tools));
+            }
+            if let Some(Value::Array(tools)) = obj.get_mut("toolExecutions") {
+                tools.extend(pending_tool_executions);
             } else {
-                let mut message = json!({ "role": "assistant", "content": "" });
-                let obj = message.as_object_mut().unwrap();
-                if let Some(thinking) = thinking {
-                    obj.insert("thinking".into(), json!(thinking));
-                }
-                obj.insert("toolExecutions".into(), json!(pending_tool_executions));
-                obj.insert("timestamp".into(), json!(timestamp));
-                messages.push(message);
+                obj.insert(
+                    "toolExecutions".into(),
+                    Value::Array(pending_tool_executions),
+                );
             }
         } else {
-            let mut message = json!({ "role": "assistant", "content": "" });
-            let obj = message.as_object_mut().unwrap();
+            let mut obj = serde_json::Map::new();
+            obj.insert("role".into(), Value::String("assistant".into()));
+            obj.insert("content".into(), Value::String(String::new()));
             if let Some(thinking) = thinking {
-                obj.insert("thinking".into(), json!(thinking));
+                obj.insert("thinking".into(), Value::String(thinking));
             }
-            obj.insert("toolExecutions".into(), json!(pending_tool_executions));
-            obj.insert("timestamp".into(), json!(timestamp));
-            messages.push(message);
+            obj.insert(
+                "toolExecutions".into(),
+                Value::Array(pending_tool_executions),
+            );
+            obj.insert("timestamp".into(), Value::from(timestamp));
+            messages.push(Value::Object(obj));
         }
     }
 
@@ -1120,7 +1261,7 @@ fn text_only_agent_message(event: &TranscriptEvent) -> Option<LLMMessage> {
     }
     if role == "assistant" {
         let texts: Vec<&str> = content_blocks(raw)
-            .into_iter()
+            .iter()
             .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
             .filter_map(|block| {
                 block
@@ -1725,6 +1866,73 @@ mod restore_agent_tests {
         assert!(zh[1].content.starts_with("[已完成的历史上下文]"));
         let en = append_restored_history_boundary(messages, "en");
         assert!(en[1].content.starts_with("[Completed history context]"));
+    }
+
+    #[test]
+    fn text_and_thinking_helpers_preserve_trim_and_multiblock_semantics() {
+        assert!(!has_non_empty_text(&json!("   \n\t  ")));
+        assert!(has_non_empty_text(&json!("  hi  ")));
+        assert!(!has_non_empty_text(&json!([
+            { "type": "text", "text": "  " },
+            { "type": "thinking", "thinking": "abc" }
+        ])));
+        assert!(has_non_empty_text(&json!([
+            { "type": "text", "text": "  " },
+            { "type": "text", "text": " ok " }
+        ])));
+
+        let multi = json!([
+            { "type": "text", "text": "  甲" },
+            { "type": "thinking", "thinking": "忽略" },
+            { "type": "text", "text": "乙  \n" }
+        ]);
+        assert_eq!(text_from_content(&multi), "  甲乙  \n");
+        assert_eq!(text_from_content_trimmed(&multi), "甲乙");
+        assert_eq!(text_from_content_trimmed(&json!("  单串 \t")), "单串");
+        assert_eq!(text_from_content_trimmed(&json!("   ")), "");
+        assert_eq!(thinking_from_content(&multi).as_deref(), Some("忽略"));
+        assert_eq!(
+            join_thinking_strs(["  ", " 第一段 ", "", "第二段\n"]).as_deref(),
+            Some("第一段\n\n---\n\n第二段")
+        );
+        assert_eq!(join_thinking_strs(["", "   \n"]), None);
+    }
+
+    #[test]
+    fn user_input_content_formats_zh_and_en_attachments() {
+        let zh = json!({
+            "text": "正文",
+            "language": "zh",
+            "attachments": [{ "filename": "a.md" }, { "filename": "b.txt" }]
+        });
+        assert_eq!(user_input_content(&zh), "正文\n\n附件：\n- a.md\n- b.txt");
+
+        let en = json!({
+            "text": "Body",
+            "language": "en",
+            "attachments": [{ "filename": "notes.md" }]
+        });
+        assert_eq!(user_input_content(&en), "Body\n\nAttachments:\n- notes.md");
+    }
+
+    #[test]
+    fn committed_message_events_respects_session_kind_and_none() {
+        let events = vec![
+            started(1, "r1", Some("chat")),
+            msg_event(2, "r1", "user", json!({ "role": "user", "content": "hi" })),
+            committed(3, "r1"),
+            started(4, "r2", Some("play")),
+            msg_event(5, "r2", "user", json!({ "role": "user", "content": "go" })),
+            committed(6, "r2"),
+        ];
+        let all = committed_message_events(&refs(&events), None);
+        assert_eq!(all.len(), 2);
+        let chat_only = committed_message_events(&refs(&events), Some("chat"));
+        assert_eq!(chat_only.len(), 1);
+        assert_eq!(chat_only[0].seq(), 2);
+        let play_only = committed_message_events(&refs(&events), Some("play"));
+        assert_eq!(play_only.len(), 1);
+        assert_eq!(play_only[0].seq(), 5);
     }
 
     // 注意：测试内不得定义与生产同名的本地 helper——本地项优先于 `use super::*`

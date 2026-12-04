@@ -1198,12 +1198,13 @@ fn session_read_face_transcript() -> String {
     format!("{}\n", transcript.lines.join("\n"))
 }
 
-/// 200 轮读面投影的分配预算（次）。同一输入的分配次数是确定的，实测 5,416
-/// （1671 号清理前 21,553：整条 active 链深克隆 12,847 次、工具卡挂载时深克隆
-/// 两份、调用配对表每条复制四个 String）。预算只留不到 2% 余量——每条消息多出
-/// 一次字符串复制（+398）即越线；它锁的是「只为喂函数而复制」这类回退，不是
-/// 输出构造本身（每条消息约 13 次：对象节点、键名、正文、工具卡）。
-const SESSION_READ_FACE_ALLOC_BUDGET: usize = 5_500;
+/// 200 轮读面投影的分配预算（次）。同一输入的分配次数是确定的：
+/// - 1671 号前：21,553（active 链深克隆 + 工具卡双克隆 + 配对表四串复制）；
+/// - 1671 号后：5,416（~1.0 MB）；
+/// - 1774 号后：**3,667**（658 KB，−32.3% 分配 / −34.2% 字节 / −21.3% 耗时：`content_blocks` 零分配切片、正文单次提取零 clone、`join_thinking_strs` 零中间 Vec、`RestoredToolCall::args` `Cow` 借用、`committed_message_events` `session_kind=None` 跳过 `request_kinds` 建表，已逼近 `Vec<serde_json::Value>` 理论构造下界 ~3,460）。
+///
+/// 预算只留 ~2.2% 余量——每条消息多出一次字符串复制（+398）即越线。
+const SESSION_READ_FACE_ALLOC_BUDGET: usize = 3_750;
 
 fn bench_session_read_face(c: &mut Criterion) {
     use inkos_engine::interaction::session_restore::{
