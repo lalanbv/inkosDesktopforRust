@@ -1,10 +1,10 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-03T20:39:47.888Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-04T00:45:08.874Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=9ea209dc76c68f467757aef7389b0dac92099ce83574abad50a37fb9ab17bb0d pnpm-lock=050ccac8a23a0ea3061ce2fba0ae6ad613f4d6d843f7f52f7e6743cbfb426065 -->
+<!-- inkos:licenses-fingerprint cargo-lock=9ea209dc76c68f467757aef7389b0dac92099ce83574abad50a37fb9ab17bb0d pnpm-lock=b7fe20fdb8aa5d51d559ea004ba6d0247cb724e8bc1af36ff4b17700f6bbcc30 -->
 
-## npm 依赖（1058 包）
+## npm 依赖（1055 包）
 
 | 包 | 版本 | 许可证 |
 | --- | --- | --- |
@@ -134,7 +134,6 @@
 | @earendil-works/pi-schema | 1.6.0 | MIT |
 | @earendil-works/pi-telemetry | 1.6.0 | MIT |
 | @ecies/ciphers | 0.2.6 | MIT |
-| @esbuild/darwin-arm64 | 0.25.12 | MIT |
 | @esbuild/darwin-arm64 | 0.28.2 | MIT |
 | @exodus/bytes | 1.16.0 | MIT |
 | @floating-ui/core | 1.8.0 | MIT |
@@ -558,7 +557,6 @@
 | es5-ext | 0.10.64 | ISC |
 | es6-iterator | 2.0.3 | MIT |
 | es6-symbol | 3.1.4 | ISC |
-| esbuild | 0.25.12 | MIT |
 | esbuild | 0.28.2 | MIT |
 | escalade | 3.2.0 | MIT |
 | escape-string-regexp | 2.0.0 | MIT |
@@ -1027,7 +1025,6 @@
 | vfile | 6.0.3 | MIT |
 | vfile-location | 5.0.3 | MIT |
 | vfile-message | 4.0.3 | MIT |
-| vite | 6.4.6 | MIT |
 | vite | 7.3.8 | MIT |
 | vitest | 5.1.2 | MIT |
 | w3c-xmlserializer | 6.0.0 | MIT |
