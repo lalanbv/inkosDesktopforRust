@@ -310,10 +310,14 @@ fn bench_sse_parse(c: &mut Criterion) {
     group.bench_function("push_chunked_64b", |b| {
         iter_budgeted(b, "sse_parse/push_chunked_64b", || {
             let mut parser = inkos_engine::llm::sse_parser::SseStreamParser::new();
+            // 1784 号 0GC 生产形态：事件缓冲跨块复用（每响应一次 Vec 分配）
+            let mut events = Vec::<inkos_engine::llm::sse_parser::SseEvent>::new();
             for chunk in &chunks {
-                std::hint::black_box(parser.push(chunk));
+                parser.push(chunk, &mut events);
+                std::hint::black_box(&events);
             }
-            std::hint::black_box(parser.finish());
+            parser.finish(&mut events);
+            std::hint::black_box(&events);
         })
     });
     group.finish();
@@ -965,8 +969,12 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("tool_registry/lookup_last_hit", 0), //                        0  **应当零分配**
     ("tool_registry/lookup_miss", 0), //                            0  **应当零分配**
     ("tool_registry/schemas_book_session_layer", 158), //         144  纯 CPU：schema 投影
-    ("sse_parse/parse_full_stream", 408), //                      371  纯 CPU：事件构造
-    ("sse_parse/push_chunked_64b", 536), //                       488  纯 CPU：跨块缓冲
+    // 1784 号 0GC：事件直写复用缓冲 + 头指针扫描单次出队（消 O(n²) 逐帧
+    // drain 搬移）+ choices 首元素 seq visitor 后收紧（full 408→140 实测
+    // 128 −65.5%、耗时 −28.4%；chunked 536→145 实测 130 −73.4%、耗时
+    // −10.4%——chunked 时间由逐 push 扫描主导，分配大头仍在）。
+    ("sse_parse/parse_full_stream", 140), //                      128  纯 CPU：content String + 缓冲
+    ("sse_parse/push_chunked_64b", 145),  //                       130  纯 CPU：跨块缓冲
     // 1775 号 0GC：四项 story_markdown_render 投影/快照直写化后收紧预算
     // （旧值 392/4584/2321/1412 → 新值 25/620/8/10，分配 −94%/−86%/−99.6%/−99.5%）。
     ("story_markdown_render/render_hook_snapshot_100", 25), //      21  纯 CPU：渲染

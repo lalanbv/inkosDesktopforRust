@@ -8,6 +8,11 @@
 //! - 跳过非 data 行（event:/comment/空行）
 //! - `[DONE]` 终止；其余 data 行解析 JSON，取 choices`[0]`.delta.content（含 tool_calls 增量）
 //!
+//! ## 1784 号 0GC
+//! 事件直写调用方复用缓冲（push/finish 带 `events` 参数）+ 头指针扫描单次
+//! 出队（旧逐帧 `drain` 为 O(n²) 搬移）+ choices 首元素 seq visitor（免每帧
+//! Vec）。分配 371→128 / 488→130（full/chunked 64B，详见 benches/hot_paths）。
+//!
 //! ## 待移植（需 reqwest + pi-ai）
 //! createLLMClient 的 HTTP 拉取 + piModel 构造 + 多格式（responses/anthropic-messages）。
 
@@ -57,40 +62,41 @@ impl SseStreamParser {
         }
     }
 
-    /// 送入一段原始字节（文本），返回该段解析出的事件（可能为空，表示仍在缓冲）。
-    pub fn push(&mut self, chunk: &str) -> Vec<SseEvent> {
+    /// 送入一段原始字节（文本），把解析出的事件追加进调用方复用的 events
+    /// 缓冲（可能为零个，表示仍在缓冲）。1784 号 0GC：事件缓冲跨 push 复用
+    /// 加头指针扫描——旧形态每帧一次块级结果 Vec、每 push 一次事件 Vec，
+    /// 且逐帧 `drain(..end)` 把剩余缓冲反复前移（O(n²) 搬移）。
+    pub fn push(&mut self, chunk: &str, events: &mut Vec<SseEvent>) {
         self.pending.push_str(chunk);
-        let mut events = Vec::new();
+        let mut head = 0;
         loop {
-            // SSE 事件以空行（\n\n 或 \r\n\r\n）分隔
-            let split_at = self
-                .pending
-                .find("\n\n")
-                .or_else(|| self.pending.find("\r\n\r\n"));
-            let Some(end) = split_at else { break };
-            let sep_len = if self.pending[end..].starts_with("\r\n\r\n") {
+            // SSE 事件以空行（\n\n 或 \r\n\r\n）分隔（先 \n\n 后 \r\n\r\n
+            // 的搜索序与旧形态逐字节一致）
+            let window = &self.pending[head..];
+            let split_at = window.find("\n\n").or_else(|| window.find("\r\n\r\n"));
+            let Some(end_rel) = split_at else { break };
+            let sep_len = if window[end_rel..].starts_with("\r\n\r\n") {
                 4
             } else {
                 2
             };
-            let end_abs = end + sep_len;
-            // 627 号：先在借用切片上解析（事件持有 owned String，借用即止），
-            // 再 drain 缓冲——免去此前每帧一次的 block String collect 分配。
-            let parsed = parse_sse_block(&self.pending[..end_abs]);
-            self.pending.drain(..end_abs);
-            events.extend(parsed);
+            let end_abs = head + end_rel + sep_len;
+            // 627 号：在借用切片上解析（事件持有 owned String，借用即止）。
+            parse_sse_block(&self.pending[head..end_abs], events);
+            head = end_abs;
         }
-        events
+        // 消费完的头段一次性出队（每 push 至多一次前移搬移）
+        if head > 0 {
+            self.pending.drain(..head);
+        }
     }
 
     /// 流结束：刷新剩余缓冲（最后一帧可能无尾随空行）。
-    pub fn finish(&mut self) -> Vec<SseEvent> {
-        let mut events = Vec::new();
+    pub fn finish(&mut self, events: &mut Vec<SseEvent>) {
         if !self.pending.is_empty() {
-            events.extend(parse_sse_block(&self.pending));
+            parse_sse_block(&self.pending, events);
             self.pending.clear();
         }
-        events
     }
 }
 
@@ -102,9 +108,9 @@ impl Default for SseStreamParser {
 
 /// 解析单个 SSE 块（一个或多个 `data:` 行 + 可能的 event/id 行）。
 /// 取最后一个 data 行作为 payload（OpenAI 兼容每块单 data 行）。
-/// 返回 0..2 个事件：delta 增量与 finish_reason/usage 可同帧共存（TS 逐项
+/// 事件直写调用方缓冲：delta 增量与 finish_reason/usage 可同帧共存（TS 逐项
 /// 处理语义——单事件模型无法表达 content+finish_reason 同帧）。
-fn parse_sse_block(block: &str) -> Vec<SseEvent> {
+fn parse_sse_block(block: &str, events: &mut Vec<SseEvent>) {
     let mut data_payload: Option<&str> = None;
     for line in block.lines() {
         if let Some(rest) = line
@@ -120,30 +126,67 @@ fn parse_sse_block(block: &str) -> Vec<SseEvent> {
         // event:/id:/comment 行忽略
     }
     let Some(payload) = data_payload else {
-        return Vec::new();
+        return;
     };
     if payload == "[DONE]" {
-        return vec![SseEvent::Done];
+        events.push(SseEvent::Done);
+        return;
     }
     // 627 号：直接类型化解析（一次 serde 解析、零 Value DOM）。旧形态
     // `from_str::<Value>` + `value.clone()` + `from_value` = 每帧两次解析
     // 加整棵 DOM 深拷贝；畸形/形态不符载荷 parse 失败 → 跳过，语义与旧
     // `unwrap_or(空 chunk)` 逐例等价。
     let Ok(chunk) = serde_json::from_str::<OpenAiChunk>(payload) else {
-        return Vec::new();
+        return;
     };
-    parse_openai_chunk(chunk)
+    parse_openai_chunk(chunk, events);
 }
 
 #[derive(Debug, Deserialize)]
 struct OpenAiChunk {
     #[serde(default)]
-    choices: Vec<OpenAiChoice>,
+    choices: FirstChoice,
     #[serde(default)]
     usage: Option<OpenAiUsage>,
 }
 
-#[derive(Debug, Deserialize)]
+/// choices 字段只取首元素（OpenAI 兼容流每块单 choice，TS 语义即 `[0]`）。
+/// 1784 号 0GC：自定义 Deserialize 走 seq visitor——首元素照常解析、其余
+/// 元素 `IgnoredAny` 跳过，免去每帧一次 choices Vec 分配。null/非数组/元素
+/// 类型不符仍走 serde `invalid_type` 报错 → 整帧跳过（与旧 Vec 形态逐例
+/// 等价，含顶层 seq 形态载荷的报错路径）。
+#[derive(Debug, Default)]
+struct FirstChoice(OpenAiChoice);
+
+impl<'de> Deserialize<'de> for FirstChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FirstChoiceVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FirstChoiceVisitor {
+            type Value = FirstChoice;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("choices 数组")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<FirstChoice, A::Error> {
+                let choice = seq
+                    .next_element::<OpenAiChoice>()?
+                    .unwrap_or(OpenAiChoice::default());
+                // 其余元素忽略（旧 Vec 形态同样只消费 first）
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(FirstChoice(choice))
+            }
+        }
+
+        deserializer.deserialize_seq(FirstChoiceVisitor)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct OpenAiChoice {
     #[serde(default)]
     delta: Delta,
@@ -198,13 +241,15 @@ struct OpenAiUsage {
     rest: serde_json::Map<String, serde_json::Value>,
 }
 
-fn parse_openai_chunk(chunk: OpenAiChunk) -> Vec<SseEvent> {
-    let mut events = Vec::new();
+fn parse_openai_chunk(chunk: OpenAiChunk, events: &mut Vec<SseEvent>) {
     // TS 逐项处理语义：delta 增量 / finish_reason 终态 / usage 可同帧共存
     // 627 号：消费式解构（事件直接 move 解析产物，免 content/reasoning/
     // finish_reason 的逐字段 clone——分配已发生在 serde 解析，不重复付）。
-    let OpenAiChunk { choices, usage } = chunk;
-    if let Some(choice) = choices.into_iter().next() {
+    let OpenAiChunk {
+        choices: FirstChoice(choice),
+        usage,
+    } = chunk;
+    {
         let OpenAiChoice {
             delta:
                 Delta {
@@ -253,14 +298,14 @@ fn parse_openai_chunk(chunk: OpenAiChunk) -> Vec<SseEvent> {
                 .then_some(cache_split.cache_write_tokens),
         });
     }
-    events
 }
 
 /// 便捷：把完整 SSE 文本一次性解析为所有事件。
 pub fn parse_sse_stream(text: &str) -> Vec<SseEvent> {
     let mut parser = SseStreamParser::new();
-    let mut events = parser.push(text);
-    events.extend(parser.finish());
+    let mut events = Vec::new();
+    parser.push(text, &mut events);
+    parser.finish(&mut events);
     events
 }
 
@@ -420,11 +465,15 @@ mod tests {
     #[test]
     fn incremental_chunks_buffer() {
         let mut p = SseStreamParser::new();
-        // 跨 chunk 的不完整行
-        assert!(p
-            .push("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}")
-            .is_empty());
-        assert!(p.push("]}\n\n").len() == 1);
+        let mut events = Vec::new();
+        // 跨 chunk 的不完整行（1784 号：事件直写调用方复用缓冲）
+        p.push(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}",
+            &mut events,
+        );
+        assert!(events.is_empty());
+        p.push("]}\n\n", &mut events);
+        assert_eq!(events.len(), 1);
     }
 
     #[test]
@@ -440,11 +489,37 @@ mod tests {
     #[test]
     fn finish_flushes_last_frame() {
         let mut p = SseStreamParser::new();
-        p.push("data: {\"choices\":[{\"delta\":{\"content\":\"end\"}}]}"); // 无尾随 \n\n
-        let events = p.finish();
+        let mut events = Vec::new();
+        p.push(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"end\"}}]}",
+            &mut events,
+        ); // 无尾随 \n\n
+        p.finish(&mut events);
         assert!(events
             .iter()
             .any(|e| matches!(e, SseEvent::Delta(s) if s == "end")));
+    }
+
+    /// 1784 号（头指针扫描重写回归锁定）：\r\n\r\n 分隔符劈在 chunk 边界上
+    /// 时仍要正确断帧——4 字节分隔符跨 3 次 push 到齐。
+    #[test]
+    fn crlf_separator_split_across_chunks() {
+        let frame = "data: {\"choices\":[{\"delta\":{\"content\":\"甲\"}}]}\r\n\r\n";
+        let mut p = SseStreamParser::new();
+        let mut events = Vec::new();
+        for (i, chunk) in frame.char_indices() {
+            let start = i;
+            let end = (start + chunk.len_utf8()).min(frame.len());
+            p.push(&frame[start..end], &mut events);
+        }
+        p.finish(&mut events);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, SseEvent::Delta(s) if s == "甲")),
+            "CRLF 分隔符跨 chunk 切分后 Delta 丢失：{events:?}"
+        );
+        assert_eq!(events.len(), 1, "重复事件=分隔符误判：{events:?}");
     }
 
     #[test]

@@ -831,6 +831,8 @@ impl StreamingChatClient {
         // 重置空闲窗（TS onStreamActivity 逐块喂——块级即事件级）；超时按
         // 阶段报 Inactivity（首块前=FirstEvent，其后=Idle）。
         let mut parser = SseStreamParser::new();
+        // 1784 号 0GC：事件缓冲跨块复用（旧形态每块每帧各一次 Vec 分配）。
+        let mut sse_events: Vec<SseEvent> = Vec::new();
         let mut content = String::new();
         let mut prompt_tokens = None;
         let mut completion_tokens = None;
@@ -872,7 +874,8 @@ impl StreamingChatClient {
             saw_chunk = true;
             next_deadline = Some(tokio::time::Instant::now() + idle_window);
             let text = String::from_utf8_lossy(&chunk);
-            for ev in parser.push(&text) {
+            parser.push(&text, &mut sse_events);
+            for ev in sse_events.drain(..) {
                 match ev {
                     SseEvent::Delta(s) => {
                         let emittable = think_stripper.push(&s);
@@ -910,7 +913,8 @@ impl StreamingChatClient {
                 }
             }
         }
-        for ev in parser.finish() {
+        parser.finish(&mut sse_events);
+        for ev in sse_events.drain(..) {
             match ev {
                 SseEvent::Delta(s) => {
                     let emittable = think_stripper.push(&s);
