@@ -956,8 +956,11 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("title_dedup/resolve_no_duplicate_200", 440), //              381  纯 CPU
     ("title_dedup/resolve_duplicate_hit_200", 290), //             245  纯 CPU
     ("paragraph_scan/detect_shape_3000zh", 0),     //                   0  **应当零分配**
-    ("ai_tells/scan_3000zh", 68),                  //                               62  纯 CPU
-    ("ai_tells/scan_en", 400), //                                 364  纯 CPU：逐词小写
+    // 1783 号 0GC：ai_tells 惰性化（dim20 段长流、dim23 滚动前缀、dim22 键直
+    // 用 &'static str）后收紧（zh 68→30 实测 27 −56.5%、en 400→195 实测 174
+    // −52.2%；耗时 zh −7.5% / en 持平——EN 成本由整文 lowercase 主导）。
+    ("ai_tells/scan_3000zh", 30), //                                27  纯 CPU
+    ("ai_tells/scan_en", 195),    //                               174  纯 CPU：逐词小写
     ("chapter_index/parse_200", 667), //                          607  纯 CPU：反序列化
     ("tool_registry/lookup_last_hit", 0), //                        0  **应当零分配**
     ("tool_registry/lookup_miss", 0), //                            0  **应当零分配**

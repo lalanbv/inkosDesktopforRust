@@ -97,18 +97,18 @@ pub fn analyze_ai_tells<C: AsRef<str>>(content: C, language: WritingLanguage) ->
         content
     };
 
-    let paragraphs: Vec<String> = paragraph_split_re()
+    // 1783 号 0GC：dim20 只需段长（UTF-16 计数），段落 String 物化全消——
+    // 惰性切分直接产出 Vec<f64> 长度（空段过滤语义不变）。
+    let lengths: Vec<f64> = paragraph_split_re()
         .split(content)
-        .map(|p| p.trim().to_string())
+        .map(|p| p.trim())
         .filter(|p| !p.is_empty())
+        .map(|p| p.encode_utf16().count() as f64)
         .collect();
 
     // dim 20: 段落长度均匀（≥3 段，UTF-16 长度 CV<0.15）。
-    if paragraphs.len() >= 3 {
-        let lengths: Vec<f64> = paragraphs
-            .iter()
-            .map(|p| p.encode_utf16().count() as f64)
-            .collect();
+    if lengths.len() >= 3 {
+        let lengths = &lengths;
         let mean = lengths.iter().sum::<f64>() / lengths.len() as f64;
         if mean > 0.0 {
             let variance =
@@ -171,19 +171,17 @@ pub fn analyze_ai_tells<C: AsRef<str>>(content: C, language: WritingLanguage) ->
     } else {
         TRANSITION_WORDS_ZH
     };
-    let mut transition_counts: Vec<(String, usize)> = Vec::new();
+    let mut transition_counts: Vec<(&'static str, usize)> = Vec::new();
     for word in transition_words {
         let count = count_word(count_source, word, false);
         if count > 0 {
-            let key = if is_english {
-                word.to_lowercase()
-            } else {
-                word.to_string()
-            };
-            transition_counts.push((key, count));
+            // 1783 号 0GC：词表本就是 const 小写/&'static str（720 号注释锚定
+            // ZH 词原样、EN 词纯 ASCII 小写）——键直用词原文，免逐词
+            // to_lowercase/to_string 分配。
+            transition_counts.push((*word, count));
         }
     }
-    let repeated: Vec<&(String, usize)> =
+    let repeated: Vec<&(&'static str, usize)> =
         transition_counts.iter().filter(|(_, c)| *c >= 3).collect();
     if !repeated.is_empty() {
         let detail = repeated
@@ -213,54 +211,56 @@ pub fn analyze_ai_tells<C: AsRef<str>>(content: C, language: WritingLanguage) ->
     } else {
         sentence_split_zh_re()
     };
-    let sentences: Vec<String> = sentence_split_re
-        .split(content)
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.encode_utf16().count() > 2)
-        .collect();
-    if sentences.len() >= 3 {
-        let prefixes: Vec<String> = sentences
-            .iter()
-            .map(|s| {
-                if is_english {
-                    s.split_whitespace()
-                        .next()
-                        .map(|w| w.to_lowercase())
-                        .unwrap_or_default()
-                } else {
-                    // 中文取前 2 字符（char）。
-                    s.chars().take(2).collect::<String>()
-                }
-            })
-            .collect();
-        let mut consecutive = 1usize;
-        let mut max_consecutive = 1usize;
-        for i in 1..prefixes.len() {
-            if prefixes[i] == prefixes[i - 1] && !prefixes[i].is_empty() {
-                consecutive += 1;
-                if consecutive > max_consecutive {
-                    max_consecutive = consecutive;
-                }
-            } else {
-                consecutive = 1;
+    // 1783 号 0GC：dim23 只需「句数 + 相邻句前缀相等性」，句子 String 与前缀
+    // Vec 全消——惰性切分 + 滚动前缀（前一词小写 / 中文前 2 字符）逐句比较，
+    // 空句（UTF-16 ≤2）跳过语义与旧 collect 形态逐例一致。
+    let mut sentence_count = 0usize;
+    let mut consecutive = 1usize;
+    let mut max_consecutive = 1usize;
+    let mut prev_prefix = String::new();
+    let mut has_prev = false;
+    for part in sentence_split_re.split(content) {
+        let trimmed = part.trim();
+        if trimmed.encode_utf16().count() <= 2 {
+            continue;
+        }
+        sentence_count += 1;
+        let cur_prefix = if is_english {
+            trimmed
+                .split_whitespace()
+                .next()
+                .map(|w| w.to_lowercase())
+                .unwrap_or_default()
+        } else {
+            // 中文取前 2 字符（char）。
+            trimmed.chars().take(2).collect::<String>()
+        };
+        if has_prev && cur_prefix == prev_prefix && !cur_prefix.is_empty() {
+            consecutive += 1;
+            if consecutive > max_consecutive {
+                max_consecutive = consecutive;
             }
+        } else {
+            consecutive = 1;
         }
-        if max_consecutive >= 3 {
-            issues.push(AITellIssue {
-                severity: AITellSeverity::Info,
-                category: if is_english { "List-like structure" } else { "列表式结构" }.to_string(),
-                description: if is_english {
-                    format!("Detected {max_consecutive} consecutive sentences with the same opening pattern, creating a list-like generated cadence")
-                } else {
-                    format!("检测到{max_consecutive}句连续以相同开头的句子，呈现列表式AI生成结构")
-                },
-                suggestion: if is_english {
-                    "Vary how sentences open: change subject, timing, or action entry to break the list effect".to_string()
-                } else {
-                    "变换句式开头：用不同主语、时间词、动作词开头，打破列表感".to_string()
-                },
-            });
-        }
+        prev_prefix = cur_prefix;
+        has_prev = true;
+    }
+    if sentence_count >= 3 && max_consecutive >= 3 {
+        issues.push(AITellIssue {
+            severity: AITellSeverity::Info,
+            category: if is_english { "List-like structure" } else { "列表式结构" }.to_string(),
+            description: if is_english {
+                format!("Detected {max_consecutive} consecutive sentences with the same opening pattern, creating a list-like generated cadence")
+            } else {
+                format!("检测到{max_consecutive}句连续以相同开头的句子，呈现列表式AI生成结构")
+            },
+            suggestion: if is_english {
+                "Vary how sentences open: change subject, timing, or action entry to break the list effect".to_string()
+            } else {
+                "变换句式开头：用不同主语、时间词、动作词开头，打破列表感".to_string()
+            },
+        });
     }
 
     AITellResult { issues }
