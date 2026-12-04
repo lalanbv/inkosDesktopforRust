@@ -312,10 +312,11 @@ pub async fn book_detail(
     Path(book_id): Path<String>,
 ) -> axum::response::Response {
     let book = runtime.state.load_book_config(&book_id).await;
-    let chapters = runtime.state.load_chapter_index(&book_id).await;
-    let next = runtime.state.get_next_chapter_number(&book_id).await;
-    match (book, chapters, next) {
-        (Ok(book), Ok(chapters), Ok(next_chapter)) => (
+    // 1780 号 0GC：融合读——此前 load_chapter_index 与 get_next_chapter_number
+    // 在同一请求内各自读取+解析同一份 chapters/index.json（同文件双轨）。
+    let index_next = runtime.state.load_chapter_index_and_next(&book_id).await;
+    match (book, index_next) {
+        (Ok(book), Ok((chapters, next_chapter))) => (
             StatusCode::OK,
             Json(BookDetailResponse {
                 book,
@@ -3451,6 +3452,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// 1780 号：融合读双面语义钉——索引里 `number: 9`（合法 ChapterMeta，其自身
+    /// 前缀只到 1）+ 章文件 1/2/3 时，ChapterMeta 面=解析快照 `[9]`，durable 面=
+    /// 合并 {1,2,3,9} 的连续前缀 3 → nextChapter 4（若 durable 面错用解析快照
+    /// 或仅文件名面都会得到错误值）。
+    #[tokio::test]
+    async fn book_detail_fused_read_keeps_both_faces_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture(root);
+        let book_dir = root.join("books").join("b1");
+        // 覆写索引：单条合法 ChapterMeta，number=9（解析成功→ChapterMeta 面=快照）。
+        std::fs::write(
+            book_dir.join("chapters").join("index.json"),
+            r#"[{"number":9,"title":"第九章","status":"ready-for-review","wordCount":100,"createdAt":"2026-12-04T00:00:00.000Z","updatedAt":"2026-12-04T00:00:00.000Z","observations":[],"provenance":"generated"}]"#,
+        )
+        .unwrap();
+        // 章文件 1/2/3（不同命名形态同集合）。
+        for (name, _) in [("0001_一.md", ()), ("0002-二.md", ()), ("0003.md", ())] {
+            std::fs::write(book_dir.join("chapters").join(name), "# t\n\nb\n").unwrap();
+        }
+
+        let response = app(runtime_for(root))
+            .oneshot(request("GET", "/api/v1/books/b1", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let parsed = json_body(response).await;
+        let chapters = parsed["chapters"].as_array().unwrap();
+        assert_eq!(chapters.len(), 1, "ChapterMeta 面=索引解析快照: {parsed}");
+        assert_eq!(chapters[0]["number"], 9);
+        assert_eq!(
+            parsed["nextChapter"], 4,
+            "durable 面=合并索引 9 与文件 1/2/3 的连续前缀 3 + 1: {parsed}"
+        );
+    }
+
+    /// 1780 号：融合读 durable 面的索引编号合并钉——只有索引（无章文件）的书
+    /// 也要从索引 `number` 续链（索引面独立于文件面）。
+    #[tokio::test]
+    async fn book_detail_fused_read_next_follows_index_without_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fixture(root);
+        let book_dir = root.join("books").join("b1");
+        // 索引两条合法 ChapterMeta（number 1/2），chapters/ 目录无任何章文件。
+        std::fs::write(
+            book_dir.join("chapters").join("index.json"),
+            r#"[{"number":1,"title":"一","status":"ready-for-review","createdAt":"2026-12-04T00:00:00.000Z","updatedAt":"2026-12-04T00:00:00.000Z"},{"number":2,"title":"二","status":"ready-for-review","createdAt":"2026-12-04T00:00:00.000Z","updatedAt":"2026-12-04T00:00:00.000Z"}]"#,
+        )
+        .unwrap();
+        // fixture 预置的章文件移除（isolated 索引面）。
+        std::fs::remove_file(book_dir.join("chapters").join("0001_风起.md")).unwrap();
+
+        let response = app(runtime_for(root))
+            .oneshot(request("GET", "/api/v1/books/b1", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let parsed = json_body(response).await;
+        assert_eq!(parsed["chapters"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            parsed["nextChapter"], 3,
+            "无章文件时 durable 面仍从索引编号续链: {parsed}"
+        );
     }
 
     #[tokio::test]

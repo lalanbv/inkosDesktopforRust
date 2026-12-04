@@ -23,8 +23,10 @@ use std::sync::OnceLock;
 
 use crate::models::book::BookConfig;
 use crate::models::chapter::{ChapterMeta, ChapterStatus};
-use crate::state::state_bootstrap::resolve_durable_story_progress;
-use crate::state::store::FsStateStore;
+use crate::state::state_bootstrap::{
+    resolve_contiguous_chapter_prefix, resolve_durable_story_progress,
+};
+use crate::state::store::{FsStateStore, StateStore};
 use crate::utils::language::WritingLanguage;
 use crate::utils::utc_time::utc_now_iso;
 use crate::utils::writing_methodology::build_writing_methodology_section;
@@ -287,6 +289,62 @@ impl StateManager {
                 .await
                 .unwrap_or(0);
         Ok(durable_chapter as u32 + 1)
+    }
+
+    /// `book_detail` 融合读（1780 号 0GC）：一次读取 `chapters/index.json` 同时服务
+    /// ChapterMeta 面（[`Self::load_chapter_index`] 语义）与 durable 链面
+    /// （`resolve_durable_story_progress` 语义）——此前同一请求内同文件二次读+二次
+    /// 解析（1776 号「同文件双轨=漏网信号」族）。两面的兜底语义各自保真：
+    /// - ChapterMeta 面：解析失败/空数组/文件缺失 → 章文件重建兜底；
+    /// - durable 面：同一份 raw 流式取正整数 `number`（畸形逐条跳过）+ 目录前导
+    ///   章号合并 → 连续前缀 + 1；
+    /// - 读错误（非 NotFound）整体 Err → 路由 404 臂（与旧两读合取等价——旧形态
+    ///   chapters 面重建可 Ok 但 next 面错误同样落 404）。
+    ///
+    /// 其余单面调用方继续用独立函数，语义不变。
+    pub async fn load_chapter_index_and_next(
+        &self,
+        book_id: &str,
+    ) -> Result<(Vec<ChapterMeta>, u32), StateManagerError> {
+        let book_dir = self.book_dir(book_id);
+        let index_path = book_dir.join("chapters").join("index.json");
+        let raw = match tokio::fs::read_to_string(&index_path).await {
+            Ok(raw) => Some(raw),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+
+        // ChapterMeta 面（load_chapter_index 同语义）。
+        let chapters = match raw.as_deref().map(serde_json::from_str::<Vec<ChapterMeta>>) {
+            Some(Ok(parsed)) if !parsed.is_empty() => parsed,
+            _ => {
+                let rebuilt = self.rebuild_chapter_index_from_files_at(&book_dir).await;
+                if rebuilt.is_empty() {
+                    Vec::new()
+                } else {
+                    rebuilt
+                }
+            }
+        };
+
+        // durable 面（同一份 raw；FsStateStore 与 resolve_durable_story_progress
+        // 内部同实现，目录列举语义一致）。
+        let mut all: Vec<i64> = match raw.as_deref() {
+            Some(raw_text) => crate::state::state_bootstrap::parse_index_chapter_numbers(raw_text),
+            None => Vec::new(),
+        };
+        let entries = FsStateStore
+            .list_dir(&book_dir.join("chapters").to_string_lossy())
+            .await
+            .map_err(|error| StateManagerError::Io(std::io::Error::other(error.to_string())))?;
+        all.reserve(entries.len());
+        for name in &entries {
+            if let Some(number) = leading_number(name) {
+                all.push(i64::from(number));
+            }
+        }
+        let next = resolve_contiguous_chapter_prefix(&all) + 1;
+        Ok((chapters, next))
     }
 
     /// 已落盘章节数（按前导章号去重；`NNNN_`/`NNNN-`/`NNNN.md` 同列——807 号与重建同口径）。

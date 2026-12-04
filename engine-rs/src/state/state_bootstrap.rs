@@ -313,7 +313,8 @@ async fn load_durable_artifact_chapter_numbers(
 /// 零 Value 分配解析 `chapters/index.json` 中的正整数 `number` 字段列表（1779 号）。
 /// 语义与 `serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default().into_iter().filter_map(|e| e.get("number")?.as_i64()).filter(|n| n.is_positive()).collect()`
 /// 在全部合法/畸形/非对象/重复键/转义键边界上逐例等价。
-fn parse_index_chapter_numbers(raw: &str) -> Vec<i64> {
+/// 1780 号起 `pub(crate)`：`StateManager::load_chapter_index_and_next` 融合读复用。
+pub(crate) fn parse_index_chapter_numbers(raw: &str) -> Vec<i64> {
     use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
     use std::fmt;
 

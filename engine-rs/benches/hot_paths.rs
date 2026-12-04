@@ -973,10 +973,13 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // 1779 号 0GC：state_bootstrap index.json/book.json 流式 Visitor 零 Value 物化
     // （list_books 812→265 实测 229 −38.9%、book_detail 680→515 实测 447 −24.6%）。
     ("read_chain/list_books", 265), //                    229  I/O：全量路由读链
-    ("read_chain/book_detail", 515), //                    447
-    ("read_chain/read_chapter", 188), //                          151
+    // 1780 号 0GC：book_detail 融合读消除同文件双轨（load_chapter_index 与
+    // durable 链各自读取+解析同一份 index.json）后收紧（680→440；融合实测
+    // 429，回退双调用形态 447 越线）。
+    ("read_chain/book_detail", 440),       //                    429
+    ("read_chain/read_chapter", 188),      //                          151
     ("read_chain/chapter_workspace", 472), //                     378
-    ("read_chain/truth_list", 197), //                            158
+    ("read_chain/truth_list", 197),        //                            158
     // 1776 号 0GC：list_genres 二次读+二次解析消除（扫描期捕获 language）后收紧
     // （1091→560；实测 487，−44.7% 分配 / −29.5% 耗时）。
     ("read_chain/list_genres", 560), //                         487
