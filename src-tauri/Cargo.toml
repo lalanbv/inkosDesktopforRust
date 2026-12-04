@@ -99,7 +99,9 @@ ed25519-dalek = { version = "3", features = ["rand_core"] }
 # Phase 6 网络白名单：插件 host_api 的 HTTP 代理（域名白名单校验）。
 # 纯同步——reqwest::blocking 在 tokio 上下文（WASM execute 经 async manager 调用）
 # 会因嵌套 runtime panic；ureq 无 runtime，安全用于同步 Host trait。
-ureq = "2"
+# R77 件五/1772 号：升 ureq 3（rustls/ring + gzip，与 reqwest 0.13 同源纯 Rust TLS，
+# 经 Agent::with_parts 挂 SsrfSafeResolver 实现连接期 IP pinning）。
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
 # extract_host 用 WHATWG URL 解析器，与 ureq 内部使用的同一份（ureq 2.12 的传递
 # 依赖，显式声明后仍解析为同一版本）。手写解析与它必然产生分歧——反斜杠 authority、

@@ -898,12 +898,42 @@ pub fn filter_public_addrs(
     }
 }
 
-/// ureq 自定义 Resolver：解析 netloc → 过滤内网 IP → 仅返公网 IP。
-/// ureq 用本 resolver 返回的 IP 连接（IP pinning），关闭「解析-连接」DNS rebinding 窗口。
+/// 旧 netloc 级解析辅助（仅单测保留，生产已走 [`SsrfSafeResolver`]）。
+#[cfg(test)]
 fn ssrf_resolve(netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
     let addrs: Vec<std::net::SocketAddr> =
         std::net::ToSocketAddrs::to_socket_addrs(netloc)?.collect();
     filter_public_addrs(addrs)
+}
+
+/// ureq 3 自定义 Resolver（R77 件五/1772 号）：包裹 [`ureq::unversioned::resolver::DefaultResolver`]
+/// 保留原生超时/端口处理，并对解析出的全部 `SocketAddr` 强制执行 [`filter_public_addrs`]
+/// 过滤内网/保留地址，仅向连接层返回公网 IP（IP pinning，关闭 DNS rebinding 窗口）。
+#[derive(Debug, Default)]
+struct SsrfSafeResolver(ureq::unversioned::resolver::DefaultResolver);
+
+impl ureq::unversioned::resolver::Resolver for SsrfSafeResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let resolved = self.0.resolve(uri, config, timeout)?;
+        let mut out = self.empty();
+        for &addr in resolved.iter() {
+            if !is_internal_ip_addr(&addr.ip()) {
+                out.push(addr);
+            }
+        }
+        if out.is_empty() {
+            return Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "SSRF 拒绝: 域名仅解析到内网/保留 IP",
+            )));
+        }
+        Ok(out)
+    }
 }
 
 /// 网络 API
@@ -933,7 +963,36 @@ impl HostContext {
             PluginError::PermissionDenied("缺少 network 权限".to_string())
         })?;
 
-        if !check_network_domain(url, allowed) {
+        // Scheme 白名单 + WHATWG URL 规范化（R77 件五/1772 号）：仅允许 http/https，
+        // 且把 WHATWG `url::Url` 规范化后的 ASCII 串传给 ureq 3，彻底消除 `url::Url`
+        // 校验面与 ureq 3 `http::Uri` 连接面之间的任何解析器分歧。
+        let parsed_url = url::Url::parse(url).map_err(|_| {
+            warn!(
+                target: "inkos.plugin.security",
+                plugin_id = %self.metadata.id,
+                url = %url,
+                action = "http_get",
+                "URL 非法拒绝"
+            );
+            PluginError::PermissionDenied(format!("非法 URL: {url}"))
+        })?;
+        if parsed_url.scheme() != "http" && parsed_url.scheme() != "https" {
+            warn!(
+                target: "inkos.plugin.security",
+                plugin_id = %self.metadata.id,
+                scheme = %parsed_url.scheme(),
+                url = %url,
+                action = "http_get",
+                "协议拒绝: 仅允许 http/https"
+            );
+            return Err(PluginError::PermissionDenied(format!(
+                "仅允许 http/https 协议: {}",
+                parsed_url.scheme()
+            )));
+        }
+        let canonical_url = parsed_url.as_str();
+
+        if !check_network_domain(canonical_url, allowed) {
             warn!(
                 target: "inkos.plugin.security",
                 plugin_id = %self.metadata.id,
@@ -948,9 +1007,9 @@ impl HostContext {
 
         // SSRF 纵深一层：拒直连内网/loopback/链路本地/未指定 IP 字面量（即便 "*"
         // 全开放插件，也不应访问云元数据 169.254.169.254 / localhost / 私网）。
-        // 域名解析到内网的 DNS rebinding 由下方 ssrf_resolve 连接期 IP pinning 缓解——
+        // 域名解析到内网的 DNS rebinding 由下方 SsrfSafeResolver 连接期 IP pinning 缓解——
         // 本层仅拦字面量形式，与 resolver 层互为纵深（非残留风险）。
-        if let Some(host) = extract_host(url) {
+        if let Some(host) = extract_host(canonical_url) {
             if is_internal_ip(&host) {
                 warn!(
                     target: "inkos.plugin.security",
@@ -1007,19 +1066,27 @@ impl HostContext {
             )));
         }
 
-        tracing::info!(plugin_id = %self.metadata.id, url = %url, "http_get: 允许");
-        // SSRF 防护：禁重定向 + DNS rebinding 防护（自定义 resolver 过滤内网 IP，
+        tracing::info!(plugin_id = %self.metadata.id, url = %canonical_url, "http_get: 允许");
+        // SSRF 防护：禁重定向 + 禁环境代理（防 env 代理绕过或把外网流量打向本机代理口）
+        // + 有界总超时 30s + DNS rebinding 防护（SsrfSafeResolver 过滤内网 IP，
         // ureq 用过滤后的公网 IP 连接 = IP pinning，关闭解析-连接 TOCTOU）。
         const MAX_HTTP_RESPONSE_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .resolver(ssrf_resolve)
+        const HTTP_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        let config = ureq::config::Config::builder()
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_global(Some(HTTP_GET_TIMEOUT))
             .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            SsrfSafeResolver::default(),
+        );
         let resp = agent
-            .get(url)
+            .get(canonical_url)
             .call()
             .map_err(|e| PluginError::ExecutionFailed(format!("HTTP 请求失败: {e}")))?;
-        // 响应体大小守卫：ureq into_string() 不限制大小，超大响应 OOM 宿主。
+        // 响应体大小守卫：ureq into_body().read_to_string() 需配合 take() 截断，防超大响应 OOM。
         // take() 上限取「单次上限」与「剩余字节配额」的较小值——否则最后一次
         // 请求可读满 8 MiB 而突破累计配额。
         //
@@ -1031,13 +1098,16 @@ impl HostContext {
 
         // 从 Content-Length header 预估容量（未声明时默认 8KB）
         let content_len = resp
-            .header("Content-Length")
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(8 * 1024);
         let capacity = content_len.min(read_cap) as usize;
 
         let mut body = String::with_capacity(capacity);
-        resp.into_reader()
+        resp.into_body()
+            .into_reader()
             .take(read_cap)
             .read_to_string(&mut body)
             .map_err(|e| PluginError::ExecutionFailed(format!("读取响应失败: {e}")))?;
@@ -1800,6 +1870,57 @@ mod tests {
         let addrs = ssrf_resolve("8.8.8.8:443").expect("公网地址应放行");
         assert_eq!(addrs.len(), 1);
         assert_eq!(addrs[0].ip().to_string(), "8.8.8.8");
+    }
+
+    #[test]
+    fn test_ureq3_ssrf_safe_resolver_rejects_internal_and_allows_public() {
+        use ureq::unversioned::resolver::Resolver;
+        use ureq::unversioned::transport::NextTimeout;
+
+        let resolver = SsrfSafeResolver::default();
+        let config = ureq::config::Config::builder().build();
+        let timeout = NextTimeout::default();
+
+        for internal in [
+            "http://127.0.0.1/",
+            "http://169.254.169.254/",
+            "http://10.0.0.1/",
+            "http://192.168.1.1:443/",
+            "http://[::1]/",
+            "http://[fc00::1]/",
+        ] {
+            let uri: ureq::http::Uri = internal.parse().unwrap();
+            assert!(
+                resolver.resolve(&uri, &config, timeout).is_err(),
+                "ureq 3 SsrfSafeResolver 必须拒绝内网 URI: {internal}"
+            );
+        }
+
+        let public_uri: ureq::http::Uri = "https://8.8.8.8/".parse().unwrap();
+        let addrs = resolver
+            .resolve(&public_uri, &config, timeout)
+            .expect("ureq 3 SsrfSafeResolver 应放行公网 URI");
+        assert_eq!(addrs.len(), 1);
+        assert_eq!(addrs[0].ip().to_string(), "8.8.8.8");
+        assert_eq!(addrs[0].port(), 443);
+    }
+
+    #[test]
+    fn test_http_get_rejects_non_http_schemes() {
+        let (ctx, _temp) = create_test_context(vec![Capability::Network {
+            allowed_domains: vec!["*".to_string()],
+        }]);
+        for bad in [
+            "ftp://example.com/file",
+            "file:///etc/passwd",
+            "gopher://example.com/1",
+        ] {
+            let result = ctx.http_get(bad);
+            assert!(
+                matches!(result, Err(PluginError::PermissionDenied(_))),
+                "非 http/https 协议必须拒绝: {bad} -> {result:?}"
+            );
+        }
     }
 
     #[test]
