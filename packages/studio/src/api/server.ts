@@ -265,8 +265,7 @@ import {
   saveStudioTaskSnapshot,
   type StudioTaskSnapshot,
 } from "./task-store.js";
-import { feedTaskSignal, TaskSignalTracker, type TaskDiagnostics, type TaskSignalInput } from "./task-diagnostics.js";
-import { isWriteStoppedMessage } from "../shared/write-stopped.js";
+import { classifyAbortReason, feedTaskSignal, TaskSignalTracker, type TaskDiagnostics, type TaskSignalInput } from "./task-diagnostics.js";
 
 // -- Studio server language (read per request from the project config's `language`) --
 
@@ -4309,13 +4308,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         // SSE 面，服务端排障无据；含 TypeBox decode 类框架错误的定位栈）。
         console.error(`[studio] write-next 失败（${id}）:`, e instanceof Error ? e.stack : e);
         const message = e instanceof Error ? e.message : String(e);
-        // R109/1796 号：终态 diagnostics（与 Rust write_next_route 同形；
-        // 停止定性 stopped——isWriteStoppedMessage 同源判定）。
-        const stopped = isWriteStoppedMessage(message);
+        // R109/1796 号：终态 diagnostics（与 Rust write_next_route 同形）。
+        // R109/1797 号：终态原因分类（stopped/首事件超时/输出中断/error）。
         broadcast("write:error", {
           bookId: id,
           error: message,
-          diagnostics: writeTracker.diagnostics(stopped ? "stopped" : "error"),
+          diagnostics: writeTracker.diagnostics(classifyAbortReason(message)),
         });
       },
     );
@@ -9203,8 +9201,9 @@ function yamlScalar(value: unknown): string {
                   details: toolExec?.details,
                   isError: event.isError,
                   // R109/1796 号：失败工具的终态诊断（失败卡「上游 N 秒无输出后中止」）。
+                  // R109/1797 号：终态原因分类（stopped/首事件超时/输出中断/error）。
                   ...(event.isError && confirmedTaskActive
-                    ? { diagnostics: taskTracker.diagnostics(isWriteStoppedMessage(extractToolError(event.result)) ? "stopped" : "error") }
+                    ? { diagnostics: taskTracker.diagnostics(classifyAbortReason(extractToolError(event.result))) }
                     : {}),
                 });
               }
@@ -9223,8 +9222,9 @@ function yamlScalar(value: unknown): string {
               message,
             ].slice(-80);
             // R109/1796 号：错误终态 diagnostics（快照 + agent:error 载荷）。
+            // R109/1797 号：终态原因分类（同上判序）。
             exec.diagnostics = taskTracker.diagnostics(
-              isWriteStoppedMessage(message) ? "stopped" : "error",
+              classifyAbortReason(message),
               exec.completedAt,
             );
             exec.details = {

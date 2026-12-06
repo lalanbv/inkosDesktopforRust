@@ -4652,13 +4652,13 @@ async fn run_confirmed_production_locked(
             exec.completed_at = Some(utc_now_ms() as f64);
             exec.error = Some(message.clone());
             // R109/1796 号：错误终态填 diagnostics（进快照 + tool:end 载荷，
-            // 失败卡据此显示「上游 N 秒无输出后中止」）；停止定性 stopped。
-            let stopped = message.contains("Operation aborted");
+            // 失败卡据此显示「上游 N 秒无输出后中止」）。
+            // R109/1797 号：终态原因分类（stopped/首事件超时/输出中断/error，
+            // 与 TS classifyAbortReason 同判同向量）。
+            let end_reason = crate::server::task_progress::classify_abort_reason(&message);
             let diagnostics = tracker
                 .lock()
-                .map(|tracker_state| {
-                    tracker_state.diagnostics(if stopped { "stopped" } else { "error" })
-                })
+                .map(|tracker_state| tracker_state.diagnostics(end_reason))
                 .ok();
             exec.diagnostics = diagnostics.clone();
             persist_confirmed_task(

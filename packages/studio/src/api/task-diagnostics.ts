@@ -8,6 +8,8 @@
  * `TaskDiagnostics`（write:error / agent:error / tool:end 载荷与任务快照）。
  */
 
+import { isWriteStoppedMessage } from "../shared/write-stopped.js";
+
 export interface TaskDiagnostics {
   readonly startedAt: number;
   readonly elapsedMs: number;
@@ -124,6 +126,28 @@ export type TaskSignalInput =
   | { readonly kind: "progress"; readonly totalChars: number }
   | { readonly kind: "log"; readonly message: string }
   | { readonly kind: "compression" };
+
+/** 终态原因分类（R109 批三：中止错误面区分首事件超时/输出中断）。 */
+export type TaskAbortReason =
+  | "stopped"
+  | "first-event-timeout"
+  | "output-interrupted"
+  | "error";
+
+/**
+ * R109/1797 号：终态错误文本 → 结构化原因。判序：stopped（649/1005 号三形
+ * 文案）→ 首事件超时（`LLMStreamInactivityError` stage=first-event，TS/Rust
+ * Display 逐字同文）→ 输出中断（stage=idle）→ 兜底 error。与 engine-rs
+ * `task_progress::classify_abort_reason` 同判（共享向量
+ * `__tests__/golden/abort-reason-vectors.json` 双端同读）。
+ */
+export function classifyAbortReason(message: string | null | undefined): TaskAbortReason {
+  if (!message) return "error";
+  if (isWriteStoppedMessage(message)) return "stopped";
+  if (message.includes("produced no event within")) return "first-event-timeout";
+  if (message.includes("produced no new event for")) return "output-interrupted";
+  return "error";
+}
 
 /** tracker 馈入适配（Node 侧唯一入口，类型面收敛）。 */
 export function feedTaskSignal(tracker: TaskSignalTracker, signal: TaskSignalInput): void {

@@ -182,23 +182,22 @@ pub async fn write_next(
                 // 1005 号：协议面转 EN（对齐 IMPORT_ABORTED_MESSAGE「英文锚文本；
                 // 展示层本地化」既存先例与 1004 号错误协议全 EN 族判据）——
                 // TS 判定面 isWriteStoppedMessage 认 EN 新形/zh 旧形/abort 遗留三形。
-                let stopped = message.contains("Operation aborted");
+                // R109/1797 号：终态原因分类（stopped/首事件超时/输出中断/error）
+                // ——共享向量 abort-reason-vectors.json 与 TS classifyAbortReason
+                // 同判，从**原始**错误文本定性（重写后的中性文案仍可判 stopped）。
+                let end_reason = crate::server::task_progress::classify_abort_reason(&message);
+                let stopped = end_reason == "stopped";
                 let user_message = if stopped {
                     "Writing stopped at your request.".to_string()
                 } else {
                     message.clone()
                 };
-                // R109/1796 号：终态事件载荷附 diagnostics（九字段两腿同形；
-                // 停止定性 stopped，其余 error）。
+                // R109/1796 号：终态事件载荷附 diagnostics（九字段两腿同形）。
                 let diagnostics = tracker
                     .lock()
                     .map(|tracker_state| {
-                        serde_json::to_value(tracker_state.diagnostics(if stopped {
-                            "stopped"
-                        } else {
-                            "error"
-                        }))
-                        .unwrap_or_else(|_| serde_json::json!({}))
+                        serde_json::to_value(tracker_state.diagnostics(end_reason))
+                            .unwrap_or_else(|_| serde_json::json!({}))
                     })
                     .unwrap_or_else(|_| serde_json::json!({}));
                 task_runtime.hub.broadcast(
@@ -288,8 +287,12 @@ impl WriteNextCheckpoint {
             .map(|millis| millis as f64);
         let diagnostics = match (status, tracker.as_ref()) {
             (StudioTaskExecutionStatus::Error, Some(tracker_state)) => {
-                let stopped = error.is_some_and(|message| message.contains("Operation aborted"));
-                Some(tracker_state.diagnostics(if stopped { "stopped" } else { "error" }))
+                // R109/1797 号：快照终态同分类（重写后的中性文案仍可判 stopped；
+                // 非停止错误文本原样透传到广播面，分类短语同样可命中）。
+                let end_reason = error
+                    .map(crate::server::task_progress::classify_abort_reason)
+                    .unwrap_or("error");
+                Some(tracker_state.diagnostics(end_reason))
             }
             _ => None,
         };

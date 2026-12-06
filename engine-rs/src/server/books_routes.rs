@@ -570,16 +570,13 @@ pub async fn draft(
             }
             Err(error) => {
                 let message = error.to_string();
-                let stopped = message.contains("Operation aborted");
+                // R109/1797 号：终态原因分类（与 write-next 同判同向量）。
+                let end_reason = crate::server::task_progress::classify_abort_reason(&message);
                 let diagnostics = tracker
                     .lock()
                     .map(|tracker_state| {
-                        serde_json::to_value(tracker_state.diagnostics(if stopped {
-                            "stopped"
-                        } else {
-                            "error"
-                        }))
-                        .unwrap_or_else(|_| serde_json::json!({}))
+                        serde_json::to_value(tracker_state.diagnostics(end_reason))
+                            .unwrap_or_else(|_| serde_json::json!({}))
                     })
                     .unwrap_or_else(|_| serde_json::json!({}));
                 task_runtime.hub.broadcast(

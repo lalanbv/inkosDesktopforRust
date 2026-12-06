@@ -20,6 +20,7 @@ import { exportedRevisionDownloads } from "../../shared/tool-result";
 import { tr } from "../../lib/app-language";
 import { TASK_STALL_THRESHOLD_CHAT_MS, snapshotToTaskProgressState } from "../../lib/task-progress";
 import { StallWaitLine } from "../StallWaitLine";
+import { isResumeSafeProductionIntent } from "../../store/chat/message-policy";
 import { chatSelectors, useChatStore } from "../../store/chat";
 import { findProposalOutcomeExecution } from "../../store/chat/slices/message/runtime";
 import { usePreferencesStore } from "../../store/preferences";
@@ -1099,6 +1100,39 @@ export function PipelineResultDetails({ result, defaultOpen }: { result: string;
   );
 }
 
+/**
+ * R109/1797 批三：失败卡诊断文案——按 endReason 分中止原因（§3.3「服务端
+ * 中止后的错误面要能区分首事件超时与输出中断」）。只陈述观察到的事实：
+ * 首事件超时=全程无输出；输出中断=有过输出后停摆；stopped=用户中止；
+ * 其它=兜底（有输出证据时给出无输出时长）。
+ */
+export function failureDiagnosticsCopy(
+  diagnostics: NonNullable<ToolExecution["diagnostics"]>,
+): string {
+  const seconds = (ms: number | null): string => Math.floor((ms ?? 0) / 1000).toString();
+  switch (diagnostics.endReason) {
+    case "first-event-timeout":
+      return tr(
+        `上游 ${seconds(diagnostics.elapsedMs)} 秒内未返回任何输出，已中止`,
+        `Upstream returned no output within ${seconds(diagnostics.elapsedMs)}s and was aborted`,
+      );
+    case "output-interrupted":
+      return tr(
+        `输出中断：最近一次输出后 ${seconds(diagnostics.lastOutputMs)} 秒没有新内容`,
+        `Output interrupted: no new content for ${seconds(diagnostics.lastOutputMs)}s since the last output`,
+      );
+    case "stopped":
+      return tr("已按您的请求停止。", "Stopped at your request.");
+    default:
+      return diagnostics.lastOutputMs !== null
+        ? tr(
+            `上游 ${seconds(diagnostics.lastOutputMs)} 秒无输出后中止`,
+            `Upstream produced no output for ${seconds(diagnostics.lastOutputMs)}s before aborting`,
+          )
+        : tr("任务已中止。", "The task was aborted.");
+  }
+}
+
 function PipelineExecution({
   exec,
   onProposedAction,
@@ -1118,6 +1152,26 @@ function PipelineExecution({
   const [open, setOpen] = useState(isActive);
   const elapsedMs = useElapsedTimer(exec.startedAt, isActive);
   const toolDetailsDefaultOpen = usePreferencesStore((s) => s.toolDetailsDefaultOpen);
+  // R109/1797 批三：失败卡「从上一检查点继续」——数据源=活跃会话的
+  // lastFailedProductionSend（intent 恢复白名单门控；会话忙时不给入口）。
+  const activeSessionId = useChatStore((s) => s.activeSessionId);
+  const resumeRecord = useChatStore((s) =>
+    s.activeSessionId ? s.sessions[s.activeSessionId]?.lastFailedProductionSend : undefined
+  );
+  const sessionBusy = useChatStore(chatSelectors.isActiveSessionStreaming);
+  const resumeFromCheckpoint = useChatStore((s) => s.resumeFromCheckpoint);
+  const resumeEntry = exec.status === "error"
+    && activeSessionId
+    && resumeRecord
+    && isResumeSafeProductionIntent(resumeRecord.options?.requestedIntent)
+    && !sessionBusy
+    ? {
+        available: true as const,
+        onResume: () => {
+          void resumeFromCheckpoint(activeSessionId);
+        },
+      }
+    : undefined;
 
   useEffect(() => {
     if (exec.status === "running") setOpen(true);
@@ -1164,12 +1218,33 @@ function PipelineExecution({
           thresholdMs={TASK_STALL_THRESHOLD_CHAT_MS}
         />
       )}
-      {/* R109/1796 号：失败卡诊断行——「上游 N 秒无输出后中止」（§3.3 批二）。 */}
-      {exec.status === "error" && exec.diagnostics && exec.diagnostics.lastOutputMs !== null && (
+      {/* R109/1796 号：失败卡诊断行（§3.3 批二）；1797 批三：按 endReason 分
+          中止原因——首事件超时/输出中断/已停止/其它（§3.3 批三「区分两种原因」）。 */}
+      {exec.status === "error" && exec.diagnostics && (
         <div className="px-3 pb-1 text-[12px] text-muted-foreground/70">
-          {tr(
-            `上游 ${Math.floor(exec.diagnostics.lastOutputMs / 1000)} 秒无输出后中止`,
-            `Upstream produced no output for ${Math.floor(exec.diagnostics.lastOutputMs / 1000)}s before aborting`,
+          {failureDiagnosticsCopy(exec.diagnostics)}
+        </div>
+      )}
+      {/* R109/1797 批三：失败卡「从上一检查点继续」——重发失败生产任务的原样
+          参数（恢复语义内建在能力自身；R87/R91 的既有回退/草稿恢复面以指引行
+          入口化，不在此重复轮次索引推导）。 */}
+      {exec.status === "error" && resumeEntry?.available && (
+        <div className="px-3 pb-1">
+          <button
+            type="button"
+            data-testid="resume-from-checkpoint"
+            onClick={resumeEntry.onResume}
+            className="rounded-lg border border-border/60 bg-background/80 px-3 py-1.5 text-[12px] leading-5 font-medium text-primary hover:bg-secondary/50 transition-colors"
+          >
+            {tr("从上一检查点继续", "Continue from last checkpoint")}
+          </button>
+          {typeof exec.args?.bookId === "string" && (
+            <p className="mt-1 text-[12px] leading-5 text-muted-foreground/60">
+              {tr(
+                "写作从下一未写章继续；误改可在上方分支面板「回到本轮之前」回退，未保存草稿在编辑器恢复。",
+                "Writing resumes at the next unwritten chapter; undo this turn via the branch panel, drafts recover in the editor.",
+              )}
+            </p>
           )}
         </div>
       )}

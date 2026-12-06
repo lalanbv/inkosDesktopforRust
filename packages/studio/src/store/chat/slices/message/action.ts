@@ -13,7 +13,7 @@ import type {
 } from "../../types";
 import { fetchJson } from "../../../../hooks/use-api";
 import { tr } from "../../../../lib/app-language";
-import { isConfirmedProductionSend } from "../../message-policy";
+import { isConfirmedProductionSend, isResumeSafeProductionIntent } from "../../message-policy";
 import { attachSessionStreamListeners } from "./stream-events";
 import {
   bookKey,
@@ -659,6 +659,9 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         // 新一轮发送开始即清除上一条失败记录：本轮失败会重新记录，
         // 本轮成功则说明对话已继续，旧的重试入口不再保留。
         lastFailedSend: undefined,
+        // R109 批三/1797 号：新一轮生产任务发送开始即清除上一条任务失败
+        // 记录（「从上一检查点继续」）——重发即新一轮，旧入口作废。
+        ...(isProductionTaskSend ? { lastFailedProductionSend: undefined } : {}),
       })),
     }));
 
@@ -754,6 +757,20 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         // 用户中途主动停止（abortSession）会先把 isChatStreaming 置回 false：
         // 那不算失败，不记录重试。
         if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
+        // R109 批三/1797 号：生产任务失败（AGENT_TASK_INCOMPLETE 502 等 error
+        // 响应）→ 记录原样发送供失败卡「从上一检查点继续」。中止的任务轮
+        // 不记录（624 号 chatAbortedAt 同判——中止后新一轮可能已发）。
+        if (isProductionTaskSend) {
+          const abortedAt = get().sessions[sessionId]?.chatAbortedAt;
+          const abortedRound = typeof abortedAt === "number" && abortedAt >= streamTs;
+          if (!abortedRound) {
+            set((state) => ({
+              sessions: updateSession(state.sessions, sessionId, () => ({
+                lastFailedProductionSend: { text, options },
+              })),
+            }));
+          }
+        }
       } else if (finalContent) {
         // G8a/333 号 AI 实况：消息级 token + 首包/总耗时挂到助手消息。
         const live = {
@@ -805,6 +822,15 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
           if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
         }
       }
+      // R109 批三/1797 号：生产任务正常返回（非 error 响应）→ 清除恢复记录
+      // （失败任务的 error 响应走上面记录分支；任务终态由卡片承载）。
+      if (isProductionTaskSend && !data.error) {
+        set((state) => ({
+          sessions: updateSession(state.sessions, sessionId, () => ({
+            lastFailedProductionSend: undefined,
+          })),
+        }));
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       // 624 号：先于失败判定检查"这轮是否被用户中止"。stop 按钮与换向重发
@@ -823,6 +849,15 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       // 用户主动停止会先把 isChatStreaming 置回 false，被中止的请求随后 reject 到
       // 这里：那不算失败，不记录重试；真正的请求失败此刻 isChatStreaming 仍为 true。
       if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
+      // R109 批三/1797 号：生产任务的网络级失败（fetch 拒绝等）→ 同样记录
+      // 「从上一检查点继续」数据源（中止轮已在上面早退，不会到这里）。
+      if (isProductionTaskSend) {
+        set((state) => ({
+          sessions: updateSession(state.sessions, sessionId, () => ({
+            lastFailedProductionSend: { text, options },
+          })),
+        }));
+      }
       const failureAlreadyShown = get().sessions[sessionId]?.messages.some((message) => {
         const executions = [
           ...(message.toolExecutions ?? []),
@@ -879,5 +914,23 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     }));
     await get().sendMessage(sessionId, failed.text, failed.options);
     },
+
+  // R109 批三/1797 号：「从上一检查点继续」——用失败生产任务的原样参数重发。
+  // 恢复语义内建在能力自身（write_next=下一未写章、short_run=retryStages、
+  // draft_structure=地基恢复、generate_cover=覆盖写）；白名单外意图（创建类
+  // /状态机类）无记录也不重发。
+  resumeFromCheckpoint: async (sessionId) => {
+    const session = get().sessions[sessionId];
+    const failed = session?.lastFailedProductionSend;
+    if (!session || !failed || session.isChatStreaming || session.isStreaming) return;
+    if (!isResumeSafeProductionIntent(failed.options?.requestedIntent)) return;
+    // 先清除记录再重发：重复点击时第二次进来已无记录，直接返回，避免双发。
+    set((state) => ({
+      sessions: updateSession(state.sessions, sessionId, () => ({
+        lastFailedProductionSend: undefined,
+      })),
+    }));
+    await get().sendMessage(sessionId, failed.text, failed.options);
+  },
   };
 };

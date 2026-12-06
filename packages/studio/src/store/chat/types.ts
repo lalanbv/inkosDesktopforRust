@@ -287,6 +287,11 @@ export interface SessionRuntime {
   // 新一轮发送开始时清除。用户主动停止与后台生产任务轮的失败不记录
   //（任务卡有自己的失败展示）。存在且非聊天流式中时 UI 显示"重试"按钮。
   readonly lastFailedSend?: FailedSendRecord;
+  // R109 批三/1797 号：上一条失败的**生产任务**发送原样参数——失败卡
+  // 「从上一检查点继续」按钮的数据源（intent ∈ RESUME_SAFE 白名单才显示；
+  // 重发语义=能力自身的耐久检查点续作）。新生产任务发送开始即清除；
+  // 用户主动中止的任务轮不记录。
+  readonly lastFailedProductionSend?: FailedSendRecord;
   // 624 号：最近一次用户主动中止（stop 按钮/换向重发）的时刻。被中止轮的
   // POST /agent 稍后以 500 "aborted" 拒绝时，sendMessage 的 catch 用它判定
   // "这轮是被中止的"（此刻新一轮可能已把 isChatStreaming 置回 true，不能
@@ -372,6 +377,10 @@ export interface MessageActions {
   sendMessage: (sessionId: string, text: string, options?: SendMessageOptions) => Promise<void>;
   // 用 lastFailedSend 记录的原样参数重发上一条失败的消息；无记录或聊天轮流式中时不做任何事。
   retryLastSend: (sessionId: string) => Promise<void>;
+  // R109 批三/1797 号：用 lastFailedProductionSend 的原样参数重发失败的
+  // 生产任务（「从上一检查点继续」）——intent 在恢复白名单外、无记录、
+  // 会话忙（聊天流式中或任务运行中）时不做任何事。
+  resumeFromCheckpoint: (sessionId: string) => Promise<void>;
   // User stop aborts the complete workflow; navigation uses chat scope so a
   // background production task can keep running after its Pi turn is cancelled.
   abortSession: (sessionId: string, scope?: "all" | "chat") => Promise<void>;

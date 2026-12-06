@@ -1,0 +1,37 @@
+{
+  "comment": "R109/1797 号：中止错误文本→结构化原因的双端同读向量。文本=TS LLMStreamInactivityError 与 Rust StreamError::Inactivity 的 Display 逐字同形（超时值以 12345ms 占位，匹配面只认短语不认数值）；stopped=649/1005 号三形文案（EN 新形/zh 旧形/Operation aborted 遗留）。TS=api/task-diagnostics.ts classifyAbortReason，Rust=server/task_progress.rs classify_abort_reason。两侧测试逐字同读本文件，不许手改。",
+  "vectors": [
+    {
+      "message": "LLM stream produced no event within 12345ms",
+      "expect": "first-event-timeout"
+    },
+    {
+      "message": "LLM stream produced no new event for 12345ms",
+      "expect": "output-interrupted"
+    },
+    {
+      "message": "write chapter failed: LLM stream produced no event within 12345ms",
+      "expect": "first-event-timeout"
+    },
+    {
+      "message": "Writing stopped at your request.",
+      "expect": "stopped"
+    },
+    {
+      "message": "写作已按您的要求停止。",
+      "expect": "stopped"
+    },
+    {
+      "message": "Operation aborted: the user requested to stop this task.",
+      "expect": "stopped"
+    },
+    {
+      "message": "HTTP 502: upstream bad gateway",
+      "expect": "error"
+    },
+    {
+      "message": "",
+      "expect": "error"
+    }
+  ]
+}

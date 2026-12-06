@@ -161,6 +161,29 @@ impl TaskSignalTracker {
 /// 共享句柄（归属 task-local 与路由钩子之间传递）。
 pub type SharedTracker = Arc<Mutex<TaskSignalTracker>>;
 
+/// 终态原因分类（R109 批三 / 1797 号）：错误文本 → 结构化原因，任务终态
+/// diagnostics.endReason 的取值面。判序与短语与 TS `classifyAbortReason`
+/// 同判（共享向量 `abort-reason-vectors.json` 双端同读）；Inactivity 短语
+/// 与 [`crate::llm::streaming_client::StreamError`] Display 逐字同文
+/// （TS `LLMStreamInactivityError` 同形）。
+pub fn classify_abort_reason(message: &str) -> &'static str {
+    // stopped 三形：649/1005 号 EN 新形 / zh 旧形 / abort 遗留（TS
+    // isWriteStoppedMessage 同判面）。
+    if message.contains("Writing stopped at your request.")
+        || message.contains("写作已按您的要求停止。")
+        || message.contains("Operation aborted")
+    {
+        return "stopped";
+    }
+    if message.contains("produced no event within") {
+        return "first-event-timeout";
+    }
+    if message.contains("produced no new event for") {
+        return "output-interrupted";
+    }
+    "error"
+}
+
 /// 任务归属：伪会话 sessionId（`book:{id}:write` / 聊天会话 id）+ tracker。
 #[derive(Clone)]
 pub struct ProgressAttribution {

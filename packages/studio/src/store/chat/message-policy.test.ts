@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isConfirmedProductionSend, shouldRefreshSidebarForTool } from "./message-policy";
+import {
+  isConfirmedProductionSend,
+  isResumeSafeProductionIntent,
+  shouldRefreshSidebarForTool,
+} from "./message-policy";
 
 describe("shouldRefreshSidebarForTool", () => {
   it("does not refresh for read-only tools", () => {
@@ -36,5 +40,33 @@ describe("isConfirmedProductionSend", () => {
     expect(isConfirmedProductionSend("free-text", "write_next")).toBe(false);
     expect(isConfirmedProductionSend("quick-action", "create_book")).toBe(false);
     expect(isConfirmedProductionSend("button", undefined)).toBe(false);
+  });
+});
+
+// R109 批三/1797 号：「从上一检查点继续」白名单（闭集保守）——恢复语义
+// 内建在能力自身的意图才可重发。必红变异靶：把白名单放宽为所有已确认
+// 生产意图，「创建类不放行」用例红。
+describe("isResumeSafeProductionIntent", () => {
+  it("resumable: write_next/short_run/draft_structure/generate_cover", () => {
+    expect(isResumeSafeProductionIntent("write_next")).toBe(true);
+    expect(isResumeSafeProductionIntent("short_run")).toBe(true);
+    expect(isResumeSafeProductionIntent("draft_structure")).toBe(true);
+    expect(isResumeSafeProductionIntent("generate_cover")).toBe(true);
+  });
+
+  it("creating/state-machine intents are not resumable (re-dispatch duplicates artifacts)", () => {
+    expect(isResumeSafeProductionIntent("spinoff_create")).toBe(false);
+    expect(isResumeSafeProductionIntent("fanfic_init")).toBe(false);
+    expect(isResumeSafeProductionIntent("script_create")).toBe(false);
+    expect(isResumeSafeProductionIntent("storyboard_create")).toBe(false);
+    expect(isResumeSafeProductionIntent("interactive_film_create")).toBe(false);
+    expect(isResumeSafeProductionIntent("continuation_import")).toBe(false);
+    expect(isResumeSafeProductionIntent("style_imitation")).toBe(false);
+    expect(isResumeSafeProductionIntent("play_start")).toBe(false);
+    expect(isResumeSafeProductionIntent("translation_create")).toBe(false);
+  });
+
+  it("undefined is not resumable", () => {
+    expect(isResumeSafeProductionIntent(undefined)).toBe(false);
   });
 });

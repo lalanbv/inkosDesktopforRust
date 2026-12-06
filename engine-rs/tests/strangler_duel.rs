@@ -485,6 +485,17 @@ impl std::ops::DerefMut for EngineBin {
 }
 
 async fn spawn_ts_sidecar(root: &Path, port: u16) -> TsSidecar {
+    spawn_ts_sidecar_with_env(root, port, &[]).await
+}
+
+/// R109/1797 号：带额外 env 的 sidecar 装配（截止时间调速等按测试注入——
+/// 不动测试进程 env：对跑多测试并行，进程级 set_var 会串染其它对跑的
+/// spawn 继承面）。
+async fn spawn_ts_sidecar_with_env(
+    root: &Path,
+    port: u16,
+    extra_env: &[(&str, &str)],
+) -> TsSidecar {
     let repo = repo_root();
     let studio = repo.join("packages").join("studio");
     // 跳过 vite 前端自动构建：index.ts 以 dist/index.html 存在性判断。
@@ -495,7 +506,8 @@ async fn spawn_ts_sidecar(root: &Path, port: u16) -> TsSidecar {
     if !index_path.exists() {
         std::fs::write(&index_path, "<!doctype html><title>duel</title>").unwrap();
     }
-    let command = std::process::Command::new("node")
+    let mut command = std::process::Command::new("node");
+    command
         .process_group(0)
         .arg(
             studio
@@ -514,12 +526,16 @@ async fn spawn_ts_sidecar(root: &Path, port: u16) -> TsSidecar {
         ))
         .stderr(std::process::Stdio::from(
             std::fs::File::create("/tmp/duel-tsx-err.log").unwrap(),
-        ))
+        ));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let child = command
         .spawn()
         .expect("node+tsx 起动失败（先确认 packages/studio 依赖已安装）");
     TsSidecar {
         base: format!("http://127.0.0.1:{port}"),
-        child: command,
+        child,
     }
 }
 
@@ -614,6 +630,26 @@ async fn spawn_ts_sidecar_ready(root: &Path) -> TsSidecar {
         }
     }
     panic!("TS sidecar {SIDECAR_SPAWN_ATTEMPTS} 次起动均早退：{last_exit}");
+}
+
+/// R109/1797 号：带 env 注入的就绪探测装配（abort_reason_duel 用）——与
+/// [`spawn_ts_sidecar_ready`] 同一早退换口重试环，仅 spawn 通道不同。
+async fn spawn_ts_sidecar_with_env_ready(root: &Path, extra_env: &[(&str, &str)]) -> TsSidecar {
+    let mut last_exit = String::new();
+    for attempt in 1..=SIDECAR_SPAWN_ATTEMPTS {
+        let port = next_sidecar_port().await;
+        let mut sidecar = spawn_ts_sidecar_with_env(root, port, extra_env).await;
+        match probe_child_ready(&mut sidecar.child, &sidecar.base, "/tmp/duel-tsx-err.log").await {
+            Ok(()) => return sidecar,
+            Err(exit) => {
+                eprintln!(
+                    "[duel] sidecar(env) 第 {attempt}/{SIDECAR_SPAWN_ATTEMPTS} 次起动早退，换口重试：{exit}"
+                );
+                last_exit = exit;
+            }
+        }
+    }
+    panic!("TS sidecar(env) {SIDECAR_SPAWN_ATTEMPTS} 次起动均早退：{last_exit}");
 }
 
 /// 回环直连 client（1583 号）：默认构造（`Client::new()`）无条件读 env/系统
@@ -3135,6 +3171,58 @@ async fn sse_write_next_events(
     collected
 }
 
+/// 全静默 mock：接受 /chat/completions 后永不应答（连接挂起）——首事件窗
+/// 内零流事件（R109/1797 号 abort_reason_duel 场景 A）。
+async fn spawn_silent_mock_llm() -> String {
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(|| async {
+            std::future::pending::<()>().await;
+            "unreachable"
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// 半流 mock：先发一个合法 content 增量块再挂起——空闲窗内无新事件
+/// （R109/1797 号 abort_reason_duel 场景 B；548 号纪律：流必须带合法
+/// finish_reason 才算活流——本 mock 不给终态，靠空闲超时中止）。
+async fn spawn_half_stream_mock_llm() -> String {
+    use futures_util::StreamExt;
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(|| async {
+            let chunk = serde_json::json!({
+                "choices": [{ "delta": { "content": "起" }, "finish_reason": null }]
+            });
+            let first = futures_util::stream::once(async move {
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(format!(
+                    "data: {chunk}\n\n"
+                )))
+            });
+            let hang = futures_util::stream::once(async {
+                std::future::pending::<Result<axum::body::Bytes, std::convert::Infallible>>().await
+            });
+            let body = axum::body::Body::from_stream(first.chain(hang));
+            axum::response::IntoResponse::into_response((
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                body,
+            ))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
 /// R109/1796 号：进度事件与终态诊断两腿同形对跑（task_progress_fields_duel）
 /// ——同一夹具 write-next 带伪会话 sessionId，两腿各跑一次写作链（mock LLM
 /// 「OK」非章节输出 → 链路解析失败 → write:error）：
@@ -3301,6 +3389,157 @@ async fn task_progress_fields_duel() {
     // 引擎 bin 由 EngineBin 守卫在作用域结束时回收。
     eprintln!(
         "进度事件与终态诊断对跑通过：键集两腿恰等（{rust_key_sets:?}）、归属 sessionId=伪会话、首字信号与 lastOutputAt 双端在位、diagnostics 九字段同形"
+    );
+}
+
+/// R109/1797 号：中止原因两腿同形对跑（abort_reason_duel）——截止时间经
+/// env 调速（INKOS_LLM_FIRST_EVENT_TIMEOUT_MS / INKOS_LLM_STREAM_IDLE_TIMEOUT_MS，
+/// 两腿解析序同款 env 优先），write-next 打**挂起 mock**（连接在、零字节/
+/// 首块后零字节）→ 管线中止 → write:error 载荷 diagnostics.endReason：
+/// 场景 A（全静默）= first-event-timeout；场景 B（首块后静默）= output-interrupted。
+/// 两腿同值且各与预期恰等——批三「错误面区分首事件超时与输出中断」的
+/// 端到端验收（共享向量 abort-reason-vectors.json 的活体面）。
+#[tokio::test]
+async fn abort_reason_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    const DEADLINE_ENV: [(&str, &str); 2] = [
+        ("INKOS_LLM_FIRST_EVENT_TIMEOUT_MS", "900"),
+        ("INKOS_LLM_STREAM_IDLE_TIMEOUT_MS", "1200"),
+    ];
+
+    let end_reason_of = |label: &str, events: &[(String, Value)]| -> String {
+        let error_payload = events
+            .iter()
+            .find(|(name, _)| name == "write:error")
+            .map(|(_, payload)| payload)
+            .unwrap_or_else(|| panic!("{label} 无 write:error"));
+        error_payload["diagnostics"]["endReason"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("{label} write:error 无 diagnostics.endReason: {error_payload}")
+            })
+            .to_string()
+    };
+
+    // ── 场景 A：全静默 mock → 首事件超时 ──
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let llm = spawn_silent_mock_llm().await;
+        write_fixture(&root, &llm);
+        write_fixture_ready_for_writing(&root);
+        let ts = spawn_ts_sidecar_with_env_ready(&root, &DEADLINE_ENV).await;
+        let bin_port = next_sidecar_port().await;
+        let mut command = engine_bin::engine_command();
+        command
+            .env("INKOS_PROJECT_ROOT", root.display().to_string())
+            .env("INKOS_PORT", bin_port.to_string())
+            .env(
+                "INKOS_BUILTIN_GENRES_DIR",
+                root.join("assets").join("genres").display().to_string(),
+            )
+            .env(
+                "INKOS_BUILTIN_SKILLS_DIR",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("packages")
+                    .join("core")
+                    .join("skills")
+                    .display()
+                    .to_string(),
+            );
+        for (key, value) in DEADLINE_ENV {
+            command.env(key, value);
+        }
+        command
+            .stdout(std::process::Stdio::from(
+                std::fs::File::create("/tmp/duel-bin-abort-a-out.log").unwrap(),
+            ))
+            .stderr(std::process::Stdio::from(
+                std::fs::File::create("/tmp/duel-bin-abort-a-err.log").unwrap(),
+            ));
+        let mut command = command.spawn().map(EngineBin).expect("bin 起动失败");
+        let bin = format!("http://127.0.0.1:{bin_port}");
+        wait_child_ready(&mut command, &bin, "/tmp/duel-bin-abort-a-err.log").await;
+
+        let ts_events = sse_write_next_events(&ts.base, "b1", "book:b1:write").await;
+        let rust_events = sse_write_next_events(&bin, "b1", "book:b1:write").await;
+        let ts_reason = end_reason_of("TS", &ts_events);
+        let rust_reason = end_reason_of("Rust", &rust_events);
+        assert_eq!(
+            ts_reason, "first-event-timeout",
+            "TS 场景 A endReason: {ts_reason}"
+        );
+        assert_eq!(
+            rust_reason, "first-event-timeout",
+            "Rust 场景 A endReason: {rust_reason}"
+        );
+        eprintln!("场景 A（全静默）两腿 endReason=first-event-timeout 同值");
+    }
+
+    // ── 场景 B：首块后静默 mock → 输出中断 ──
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let llm = spawn_half_stream_mock_llm().await;
+        write_fixture(&root, &llm);
+        write_fixture_ready_for_writing(&root);
+        let ts = spawn_ts_sidecar_with_env_ready(&root, &DEADLINE_ENV).await;
+        let bin_port = next_sidecar_port().await;
+        let mut command = engine_bin::engine_command();
+        command
+            .env("INKOS_PROJECT_ROOT", root.display().to_string())
+            .env("INKOS_PORT", bin_port.to_string())
+            .env(
+                "INKOS_BUILTIN_GENRES_DIR",
+                root.join("assets").join("genres").display().to_string(),
+            )
+            .env(
+                "INKOS_BUILTIN_SKILLS_DIR",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("packages")
+                    .join("core")
+                    .join("skills")
+                    .display()
+                    .to_string(),
+            );
+        for (key, value) in DEADLINE_ENV {
+            command.env(key, value);
+        }
+        command
+            .stdout(std::process::Stdio::from(
+                std::fs::File::create("/tmp/duel-bin-abort-b-out.log").unwrap(),
+            ))
+            .stderr(std::process::Stdio::from(
+                std::fs::File::create("/tmp/duel-bin-abort-b-err.log").unwrap(),
+            ));
+        let mut command = command.spawn().map(EngineBin).expect("bin 起动失败");
+        let bin = format!("http://127.0.0.1:{bin_port}");
+        wait_child_ready(&mut command, &bin, "/tmp/duel-bin-abort-b-err.log").await;
+
+        let ts_events = sse_write_next_events(&ts.base, "b1", "book:b1:write").await;
+        let rust_events = sse_write_next_events(&bin, "b1", "book:b1:write").await;
+        let ts_reason = end_reason_of("TS", &ts_events);
+        let rust_reason = end_reason_of("Rust", &rust_events);
+        assert_eq!(
+            ts_reason, "output-interrupted",
+            "TS 场景 B endReason: {ts_reason}"
+        );
+        assert_eq!(
+            rust_reason, "output-interrupted",
+            "Rust 场景 B endReason: {rust_reason}"
+        );
+        eprintln!("场景 B（首块后静默）两腿 endReason=output-interrupted 同值");
+    }
+
+    eprintln!(
+        "中止原因对跑通过：首事件超时与输出中断两场景两腿 endReason 同值（env 调速 deadline）"
     );
 }
 

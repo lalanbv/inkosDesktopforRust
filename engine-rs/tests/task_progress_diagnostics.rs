@@ -71,3 +71,22 @@ fn field_types_match_shared_golden_shape() {
     let empty_object = empty_value.as_object().unwrap();
     assert_eq!(empty_object.len(), golden_object.len());
 }
+
+/// R109/1797 号：中止错误文本 → 结构化原因的双端同读向量（TS 镜像
+/// `packages/studio/src/__tests__/abort-reason-vectors.test.ts`）。
+#[test]
+fn abort_reason_vectors_match_shared_golden() {
+    let golden = serde_json::from_str::<serde_json::Value>(include_str!(
+        "../../packages/studio/src/__tests__/golden/abort-reason-vectors.json"
+    ))
+    .expect("abort-reason 向量解析失败");
+    for vector in golden["vectors"].as_array().expect("vectors") {
+        let message = vector["message"].as_str().expect("message 字符串");
+        let expect = vector["expect"].as_str().expect("expect 字符串");
+        assert_eq!(
+            inkos_engine::server::task_progress::classify_abort_reason(message),
+            expect,
+            "向量判读漂移: {message}"
+        );
+    }
+}
