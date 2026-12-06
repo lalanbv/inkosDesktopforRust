@@ -18,6 +18,8 @@ import {
 import { buildApiUrl } from "../../hooks/use-api";
 import { exportedRevisionDownloads } from "../../shared/tool-result";
 import { tr } from "../../lib/app-language";
+import { TASK_STALL_THRESHOLD_CHAT_MS, snapshotToTaskProgressState } from "../../lib/task-progress";
+import { StallWaitLine } from "../StallWaitLine";
 import { chatSelectors, useChatStore } from "../../store/chat";
 import { findProposalOutcomeExecution } from "../../store/chat/slices/message/runtime";
 import { usePreferencesStore } from "../../store/preferences";
@@ -1147,6 +1149,12 @@ function PipelineExecution({
           <ChevronDown size={16} className={`text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
         </div>
       </CollapsibleTrigger>
+      {isActive && (
+        <StallWaitLine
+          state={snapshotToTaskProgressState(exec.startedAt, exec.progressSignal)}
+          thresholdMs={TASK_STALL_THRESHOLD_CHAT_MS}
+        />
+      )}
       <ProposedActionPreview
         exec={exec}
         onProposedAction={onProposedAction}

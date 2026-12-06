@@ -61,6 +61,8 @@ import { GitBranch,
   BookOpen
  } from "lucide-react";
 import { genreLabel } from "../lib/genre-labels";
+import { TASK_STALL_THRESHOLD_BOOK_MS } from "../lib/task-progress";
+import { StallWaitLine } from "../components/StallWaitLine";
 import {
   clearBookSettingsDraft,
   loadBookSettingsDraft,
@@ -1070,6 +1072,8 @@ export function BookDetail({
       </div>
 
       <WriteStatusBanner writing={writing} drafting={drafting} lastError={activity.lastError} t={t} />
+      {/* R109/1795 号：write-next 无进展等待行（阈值 45 秒＝30 秒节奏加余量；判据表 lib/task-progress.ts） */}
+      <StallWaitLine state={activity.progress} thresholdMs={TASK_STALL_THRESHOLD_BOOK_MS} />
 
       {/* Tool Strip */}
       <div className="flex flex-wrap items-center gap-2 py-1">

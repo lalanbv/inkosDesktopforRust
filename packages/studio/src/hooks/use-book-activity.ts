@@ -1,3 +1,5 @@
+import type { TaskProgressEventInput, TaskProgressState } from "../lib/task-progress";
+import { deriveTaskProgress } from "../lib/task-progress";
 import type { SSEMessage } from "./use-sse";
 
 const START_EVENTS = new Set(["write:start", "draft:start"]);
@@ -58,6 +60,8 @@ export interface BookActivity {
   readonly writing: boolean;
   readonly drafting: boolean;
   readonly lastError: string | null;
+  /** R109/1795 号：write 任务的信号面（判据表派生；lib/task-progress.ts 单源）。 */
+  readonly progress: TaskProgressState;
 }
 
 export interface SidebarBookSummary {
@@ -121,10 +125,31 @@ export function deriveBookActivity(messages: ReadonlyArray<SSEMessage>, bookId: 
   let drafting = false;
   let lastError: string | null = null;
 
-  for (const message of messages) {
-    if (getBookId(message) !== bookId) continue;
+  // R109/1795 号：write 任务的进度/日志/文本增量事件不带 bookId，按 176 号
+  // 伪会话 id（`book:{bookId}:write`，write-next 请求体 sessionId 与 SSE 归属
+  // 同锚）归因到本书；生命周期事件仍按 bookId。判据表与派生单源在
+  // lib/task-progress.ts（ping 永不、progress 等值不推进、*:error 终态）。
+  const writeSession = writeTaskSessionId(bookId);
+  const signalEvents: TaskProgressEventInput[] = [];
+  let startedAt: number | null = null;
 
-    const data = message.data as { error?: unknown } | null;
+  for (const message of messages) {
+    const data = message.data as
+      | { error?: unknown; sessionId?: unknown; totalChars?: unknown; text?: unknown }
+      | null;
+    const bookMatches = getBookId(message) === bookId;
+    const sessionMatches = typeof data?.sessionId === "string" && data.sessionId === writeSession;
+    if (!bookMatches && !sessionMatches) continue;
+
+    if (bookMatches && START_EVENTS.has(message.event) && startedAt === null) {
+      startedAt = message.timestamp;
+    }
+    signalEvents.push({
+      event: message.event,
+      timestamp: message.timestamp,
+      totalChars: data?.totalChars,
+      text: typeof data?.text === "string" ? data.text : undefined,
+    });
 
     switch (message.event) {
       case "write:start":
@@ -156,7 +181,7 @@ export function deriveBookActivity(messages: ReadonlyArray<SSEMessage>, bookId: 
     }
   }
 
-  return { writing, drafting, lastError };
+  return { writing, drafting, lastError, progress: deriveTaskProgress(signalEvents, startedAt ?? undefined) };
 }
 
 /**

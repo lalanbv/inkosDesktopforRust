@@ -1,4 +1,5 @@
 import type { ActionPayload, ActionSource, PlayMode, RequestedIntent, SessionKind } from "@actalk/inkos-core";
+import type { TaskProgressSnapshot } from "../../lib/task-progress.js";
 
 // -- Data types --
 
@@ -32,6 +33,9 @@ export interface ToolExecution {
   logs?: string[];
   startedAt: number;
   completedAt?: number;
+  // R109/1795 号：最近一次有效信号锚（判据表见 lib/task-progress.ts；纯界面
+  // 运行时字段，不落盘、任务快照重放不带它——恢复后等待行重新从 0 计时）。
+  progressSignal?: TaskProgressSnapshot;
   // 后台生产任务的工具卡（来自带 background 标记的 tool:start 或任务快照恢复）。
   // 无 executionId 事件的回退路由据此跳过任务卡，只挂聊天轮工具卡。
   background?: boolean;

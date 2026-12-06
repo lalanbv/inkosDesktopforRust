@@ -3,6 +3,7 @@ import { streamGapLogLine } from "@actalk/inkos-core/state/stream-gap";
 import type { ChatStore, Message, MessageActions, MessagePart, PipelineStage, ToolExecution } from "../../types";
 import { shouldRefreshSidebarForTool } from "../../message-policy";
 import { tr } from "../../../../lib/app-language";
+import { narrativeSignalFrom, progressSignalFrom } from "../../../../lib/task-progress";
 import {
   deriveFlat,
   extractToolDetails,
@@ -273,6 +274,9 @@ export function attachSessionStreamListeners({
 
   const applyStageProgress = (execution: ToolExecution, data: StreamProgressEventData): ToolExecution => ({
     ...execution,
+    // R109/1795 号：判据表（lib/task-progress.ts）——totalChars 未增加的
+    // progress 事件不推进信号锚（服务端墙钟定时器无新字也发）。
+    progressSignal: progressSignalFrom(execution.progressSignal, Date.now(), data.totalChars),
     stages: execution.stages?.map((stage) =>
       stage.status === "active"
         ? {
@@ -550,6 +554,9 @@ export function attachSessionStreamListeners({
             const execution = { ...previous };
             execution.status = data.isError ? "error" : "completed";
             execution.completedAt = Date.now();
+            // R109/1795 号：tool:end 恒为有效信号（判据表）——此后状态终了，
+            // 等待行随 status 离开运行态自然消失。
+            execution.progressSignal = narrativeSignalFrom(execution.progressSignal, Date.now(), "tool");
             execution.stages = execution.stages?.map((stage) =>
               stage.status !== "completed"
                 ? { ...stage, status: "completed" as const, progress: undefined }
@@ -586,6 +593,8 @@ export function attachSessionStreamListeners({
           const appendLog = (execution: ToolExecution): ToolExecution => ({
             ...execution,
             logs: appendBoundedToolLogs(execution.logs, [message]),
+            // R109/1795 号：log 恒为有效信号（判据表），推进等待行锚点。
+            progressSignal: narrativeSignalFrom(execution.progressSignal, Date.now(), "log"),
           });
           // 带 executionId 的日志（后台生产任务）按 id 精确定位工具卡；卡还没
           // 出现时直接丢弃这条（任务快照重放会带回累积的 logs），不能回退到
@@ -655,9 +664,14 @@ export function attachSessionStreamListeners({
           // 对应的任务卡上；卡不存在时丢弃这条（任务快照重放会带回状态），
           // 绝不写进聊天流消息——并行时会把任务状态串排进聊天轮。
           if (executionId) {
-            const messages = updateToolPartById(runtime.messages, executionId, (execution) =>
-              applyContextCompressionToExecution(execution, category, phase, data),
-            );
+            const messages = updateToolPartById(runtime.messages, executionId, (execution) => {
+              const applied = applyContextCompressionToExecution(execution, category, phase, data);
+              // R109/1795 号：compression 恒为有效信号（判据表）。
+              return {
+                ...applied,
+                progressSignal: narrativeSignalFrom(applied.progressSignal, Date.now(), "compression"),
+              };
+            });
             return messages ? { messages } : {};
           }
           const [messages, stream] = getOrCreateStream(runtime.messages, streamTs);
