@@ -6999,3 +6999,131 @@ async fn budget_status_cache_duel() {
         "R80 缓存命中入账对跑：两腿 budget-status 缓存四键逐键全等（prompt=600/命中=250/写=0/命中率 0.42，旧行缺列按 0 读）"
     );
 }
+
+// ===== 1793 号（R120 批三 / R110）：会话聊天路重试预算对跑 =====
+
+/// 502 恒答 mock（1793 专用）：Retry-After: 0 让两腿重试退避都不空等；
+/// 计数器外置，同 mock 供两腿顺序使用（delta 计数分腿）。
+async fn spawn_502_mock_llm_1793() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::AtomicUsize;
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let sink = hits.clone();
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |_: axum::Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                use std::sync::atomic::Ordering;
+                sink.fetch_add(1, Ordering::SeqCst);
+                axum::response::IntoResponse::into_response((
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    [(axum::http::header::RETRY_AFTER, "0")],
+                    serde_json::json!({ "error": { "message": "bad gateway", "type": "bad_gateway" } }).to_string(),
+                ))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/v1"), hits)
+}
+
+/// R110 验收（v19 §3.3 批三）：同 502 恒答负载下，会话聊天路两腿的上游调用
+/// 预算**不同**（1793 活体实测定表）：Node=guard/observe 链 3 次（1 初次+2 重试）、
+/// Rust=stream_chat 直连 1 次（205 号 transient 环只包 chat_transient 管线面，
+/// 会话 agent loop 的 RouterLoopChat 直调 stream_chat 不经它）。对账钉现状+理由
+/// 不强拉齐（拉齐属产品决策）。预算钉读两腿共读的对照表 `llm-retry-parity.json`
+/// （Node 侧 `llm-retry-parity.node.test.ts` 同读并活体钉 chatCompletion 语义层
+/// 同值——config-write-parity 同型）。终态错误两腿不同形（错误包装层不同，
+/// 1666 同口径折叠记账）。
+#[tokio::test]
+async fn chat_retry_budget_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let table: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../packages/studio/src/__tests__/golden/llm-retry-parity.json"
+    )))
+    .expect("llm-retry-parity.json 解析失败");
+    let expected = &table["duelBudget"]["upstreamCallsExpected"];
+    let rust_expected = expected["rust"].as_u64().expect("duelBudget.rust 缺失") as usize;
+    let node_expected = expected["node"].as_u64().expect("duelBudget.node 缺失") as usize;
+    let mock_status = table["duelBudget"]["mockStatus"].as_u64().unwrap_or(502);
+    assert_eq!(mock_status, 502, "对照表 mockStatus 漂移——测试负载随之改");
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let (llm_base, hits) = spawn_502_mock_llm_1793().await;
+    write_fixture(&root, &llm_base);
+
+    use std::sync::atomic::Ordering;
+
+    // --- Rust 腿（真进程，先独占 mock）---
+    let rust = spawn_rust_engine(&root, &llm_base).await;
+    wait_ready(&rust).await;
+    let session_id = "1793099000001-duel";
+    let (status, body) = post_json(
+        &rust,
+        "/api/v1/sessions",
+        &json!({ "sessionId": session_id, "sessionKind": "chat" }).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "Rust 腿建会话失败：{body}");
+    let (agent_status, agent_body) = post_json(
+        &rust,
+        "/api/v1/agent",
+        &json!({ "instruction": "Describe the gallery.", "sessionId": session_id }).to_string(),
+    )
+    .await;
+    let rust_calls = hits.load(Ordering::SeqCst);
+    assert_eq!(
+        rust_calls, rust_expected,
+        "Rust 会话路上游调用数：表钉 {rust_expected}，实测 {rust_calls}（agent_status={agent_status}，body 前缀={}）",
+        agent_body.to_string().chars().take(160).collect::<String>()
+    );
+    let rust_text = agent_body.to_string();
+    assert!(
+        !rust_text.contains("Describe the gallery."),
+        "Rust 腿 502 恒答下不应产生成功助手答案"
+    );
+    drop(rust);
+
+    // --- Node 腿（真 tsx sidecar，复用同 mock——delta 计数分腿）---
+    let before_ts = hits.load(Ordering::SeqCst);
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let ts_session = "1793099000002-duel";
+    let (status, body) = post_json(
+        &ts,
+        "/api/v1/sessions",
+        &json!({ "sessionId": ts_session, "sessionKind": "chat" }).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "Node 腿建会话失败：{body}");
+    let (agent_status, agent_body) = post_json(
+        &ts,
+        "/api/v1/agent",
+        &json!({ "instruction": "Describe the gallery.", "sessionId": ts_session }).to_string(),
+    )
+    .await;
+    let after_ts = hits.load(Ordering::SeqCst);
+    let ts_calls = after_ts - before_ts;
+    assert_eq!(
+        ts_calls, node_expected,
+        "Node 会话路上游调用数：表钉 {node_expected}，实测 {ts_calls}（agent_status={agent_status}，body 前缀={}）",
+        agent_body.to_string().chars().take(160).collect::<String>()
+    );
+    let ts_text = agent_body.to_string();
+    assert!(
+        !ts_text.contains("Describe the gallery."),
+        "Node 腿 502 恒答下不应产生成功助手答案"
+    );
+
+    eprintln!(
+        "1793 重试预算对跑（对账钉现状）：同 502 恒答负载下 Rust 会话路 {rust_calls} 次（直连零重试）、Node 会话路 {ts_calls} 次（guard/observe 链 1+2），终态均无成功答案"
+    );
+}

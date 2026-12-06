@@ -882,6 +882,25 @@ export function isRetryableLLMError(error: unknown): boolean {
     || isTransientLLMHttpError(error);
 }
 
+/**
+ * 1793 号（R120 批三）重试面定线总注（对照表：studio golden/llm-retry-parity.json，
+ * 两腿测试同读）——本仓重试共五层，职责与预算以实查为准：
+ * ①上游传输层（provider-retry）：maxRetries 缺省 0=关（本仓不传；openai SDK 亦被
+ *   适配器关死；retryAssistantCall 无调用点）——「语义层留本仓、传输层交上游」
+ *   的施工图定线经实查落形为「上游传输重试保持关闭」。
+ * ②chatCompletion 语义层（本函数）：TRANSIENT_LLM_RETRIES=2，判据 isRetryableLLMError，
+ *   Retry-After 头优先退避、否则线性 800ms×n。
+ * ③pi-stream 非流式 HTTP 内层（guardedPiNonStreaming 的 JSON 拉取）：同预算同判据；
+ *   仅会话/worker 非流式路径（无外层包裹，叠乘不发生——1793 探针实测 chatCompletion
+ *   buffered pi 路走 piCompleteSimple 不经它，502 恰 3 次）。
+ * ④observe 传输级（pi-stream observeModelStream）：emptyRetries=1，空响应/缺必需
+ *   工具/参数截断/流僵死/空流抛错（1792 增）同上下文重试一次。
+ * ⑤guard 零事件传输层（guardAssistantMessageStream）：TRANSIENT_LLM_RETRIES=2，
+ *   仅零可见事件时启用，800ms×attempt 退避。
+ * 两腿预算对账：Rust 会话路 stream_chat 直连零重试（205 号 transient 环只包管线
+ * chat_transient）——duel `chat_retry_budget_duel` 按表钉现状；管线 chat 面两腿
+ * 语义层同值 2（Rust TRANSIENT_RETRIES=2）。
+ */
 export async function withTransientLLMRetry<T>(
   run: (attempt: number) => Promise<T>,
   options?: { readonly enabled?: boolean; readonly signal?: AbortSignal; readonly canReplay?: (error:unknown)=>boolean },
