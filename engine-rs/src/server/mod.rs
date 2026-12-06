@@ -58,7 +58,7 @@ use axum::{
     extract::State,
     http::StatusCode,
     response::IntoResponse,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -600,6 +600,19 @@ fn books_domain_router(
         .route(
             "/api/v1/books/{id}/chapters/{num}/approve",
             post(books_state_routes::approve_chapter).with_state(books.clone()),
+        )
+        // R103 批一/1799 号：正文批注（按章边车 CRUD；TS 腿 server.ts 同契约）。
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations",
+            get(books_state_routes::get_annotations)
+                .post(books_state_routes::create_annotation)
+                .with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}",
+            patch(books_state_routes::update_annotation)
+                .delete(books_state_routes::delete_annotation)
+                .with_state(books.clone()),
         )
         .route(
             "/api/v1/books/{id}/chapters/{num}/reject",

@@ -1,0 +1,328 @@
+{
+  "comment": "R103 批一/1799 号：正文批注锚定四级重定位共享向量。locate 判定序 exact→shifted→fuzzy→missing；偏移单位 UTF-16 码元；位移命中两臂=首尾缀合覆盖整条引文 或 首尾各>=4 码元吻合；fuzzy 要求引文头部 FUZZY_HEAD(12) 码元恰一次命中。constants 与 TS/Rust 双端常量同值锁死。",
+  "constants": {
+    "prefixTail": 24,
+    "suffixHead": 24,
+    "fuzzyHead": 12
+  },
+  "locate": [
+    {
+      "name": "exact-unique",
+      "content": "夜色渐深。他握紧了手中的剑，指节发白。",
+      "anchor": {
+        "quote": "他握紧了手中的剑",
+        "prefix": "",
+        "suffix": "远处的灯火",
+        "start": 5,
+        "end": 13
+      },
+      "expect": {
+        "status": "exact",
+        "start": 5,
+        "end": 13
+      }
+    },
+    {
+      "name": "exact-nearest-start",
+      "content": "云压得很低。云压得很低，人也低。",
+      "anchor": {
+        "quote": "云压得很低",
+        "prefix": "",
+        "suffix": "",
+        "start": 6,
+        "end": 11
+      },
+      "expect": {
+        "status": "exact",
+        "start": 6,
+        "end": 11
+      }
+    },
+    {
+      "name": "exact-tie-earlier",
+      "content": "云压得很低。云压得很低，人也低。",
+      "anchor": {
+        "quote": "云压得很低",
+        "prefix": "",
+        "suffix": "",
+        "start": 3,
+        "end": 8
+      },
+      "expect": {
+        "status": "exact",
+        "start": 0,
+        "end": 5
+      }
+    },
+    {
+      "name": "exact-after-ten-unit-insertion",
+      "content": "窗外忽然刮起了大风来灯下的墨迹未干。",
+      "anchor": {
+        "quote": "墨迹未干",
+        "prefix": "灯下的",
+        "suffix": "。",
+        "start": 3,
+        "end": 7
+      },
+      "expect": {
+        "status": "exact",
+        "start": 13,
+        "end": 17
+      }
+    },
+    {
+      "name": "shifted-middle-rewritten",
+      "content": "夜色渐深。他握紧了手中那柄剑，指节发白。远处的灯火忽明忽暗。",
+      "anchor": {
+        "quote": "他握紧了手中的剑，指节发白",
+        "prefix": "夜色渐深。",
+        "suffix": "。远处的灯火",
+        "start": 5,
+        "end": 18
+      },
+      "expect": {
+        "status": "shifted",
+        "start": 5,
+        "end": 19
+      }
+    },
+    {
+      "name": "shifted-window-dissimilar-falls-to-missing",
+      "content": "夜色渐深。风把烛火吹得摇晃。远处的灯火忽明忽暗。",
+      "anchor": {
+        "quote": "他握紧了手中的剑",
+        "prefix": "夜色渐深。",
+        "suffix": "。远处的灯火",
+        "start": 5,
+        "end": 13
+      },
+      "expect": {
+        "status": "missing",
+        "start": 5,
+        "end": 13
+      }
+    },
+    {
+      "name": "fuzzy-head-unique",
+      "content": "夜深了。他握紧了手中的剑，指节发力，转身离开。",
+      "anchor": {
+        "quote": "他握紧了手中的剑，指节发白",
+        "prefix": "",
+        "suffix": "",
+        "start": 4,
+        "end": 17
+      },
+      "expect": {
+        "status": "fuzzy",
+        "start": 4,
+        "end": 17
+      }
+    },
+    {
+      "name": "fuzzy-head-ambiguous-missing",
+      "content": "他握紧了手中的剑，指节发力。他握紧了手中的剑，指节发力。",
+      "anchor": {
+        "quote": "他握紧了手中的剑，指节发白",
+        "prefix": "",
+        "suffix": "",
+        "start": 0,
+        "end": 13
+      },
+      "expect": {
+        "status": "missing",
+        "start": 0,
+        "end": 13
+      }
+    },
+    {
+      "name": "missing-empty-content",
+      "content": "",
+      "anchor": {
+        "quote": "墨迹未干",
+        "prefix": "",
+        "suffix": "",
+        "start": 5,
+        "end": 9
+      },
+      "expect": {
+        "status": "missing",
+        "start": 5,
+        "end": 9
+      }
+    },
+    {
+      "name": "missing-quote-longer-than-content",
+      "content": "灯下。",
+      "anchor": {
+        "quote": "墨迹未干灯下",
+        "prefix": "",
+        "suffix": "",
+        "start": 0,
+        "end": 6
+      },
+      "expect": {
+        "status": "missing",
+        "start": 0,
+        "end": 6
+      }
+    }
+  ],
+  "annotateView": {
+    "content": "灯下的墨迹未干。",
+    "file": {
+      "version": 1,
+      "revision": 2,
+      "chapter": 3,
+      "items": [
+        {
+          "id": "a-000001",
+          "status": "pending",
+          "content": "节奏可以再紧一点",
+          "anchor": {
+            "quote": "墨迹未干",
+            "prefix": "灯下的",
+            "suffix": "。",
+            "start": 3,
+            "end": 7
+          },
+          "basedOnHash": "056f97beb54258fc",
+          "createdAt": "2026-12-07T08:00:00.000Z",
+          "resolvedAt": null,
+          "resolution": null
+        },
+        {
+          "id": "a-000002",
+          "status": "resolved",
+          "content": "错字",
+          "anchor": {
+            "quote": "墨迹未干",
+            "prefix": "灯下的",
+            "suffix": "。",
+            "start": 3,
+            "end": 7
+          },
+          "basedOnHash": "0000000000000000",
+          "createdAt": "2026-12-07T08:01:00.000Z",
+          "resolvedAt": "2026-12-07T09:00:00.000Z",
+          "resolution": {
+            "mode": "manual"
+          }
+        }
+      ]
+    },
+    "expect": {
+      "currentHashWouldBe": "056f97beb54258fc",
+      "staleCount": 1,
+      "items": [
+        {
+          "id": "a-000001",
+          "stale": false,
+          "location": {
+            "status": "exact",
+            "start": 3,
+            "end": 7
+          }
+        },
+        {
+          "id": "a-000002",
+          "stale": true,
+          "location": {
+            "status": "exact",
+            "start": 3,
+            "end": 7
+          }
+        }
+      ]
+    }
+  },
+  "nextId": [
+    {
+      "name": "empty-items",
+      "items": [],
+      "expect": "a-000001"
+    },
+    {
+      "name": "max-plus-one",
+      "items": [
+        {
+          "id": "a-000001"
+        },
+        {
+          "id": "a-000003"
+        }
+      ],
+      "expect": "a-000004"
+    },
+    {
+      "name": "ignore-foreign-ids",
+      "items": [
+        {
+          "id": "a-000042"
+        },
+        {
+          "id": "x-7"
+        }
+      ],
+      "expect": "a-000043"
+    },
+    {
+      "name": "seven-digit-id",
+      "items": [
+        {
+          "id": "a-0000010"
+        }
+      ],
+      "expect": "a-000011"
+    }
+  ],
+  "fileName": [
+    {
+      "chapter": 1,
+      "expectName": "chapter-0001.annotations.json"
+    },
+    {
+      "chapter": 12,
+      "expectName": "chapter-0012.annotations.json"
+    },
+    {
+      "chapter": 1234,
+      "expectName": "chapter-1234.annotations.json"
+    },
+    {
+      "chapter": 7,
+      "expectRelative": "story/runtime/chapter-0007.annotations.json"
+    }
+  ],
+  "validate": [
+    {
+      "name": "empty-content",
+      "input": {
+        "content": "",
+        "quote": "墨迹",
+        "prefix": "",
+        "suffix": ""
+      },
+      "expect": "annotation content must not be empty"
+    },
+    {
+      "name": "empty-quote",
+      "input": {
+        "content": "批注文字",
+        "quote": "",
+        "prefix": "",
+        "suffix": ""
+      },
+      "expect": "annotation quote must not be empty"
+    },
+    {
+      "name": "valid",
+      "input": {
+        "content": "节奏可以再紧一点",
+        "quote": "墨迹未干",
+        "prefix": "灯下的",
+        "suffix": "。"
+      },
+      "expect": null
+    }
+  ]
+}

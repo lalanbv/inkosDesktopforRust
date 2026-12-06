@@ -128,6 +128,10 @@
     "./state/volumes": {
       "types": "./dist/state/volumes.d.ts",
       "import": "./dist/state/volumes.js"
+    },
+    "./utils/annotations": {
+      "types": "./dist/utils/annotations.d.ts",
+      "import": "./dist/utils/annotations.js"
     }
   },
   "files": [

@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use axum::body::Bytes;
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -1419,6 +1419,376 @@ pub async fn delete_chapter(
         // TS DELETE 错误 → 400（与 PUT 的 500 不同）。
         Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))),
     }
+}
+
+// ── R103 批一/1799 号：正文批注（按章边车 CRUD）────────────────────
+//
+// 存储 story/runtime/chapter-NNNN.annotations.json（与上下文边车同目录族：
+// 章合并/重排事务的产物重编号按 chapter-NNNN.* 前缀整族跟走——collect_
+// artifacts 面已覆盖 .annotations.json 后缀，零额外接线）。GET 读取面对盘上
+// 正文逐条派生锚定位（四级重定位 annotate_view）与 stale（basedOnHash ≠
+// editorBaselineHash(盘上正文)，深化四 §4.2——与保存基线 409 同族同源）；
+// 写面 revision 递增 + 可选 expectedRevision 并发校验（不符 409
+// ANNOTATION_REVISION_CONFLICT，缺省跳过）。锚存储态两值 pending/resolved；
+// 「已失锚」是读取面 location.status=missing 的呈现态（失锚不清除）。
+
+use crate::utils::annotations::{
+    annotate_view, annotations_file_name, next_annotation_id, validate_annotation_input,
+    AnnotationAnchor, AnnotationFile, AnnotationItem, AnnotationResolution, AnnotationStatus,
+    MAX_ANNOTATIONS_PER_CHAPTER,
+};
+
+/// 边车缺省形态（文件不存在/损坏时按空表起步——损坏不硬拒，宽松读）。
+fn default_annotations_file(chapter: u32) -> AnnotationFile {
+    AnnotationFile {
+        version: 1,
+        revision: 0,
+        chapter,
+        items: Vec::new(),
+    }
+}
+
+async fn read_annotations_file(book_dir: &std::path::Path, chapter: u32) -> AnnotationFile {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(annotations_file_name(chapter));
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) => {
+            serde_json::from_str(&text).unwrap_or_else(|_| default_annotations_file(chapter))
+        }
+        Err(_) => default_annotations_file(chapter),
+    }
+}
+
+async fn write_annotations_file(
+    book_dir: &std::path::Path,
+    file: &AnnotationFile,
+) -> Result<(), String> {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(annotations_file_name(file.chapter));
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("Failed to create runtime directory: {error}"))?;
+    }
+    let mut serialized = serde_json::to_string_pretty(file)
+        .map_err(|error| format!("Failed to serialize annotations: {error}"))?;
+    serialized.push('\n');
+    crate::utils::atomic_file_set::write_file_atomic(&path, &serialized)
+        .await
+        .map_err(|error| format!("Failed to write annotations: {error}"))
+}
+
+/// 盘上章正文（三种章名兼容由 resolve_chapter_file 承担；缺文件=None）。
+async fn chapter_disk_content(book_dir: &std::path::Path, chapter: u32) -> Option<String> {
+    let chapters_dir = book_dir.join("chapters");
+    let file_name =
+        crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, chapter).await?;
+    tokio::fs::read_to_string(chapters_dir.join(file_name))
+        .await
+        .ok()
+}
+
+/// TS parseInt 同构的章号解析（NaN/非正 → 展示形态错误，put_chapter 同文案）。
+fn chapter_number_or_error(
+    chapter: &str,
+) -> Result<u32, (StatusCode, axum::Json<serde_json::Value>)> {
+    let Some(number) = ts_parse_int(chapter).filter(|n| *n >= 1) else {
+        let display = ts_parse_int(chapter).map_or("NaN".to_string(), |n| n.to_string());
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {display} not found.") })),
+        ));
+    };
+    Ok(number as u32)
+}
+
+/// revision 并发校验（缺省跳过；不符 409 同码同文——TS 腿镜像）。
+fn revision_conflict(
+    file: &AnnotationFile,
+    expected: Option<u32>,
+) -> Option<(StatusCode, axum::Json<serde_json::Value>)> {
+    if let Some(expected) = expected {
+        if expected != file.revision {
+            return Some((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Annotations were modified elsewhere. Reload the list before saving.",
+                    "code": "ANNOTATION_REVISION_CONFLICT",
+                    "revision": file.revision,
+                })),
+            ));
+        }
+    }
+    None
+}
+
+pub async fn get_annotations(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    // 章缺失 → 404（与 read_chapter 同水位）。
+    let Some(content) = chapter_disk_content(&book_dir, chapter_number).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    };
+    let file = read_annotations_file(&book_dir, chapter_number).await;
+    let (views, stale_count) = annotate_view(&content, &file);
+    let items = serde_json::to_value(&views).unwrap_or_else(|_| json!([]));
+    (
+        StatusCode::OK,
+        Json(json!({
+            "version": file.version,
+            "revision": file.revision,
+            "chapter": file.chapter,
+            "items": items,
+            "staleCount": stale_count,
+        })),
+    )
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationCreateBody {
+    pub content: String,
+    pub quote: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
+    #[serde(default)]
+    pub start: Option<u32>,
+    #[serde(default)]
+    pub end: Option<u32>,
+    /// 缺省时服务端按盘上正文现算（建批注即已保存态；编辑未保存时前端显式传）。
+    #[serde(default)]
+    pub based_on_hash: Option<String>,
+}
+
+pub async fn create_annotation(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let empty = String::new();
+    let content = parsed
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&empty);
+    let quote = parsed
+        .get("quote")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&empty);
+    let prefix = parsed
+        .get("prefix")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&empty);
+    let suffix = parsed
+        .get("suffix")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&empty);
+    if let Some(message) = validate_annotation_input(content, quote, prefix, suffix) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": message })));
+    }
+    let start = parsed
+        .get("start")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u32;
+    let end = parsed
+        .get("end")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u32;
+    let book_dir = runtime.state.book_dir(&book_id);
+    let disk_content = match chapter_disk_content(&book_dir, chapter_number).await {
+        Some(value) => value,
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+            )
+        }
+    };
+    let based_on_hash = parsed
+        .get("basedOnHash")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::utils::editor_draft::editor_baseline_hash(&disk_content));
+    let mut file = read_annotations_file(&book_dir, chapter_number).await;
+    if file.items.len() >= MAX_ANNOTATIONS_PER_CHAPTER {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "annotation count exceeds the per-chapter limit" })),
+        );
+    }
+    let now = utc_now_iso();
+    let item = AnnotationItem {
+        id: next_annotation_id(&file.items),
+        status: AnnotationStatus::Pending,
+        content: content.to_string(),
+        anchor: AnnotationAnchor {
+            quote: quote.to_string(),
+            prefix: prefix.to_string(),
+            suffix: suffix.to_string(),
+            start,
+            end,
+        },
+        based_on_hash,
+        created_at: now,
+        resolved_at: None,
+        resolution: None,
+    };
+    file.items.push(item);
+    file.revision += 1;
+    file.version = 1;
+    file.chapter = chapter_number;
+    if let Err(error) = write_annotations_file(&book_dir, &file).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        );
+    }
+    let stored = file.items.last().expect("just pushed");
+    let payload = serde_json::to_value(stored).unwrap_or_else(|_| json!({}));
+    (
+        StatusCode::CREATED,
+        Json(json!({ "item": payload, "revision": file.revision })),
+    )
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationPatchBody {
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<u32>,
+}
+
+pub async fn update_annotation(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+    body: Bytes,
+) -> impl IntoResponse {
+    // 段名 annotationId 与 TS 腿同形（路由 parity 归一按段名比对）。
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let parsed: AnnotationPatchBody =
+        serde_json::from_slice(&body).unwrap_or(AnnotationPatchBody {
+            content: None,
+            status: None,
+            expected_revision: None,
+        });
+    let book_dir = runtime.state.book_dir(&book_id);
+    let mut file = read_annotations_file(&book_dir, chapter_number).await;
+    if let Some(response) = revision_conflict(&file, parsed.expected_revision) {
+        return response;
+    }
+    let Some(index) = file.items.iter().position(|item| item.id == annotation_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Annotation {annotation_id} not found") })),
+        );
+    };
+    if let Some(content) = &parsed.content {
+        if let Some(message) =
+            validate_annotation_input(content, &file.items[index].anchor.quote, "", "")
+        {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": message })));
+        }
+        file.items[index].content = content.clone();
+    }
+    if let Some(status) = &parsed.status {
+        match status.as_str() {
+            "resolved" => {
+                file.items[index].status = AnnotationStatus::Resolved;
+                file.items[index].resolved_at = Some(utc_now_iso());
+                file.items[index].resolution = Some(AnnotationResolution {
+                    mode: "manual".to_string(),
+                });
+            }
+            "pending" => {
+                file.items[index].status = AnnotationStatus::Pending;
+                file.items[index].resolved_at = None;
+                file.items[index].resolution = None;
+            }
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "status must be pending or resolved" })),
+                )
+            }
+        }
+    }
+    file.revision += 1;
+    if let Err(error) = write_annotations_file(&book_dir, &file).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        );
+    }
+    let stored = &file.items[index];
+    let payload = serde_json::to_value(stored).unwrap_or_else(|_| json!({}));
+    (
+        StatusCode::OK,
+        Json(json!({ "item": payload, "revision": file.revision })),
+    )
+}
+
+/// DELETE 的并发校验走 query（DELETE body 兼容性差——两腿同契约）。
+pub async fn delete_annotation(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let expected_revision = query
+        .get("expectedRevision")
+        .and_then(|value| value.parse::<u32>().ok());
+    let book_dir = runtime.state.book_dir(&book_id);
+    let mut file = read_annotations_file(&book_dir, chapter_number).await;
+    if let Some(response) = revision_conflict(&file, expected_revision) {
+        return response;
+    }
+    let Some(index) = file.items.iter().position(|item| item.id == annotation_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Annotation {annotation_id} not found") })),
+        );
+    };
+    file.items.remove(index);
+    file.revision += 1;
+    if let Err(error) = write_annotations_file(&book_dir, &file).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "revision": file.revision, "removedId": annotation_id })),
+    )
 }
 
 // ── POST /api/v1/books/:id/chapters/:num/split（R48a/1641 号）──────
@@ -3173,6 +3543,15 @@ mod tests {
                 "/api/v1/books/{id}/chapters/{num}",
                 axum::routing::get(read_chapter).put(put_chapter),
             )
+            // R103 批一/1799 号：批注 CRUD（R91 教训：被测路由真实注册）。
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations",
+                axum::routing::get(get_annotations).post(create_annotation),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}",
+                axum::routing::patch(update_annotation).delete(delete_annotation),
+            )
             .route(
                 "/api/v1/books/{id}/chapters/{num}/approve",
                 axum::routing::post(approve_chapter),
@@ -3247,6 +3626,177 @@ mod tests {
         builder
             .body(axum::body::Body::from(body.unwrap_or("").to_string()))
             .unwrap()
+    }
+
+    /// R103 批一/1799 号：批注 CRUD 活体（TS chapter-annotations-routes 同水位
+    /// 镜像）——空表起步 → POST 201 → GET 派生 location/stale → PATCH 解决 →
+    /// revision 冲突 409 → DELETE。边车落盘 story/runtime/chapter-NNNN.
+    /// annotations.json。
+    #[tokio::test]
+    async fn annotations_crud_route_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let base = dir.path().join("books").join("b1");
+
+        // ① 空表 GET：revision 0 + 空 items + staleCount 0。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["revision"], 0);
+        assert_eq!(body["items"].as_array().unwrap().len(), 0);
+        assert_eq!(body["staleCount"], 0);
+
+        // ② POST 201：id 分配 a-000001；边车落盘按章边车路径。
+        let create = r##"{"content":"节奏可以再紧一点","quote":"林动睁开双眼","prefix":"# 第1章 风起\n\n","suffix":"","start":10,"end":16}"##;
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations",
+                Some(create),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = json_body(response).await;
+        assert_eq!(body["item"]["id"], "a-000001");
+        assert_eq!(body["item"]["status"], "pending");
+        assert_eq!(body["item"]["basedOnHash"].as_str().map(str::len), Some(16));
+        assert_eq!(body["revision"], 1);
+        let sidecar = base
+            .join("story")
+            .join("runtime")
+            .join("chapter-0001.annotations.json");
+        assert!(
+            sidecar.exists(),
+            "边车必须落在 story/runtime/（与上下文边车同族）"
+        );
+
+        // ③ quote 空校验 → 400（双端同文）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations",
+                Some(r#"{"content":"x","quote":""}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "annotation quote must not be empty"
+        );
+
+        // ④ GET 派生：location=exact（盘上正文含引文）；stale=false。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["location"]["status"], "exact");
+        assert_eq!(body["items"][0]["stale"], false);
+
+        // ⑤ 章正文被改 → stale=true（basedOnHash ≠ 当前盘上指纹）；quote 完好
+        // 仅位置移动 → exact 重定位（区间后移）。
+        std::fs::write(
+            base.join("chapters").join("0001_风起.md"),
+            "# 第1章 风起\n\n楔子。林动睁开双眼。",
+        )
+        .unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["items"][0]["stale"], true);
+        assert_eq!(body["staleCount"], 1);
+        assert_eq!(body["items"][0]["location"]["status"], "exact");
+        assert_eq!(body["items"][0]["location"]["start"], 13);
+
+        // ⑥ revision 冲突 → 409 ANNOTATION_REVISION_CONFLICT。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PATCH",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                Some(r#"{"status":"resolved","expectedRevision":99}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "ANNOTATION_REVISION_CONFLICT");
+
+        // ⑦ PATCH 解决：resolvedAt+resolution.manual；正文改写校验同文。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PATCH",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                Some(r#"{"status":"resolved"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["item"]["status"], "resolved");
+        assert_eq!(body["item"]["resolution"]["mode"], "manual");
+        assert!(body["item"]["resolvedAt"].is_string());
+        assert_eq!(body["revision"], 2);
+
+        // ⑧ DELETE：revision+1 与 removedId。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["removedId"], "a-000001");
+        assert_eq!(body["revision"], 3);
+
+        // ⑨ 缺失批注 → 404 同文。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000009",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Annotation a-000009 not found"
+        );
+
+        // ⑩ 章缺失 → 404（与 read_chapter 同水位）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/7/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     async fn json_body(response: axum::http::Response<axum::body::Body>) -> Value {

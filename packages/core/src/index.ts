@@ -691,6 +691,29 @@ export {
 } from "./state/trash.js";
 // ── R91/1729 号：编辑会话耐久性（草稿恢复判定纯函数 + IndexedDB 值形态）──
 export { shouldOfferDraft, draftStorageKey, editorBaselineHash, type EditorDraft, type DraftOfferDecision } from "./state/editor-draft.js";
+// ── R103 批一/1799 号：正文批注（锚定四级重定位 + 按章边车形态）─────────
+export {
+  ANCHOR_FUZZY_HEAD,
+  ANCHOR_PREFIX_TAIL,
+  ANCHOR_SUFFIX_HEAD,
+  MAX_ANNOTATION_CONTENT,
+  MAX_ANNOTATION_CONTEXT,
+  MAX_ANNOTATION_QUOTE,
+  MAX_ANNOTATIONS_PER_CHAPTER,
+  annotateView,
+  annotationsFileName,
+  annotationsRelativePath,
+  locateAnchor,
+  nextAnnotationId,
+  validateAnnotationInput,
+  type AnchorLocation,
+  type AnchorStatus,
+  type AnnotationAnchor,
+  type AnnotationFile,
+  type AnnotationItem,
+  type AnnotationStatus,
+  type AnnotationView,
+} from "./utils/annotations.js";
 // ── R48a/1641 号：章节结构操作事务（engine-rs chapter_structure.rs 镜像）──
 export {
   chapterSetRevision,

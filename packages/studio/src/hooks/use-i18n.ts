@@ -558,6 +558,26 @@ const strings = {
   "reader.minRead": { zh: "分钟阅读", en: "min read" },
   "reader.endOfChapter": { zh: "本章完", en: "End of Chapter" },
 
+  // R103 批一/1799 号：正文批注
+  "annotations.title": { zh: "批注", en: "Annotations" },
+  "annotations.add": { zh: "添加批注", en: "Add annotation" },
+  "annotations.empty": { zh: "本章暂无批注。划选正文后点「添加批注」开始。", en: "No annotations yet. Select text and click Add annotation." },
+  "annotations.selectFirst": { zh: "先在正文中划选一段文字，再添加批注。", en: "Select a passage in the manuscript first." },
+  "annotations.contentPlaceholder": { zh: "批注内容…", en: "Annotation note…" },
+  "annotations.save": { zh: "保存批注", en: "Save annotation" },
+  "annotations.cancel": { zh: "取消", en: "Cancel" },
+  "annotations.resolve": { zh: "标记解决", en: "Resolve" },
+  "annotations.reopen": { zh: "重开", en: "Reopen" },
+  "annotations.delete": { zh: "删除", en: "Delete" },
+  "annotations.stale": { zh: "针对旧稿", en: "older draft" },
+  "annotations.orphaned": { zh: "已失锚", en: "anchor lost" },
+  "annotations.pending": { zh: "未决", en: "Pending" },
+  "annotations.resolved": { zh: "已解决", en: "Resolved" },
+  "annotations.locate": { zh: "定位", en: "Locate" },
+  "annotations.deleted": { zh: "批注已删除", en: "Annotation deleted" },
+  "annotations.failed": { zh: "批注操作失败", en: "Annotation action failed" },
+  "annotations.createFailed": { zh: "创建批注失败", en: "Failed to create annotation" },
+
   // Daemon Control
   "daemon.title": { zh: "守护进程控制", en: "Daemon Control" },
   "daemon.running": { zh: "运行中", en: "Running" },

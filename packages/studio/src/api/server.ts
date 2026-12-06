@@ -179,6 +179,14 @@ import {
   type ConfirmedCapabilityBinding,
   type TokenMeterSnapshot,
   findChapterFileByNumber,
+  annotateView,
+  annotationsFileName,
+  annotationsRelativePath,
+  nextAnnotationId,
+  validateAnnotationInput,
+  MAX_ANNOTATIONS_PER_CHAPTER,
+  type AnnotationFile,
+  type AnnotationItem,
   addTrustedSource,
   readTrustedSources,
   removeTrustedSource,
@@ -3905,6 +3913,237 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ ok: true, chapterNumber: num, result });
     } catch (e) {
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  // ── R103 批一/1799 号：正文批注（按章边车 CRUD；Rust books_state_routes
+  // 镜像）——存储 story/runtime/chapter-NNNN.annotations.json（与上下文边车
+  // 同目录族：章合并/重排产物重编号按 chapter-NNNN.* 前缀整族跟走）。GET 对
+  // 盘上正文逐条派生锚定位四级与 stale（basedOnHash ≠ editorBaselineHash，
+  // 与保存基线 409 同族）；写面 revision 递增 + 可选 expectedRevision（不符
+  // 409 ANNOTATION_REVISION_CONFLICT，缺省跳过）。锚存储态两值 pending/
+  // resolved；「已失锚」= location.status missing 的呈现态（失锚不清除）。
+
+  const readAnnotationsFile = async (id: string, num: number): Promise<AnnotationFile> => {
+    const path = join(state.bookDir(id), annotationsRelativePath(num));
+    try {
+      const text = await readFile(path, "utf-8");
+      return JSON.parse(text) as AnnotationFile;
+    } catch {
+      return { version: 1, revision: 0, chapter: num, items: [] };
+    }
+  };
+
+  const writeAnnotationsFile = async (id: string, file: AnnotationFile): Promise<void> => {
+    await commitAtomicFileSet({
+      rootDir: state.bookDir(id),
+      writes: [
+        {
+          relativePath: annotationsRelativePath(file.chapter),
+          content: `${JSON.stringify(file, null, 2)}\n`,
+        },
+      ],
+    });
+  };
+
+  const readChapterDiskContent = async (
+    id: string,
+    num: number,
+  ): Promise<string | null> => {
+    const chaptersDir = join(state.bookDir(id), "chapters");
+    const files = await readdir(chaptersDir).catch(() => [] as string[]);
+    const match = findChapterFileByNumber(files, num);
+    if (!match) return null;
+    try {
+      return await readFile(join(chaptersDir, match), "utf-8");
+    } catch {
+      return null;
+    }
+  };
+
+  const chapterParam = (raw: string): number | null => {
+    const num = Number.parseInt(raw, 10);
+    return Number.isInteger(num) && num >= 1 ? num : null;
+  };
+
+  const annotationRevisionConflict = (
+    file: AnnotationFile,
+    expected: number | undefined,
+  ): { error: string; code: string; revision: number } | null => {
+    if (expected !== undefined && expected !== file.revision) {
+      return {
+        error: "Annotations were modified elsewhere. Reload the list before saving.",
+        code: "ANNOTATION_REVISION_CONFLICT",
+        revision: file.revision,
+      };
+    }
+    return null;
+  };
+
+  app.get("/api/v1/books/:id/chapters/:num/annotations", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const content = await readChapterDiskContent(id, num);
+    if (content === null) {
+      return c.json({ error: `Chapter ${num} not found.` }, 404);
+    }
+    const file = await readAnnotationsFile(id, num);
+    const { items, staleCount } = annotateView(content, file);
+    return c.json({
+      version: file.version,
+      revision: file.revision,
+      chapter: file.chapter,
+      items,
+      staleCount,
+    });
+  });
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const body = await c.req
+      .json<{
+        content?: string;
+        quote?: string;
+        prefix?: string;
+        suffix?: string;
+        start?: number;
+        end?: number;
+        basedOnHash?: string;
+      }>()
+      .catch(() => ({}) as Record<string, never>);
+    const content = typeof body.content === "string" ? body.content : "";
+    const quote = typeof body.quote === "string" ? body.quote : "";
+    const prefix = typeof body.prefix === "string" ? body.prefix : "";
+    const suffix = typeof body.suffix === "string" ? body.suffix : "";
+    const invalid = validateAnnotationInput({ content, quote, prefix, suffix });
+    if (invalid) return c.json({ error: invalid }, 400);
+    const start = typeof body.start === "number" && Number.isInteger(body.start) && body.start >= 0 ? body.start : 0;
+    const end = typeof body.end === "number" && Number.isInteger(body.end) && body.end >= 0 ? body.end : 0;
+    const diskContent = await readChapterDiskContent(id, num);
+    if (diskContent === null) {
+      return c.json({ error: `Chapter ${num} not found.` }, 404);
+    }
+    const basedOnHash =
+      typeof body.basedOnHash === "string" && body.basedOnHash.length > 0
+        ? body.basedOnHash
+        : editorBaselineHash(diskContent);
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const file = await readAnnotationsFile(id, num);
+      if (file.items.length >= MAX_ANNOTATIONS_PER_CHAPTER) {
+        return c.json({ error: "annotation count exceeds the per-chapter limit" }, 400);
+      }
+      const item: AnnotationItem = {
+        id: nextAnnotationId(file.items),
+        status: "pending",
+        content,
+        anchor: { quote, prefix, suffix, start, end },
+        basedOnHash,
+        createdAt: new Date().toISOString(),
+        resolvedAt: null,
+        resolution: null,
+      };
+      const nextFile: AnnotationFile = {
+        version: 1,
+        revision: file.revision + 1,
+        chapter: num,
+        items: [...file.items, item],
+      };
+      await writeAnnotationsFile(id, nextFile);
+      return c.json({ item, revision: nextFile.revision }, 201);
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.patch("/api/v1/books/:id/chapters/:num/annotations/:annotationId", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const body = await c.req
+      .json<{ content?: string; status?: string; expectedRevision?: number }>()
+      .catch(() => ({}) as Record<string, never>);
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const file = await readAnnotationsFile(id, num);
+      const conflict = annotationRevisionConflict(file, body.expectedRevision);
+      if (conflict) return c.json(conflict, 409);
+      const index = file.items.findIndex((item) => item.id === annotationId);
+      if (index < 0) {
+        return c.json({ error: `Annotation ${annotationId} not found` }, 404);
+      }
+      const current = file.items[index]!;
+      let item: AnnotationItem = { ...current, anchor: { ...current.anchor } };
+      if (typeof body.content === "string") {
+        const invalid = validateAnnotationInput({
+          content: body.content,
+          quote: item.anchor.quote,
+          prefix: "",
+          suffix: "",
+        });
+        if (invalid) return c.json({ error: invalid }, 400);
+        item = { ...item, content: body.content };
+      }
+      if (body.status !== undefined) {
+        if (body.status === "resolved") {
+          item = {
+            ...item,
+            status: "resolved",
+            resolvedAt: new Date().toISOString(),
+            resolution: { mode: "manual" },
+          };
+        } else if (body.status === "pending") {
+          item = { ...item, status: "pending", resolvedAt: null, resolution: null };
+        } else {
+          return c.json({ error: "status must be pending or resolved" }, 400);
+        }
+      }
+      const items = file.items.map((entry, at) => (at === index ? item : entry));
+      const nextFile: AnnotationFile = { ...file, revision: file.revision + 1, items };
+      await writeAnnotationsFile(id, nextFile);
+      return c.json({ item, revision: nextFile.revision });
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.delete("/api/v1/books/:id/chapters/:num/annotations/:annotationId", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const expectedRaw = c.req.query("expectedRevision");
+    const expectedRevision =
+      typeof expectedRaw === "string" && /^\d+$/u.test(expectedRaw)
+        ? Number.parseInt(expectedRaw, 10)
+        : undefined;
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const file = await readAnnotationsFile(id, num);
+      const conflict = annotationRevisionConflict(file, expectedRevision);
+      if (conflict) return c.json(conflict, 409);
+      const index = file.items.findIndex((item) => item.id === annotationId);
+      if (index < 0) {
+        return c.json({ error: `Annotation ${annotationId} not found` }, 404);
+      }
+      const items = file.items.filter((_, at) => at !== index);
+      const nextFile: AnnotationFile = { ...file, revision: file.revision + 1, items };
+      await writeAnnotationsFile(id, nextFile);
+      return c.json({ ok: true, revision: nextFile.revision, removedId: annotationId });
     } finally {
       await releaseLock();
     }

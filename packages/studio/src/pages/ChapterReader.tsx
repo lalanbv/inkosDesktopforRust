@@ -16,6 +16,7 @@ import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
 import { Skeleton } from "../components/ui/skeleton";
 import { EntityHighlightOverlay, EDITOR_TYPOGRAPHY_CLASS } from "../components/EntityHighlightOverlay";
+import { AnnotationPanel, selectionAnchor } from "../components/AnnotationPanel";
 import { SkeletonParagraphs } from "../components/skeletons";
 import { usePreferencesStore } from "../store/preferences";
 import { usePanelWidth } from "../hooks/use-panel-width";
@@ -43,6 +44,7 @@ import {
   Eye,
   Printer,
   SlidersHorizontal,
+  MessageSquarePlus,
 } from "lucide-react";
 import { OutdraftPreview } from "../components/OutdraftPreview";
 import { chapterToOutdraftHtml } from "../lib/paragraph-html";
@@ -118,6 +120,32 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
   // R48b/1643 号：编辑态光标拆分（R48a split 事务消费面）——光标 UTF-16
   // 偏移 = textarea.selectionStart（splitUtf16 契约同语义）。
   const editAreaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // ── R103 批一/1799 号：正文批注（编辑态划选建批注 + 侧栏）──────────
+  // 划选锚点 = selectionAnchor（引文 + 前后文各 200 码点 + UTF-16 位置）；
+  // 侧栏读取面对盘上正文派生锚定位四级与 stale。定位 = 编辑器设置选区滚动。
+  const [annotationSelection, setAnnotationSelection] = useState<
+    { quote: string; prefix: string; suffix: string; start: number; end: number } | null
+  >(null);
+
+  const handleAddAnnotation = () => {
+    const area = editAreaRef.current;
+    if (!area) return;
+    const anchor = selectionAnchor(editContent, area.selectionStart, area.selectionEnd);
+    if (!anchor) {
+      setReaderNotice(t("annotations.selectFirst"));
+      return;
+    }
+    setAnnotationSelection(anchor);
+  };
+
+  const handleLocateAnnotation = (start: number, end: number) => {
+    const area = editAreaRef.current;
+    if (!area) return;
+    area.focus();
+    area.setSelectionRange(start, end);
+    area.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
   useEffect(() => {
     if (!editing || entityCards !== null || !bookId) return;
     void fetchJson<{ cards: ReadonlyArray<{ name: string; aliases?: string[]; kind?: string; summary?: string; facts?: string[] }> }>(
@@ -532,6 +560,15 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
                 {t("reader.splitAtCursor")}
               </button>
               <button
+                onClick={handleAddAnnotation}
+                data-testid="reader-add-annotation"
+                className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-foreground transition-all border border-border/50"
+                title={t("annotations.add")}
+              >
+                <MessageSquarePlus size={14} />
+                {t("annotations.add")}
+              </button>
+              <button
                 onClick={handleSave}
                 disabled={saving}
                 className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-primary text-primary-foreground rounded-xl hover:scale-105 active:scale-95 transition-all shadow-sm disabled:opacity-50"
@@ -804,6 +841,15 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
               onChange={(e) => handleEditChange(e.target.value)}
               className={`relative z-10 w-full min-h-[60vh] bg-transparent ${EDITOR_TYPOGRAPHY_CLASS} text-foreground/90 focus:outline-none resize-none border border-border/30 rounded-lg focus:border-primary/40 focus:ring-2 focus:ring-primary/10 transition-all`}
               autoFocus
+            />
+            <AnnotationPanel
+              bookId={bookId}
+              chapterNumber={chapterNumber}
+              selection={annotationSelection}
+              onSelectionConsumed={() => setAnnotationSelection(null)}
+              onLocate={handleLocateAnnotation}
+              onNotice={setReaderNotice}
+              t={t}
             />
           </div>
         ) : (

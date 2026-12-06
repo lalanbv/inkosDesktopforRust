@@ -7821,3 +7821,171 @@ async fn chapter_index_key_fidelity_duel() {
         "1794 键面回写保真对跑：works 树真实 Node 写点落 provenance/observations；books 树 golden 播种行经真实 Rust 审批回写四键逐字保留、裸行零新增键；两腿读面 200"
     );
 }
+
+/// R103 批一/1799 号：正文批注 CRUD 对跑——两腿各自夹具书按同一请求序列
+/// （POST → GET → PATCH 解决 → PATCH 非法 status → revision 冲突 → DELETE →
+/// GET 空表）跑完，响应键集与值逐项同构：
+/// - basedOnHash 两腿同值（同正文 FNV-1a 同算法——跨腿哈希一致性验收）；
+/// - location=exact + start 同值（盘上正文同夹具）；
+/// - id 序列 a-000001、revision 序列 1→2→3、409/400/404 同码同文。
+#[tokio::test]
+async fn annotations_crud_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_with_chapters(
+        &root,
+        &llm,
+        &[(
+            "0002_云涌",
+            "云涌",
+            "云海翻涌不息，山雨欲来风满楼。少年握紧了拳。",
+        )],
+    );
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    let create_body = r##"{"content":"节奏可以再紧一点","quote":"云海翻涌不息","prefix":"","suffix":"，山雨欲来风满楼。","start":10,"end":16}"##;
+
+    // 两腿同请求序列，各自收集响应。
+    let mut runs = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, created) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/annotations",
+            Some(create_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{leg} POST 失败：{created}");
+        assert_eq!(created["item"]["id"], "a-000001", "{leg} id 分配");
+        assert_eq!(created["item"]["status"], "pending", "{leg} 初始态");
+        assert_eq!(
+            created["item"]["basedOnHash"].as_str().map(str::len),
+            Some(16),
+            "{leg} basedOnHash 形态（FNV-1a 64 hex）"
+        );
+        assert_eq!(created["revision"], 1, "{leg} revision 起步");
+
+        // 读取面：location=exact + start 同值 + stale=false；键集恰等。
+        let (status, listed) = get_json(base, "/api/v1/books/b1/chapters/2/annotations").await;
+        assert_eq!(status, 200, "{leg} GET 失败：{listed}");
+        let item = &listed["items"][0];
+        assert_eq!(item["location"]["status"], "exact", "{leg} 锚定位");
+        assert_eq!(item["location"]["start"], 10, "{leg} 锚区间");
+        assert_eq!(item["stale"], false, "{leg} stale 派生");
+        assert_eq!(listed["staleCount"], 0, "{leg} staleCount");
+        let mut keys: Vec<&str> = item
+            .as_object()
+            .expect("item 是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "anchor",
+                "basedOnHash",
+                "content",
+                "createdAt",
+                "id",
+                "location",
+                "resolution",
+                "resolvedAt",
+                "stale",
+                "status"
+            ],
+            "{leg} 读取面条目键集（location+stale 为读取面派生）"
+        );
+
+        // PATCH 非法 status → 400 同文。
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PATCH,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001",
+            Some(r#"{"status":"nope"}"#),
+        )
+        .await;
+        assert_eq!(status, 400, "{leg} 非法 status：{body}");
+        assert_eq!(
+            body["error"], "status must be pending or resolved",
+            "{leg} 400 文案"
+        );
+
+        // revision 冲突 → 409 同码同文。
+        let (status, conflict) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PATCH,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001",
+            Some(r#"{"status":"resolved","expectedRevision":99}"#),
+        )
+        .await;
+        assert_eq!(status, 409, "{leg} revision 冲突：{conflict}");
+        assert_eq!(
+            conflict["code"], "ANNOTATION_REVISION_CONFLICT",
+            "{leg} 冲突码"
+        );
+        assert_eq!(
+            conflict["error"],
+            "Annotations were modified elsewhere. Reload the list before saving.",
+            "{leg} 冲突文案"
+        );
+
+        // PATCH 解决 → resolution.manual；revision=2。
+        let (status, patched) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PATCH,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001",
+            Some(r#"{"status":"resolved"}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} PATCH 解决失败：{patched}");
+        assert_eq!(patched["item"]["status"], "resolved", "{leg} 解决态");
+        assert_eq!(
+            patched["item"]["resolution"]["mode"], "manual",
+            "{leg} 解决方式"
+        );
+        assert_eq!(patched["revision"], 2, "{leg} revision 递增");
+
+        // DELETE → removedId；revision=3。
+        let (status, removed) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::DELETE,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001",
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} DELETE 失败：{removed}");
+        assert_eq!(removed["ok"], true, "{leg} 删除 ok");
+        assert_eq!(removed["removedId"], "a-000001", "{leg} removedId");
+        assert_eq!(removed["revision"], 3, "{leg} 删除后 revision");
+
+        // 空表回归。
+        let (status, tail) = get_json(base, "/api/v1/books/b1/chapters/2/annotations").await;
+        assert_eq!(status, 200, "{leg} 尾读失败：{tail}");
+        assert_eq!(tail["items"].as_array().unwrap().len(), 0, "{leg} 尾读空表");
+        assert_eq!(tail["revision"], 3, "{leg} 尾读 revision");
+
+        // 记录 basedOnHash 供两腿互等断言（同正文 → FNV 同值）。
+        runs.insert(leg.to_string(), created["item"]["basedOnHash"].clone());
+    }
+    assert_eq!(
+        runs["rust"], runs["ts"],
+        "两腿 basedOnHash 必须同值（同正文同算法——批注基线跨腿一致性的锚）"
+    );
+
+    eprintln!(
+        "1799 批注 CRUD 对跑：两腿同请求序列 id/revision/location/409/400/404 逐项同构；basedOnHash 跨腿同值（FNV 同正文同算法）"
+    );
+}
