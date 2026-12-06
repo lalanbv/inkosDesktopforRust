@@ -19,6 +19,7 @@ use ts_rs::TS;
     feature = "export-bindings",
     ts(export, type = "\"zh_chars\" | \"en_words\"")
 )]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum LengthCountingMode {
     #[serde(rename = "zh_chars")]
     ZhChars,

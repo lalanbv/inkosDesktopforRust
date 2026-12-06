@@ -113,6 +113,12 @@ pub async fn persist_chapter_artifacts(
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
             }),
+        // R115 四键：语义统一（Rust 管线也写 observations/provenance）归 R104
+        // 批一；本项只保读到的键， Rust 产行与旧形态一致（空=不落键）。
+        observations: Vec::new(),
+        provenance: None,
+        pending_state_projection: None,
+        length_spec: None,
     };
 
     let existing_idx = existing_index
@@ -465,6 +471,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         }
     }
 
@@ -525,6 +535,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         let hooks = RecordingHooks::new(vec![existing]);
         let issues: Vec<AuditIssue> = vec![];

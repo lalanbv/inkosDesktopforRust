@@ -816,6 +816,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         tokio_rt
             .block_on(books.state.save_chapter_index("b1", &[meta(1), meta(2)]))

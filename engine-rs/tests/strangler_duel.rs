@@ -7127,3 +7127,162 @@ async fn chat_retry_budget_duel() {
         "1793 重试预算对跑（对账钉现状）：同 502 恒答负载下 Rust 会话路 {rust_calls} 次（直连零重试）、Node 会话路 {ts_calls} 次（guard/observe 链 1+2），终态均无成功答案"
     );
 }
+
+/// 1794 号：R115 章索引键面回写保真对跑（双根布局形态——books/=Rust 树、
+/// works/=TS 树，两腿各写各读，见 1666 注）：
+/// - works 树走**真实 Node 写点**：TS 腿人工保存非最新章（edit-controller
+///   `chapter-replace` 事务落 `provenance="edited"` + 观测 `manual-edit-review`），
+///   落盘取证 works 索引；
+/// - books 树播种 golden 样本行（`chapter-index-key-fidelity.json`，生产写入点
+///   字面；四键含 pendingStateProjection/lengthSpec 这两个只在整章管线写的键），
+///   走**真实 Rust 审批**（读进→写回一轮，真 bin + 生产路由），落盘取证 books
+///   索引逐字保留、裸行零新增键、statusless 行走 serde default 不触发重建；
+/// - 两腿读面各 200。必红变异：任一新键挂 `#[serde(skip)]`，本用例与
+///   `tests/chapter_index_key_fidelity.rs` 红。
+#[tokio::test]
+async fn chapter_index_key_fidelity_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let table: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../packages/core/src/__tests__/golden/chapter-index-key-fidelity.json"
+    )))
+    .expect("chapter-index-key-fidelity.json 解析失败");
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_with_chapters(
+        &root,
+        &llm,
+        &[
+            (
+                "0002_云涌",
+                "云涌",
+                "云海翻涌不息，山雨欲来风满楼。少年握紧了拳。",
+            ),
+            (
+                "0003_潮生",
+                "潮生",
+                "潮声自远海而来，一如多年前的那个夜晚。",
+            ),
+        ],
+    );
+
+    // books 树（Rust 腿读的那棵）换成 golden 行集：1=nodeWrittenRow（无 status、
+    // 四键在场）、2=rustWrittenRow、3=plainRow——章号与夹具章文件 1..3 对齐。
+    let books_index = root
+        .join("books")
+        .join("b1")
+        .join("chapters")
+        .join("index.json");
+    std::fs::write(
+        &books_index,
+        serde_json::to_string_pretty(&json!([
+            table["nodeWrittenRow"],
+            table["rustWrittenRow"],
+            table["plainRow"]
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    let works_index = root
+        .join("works")
+        .join("b1")
+        .join("source")
+        .join("chapters")
+        .join("index.json");
+    assert!(
+        works_index.exists(),
+        "works 树应有章索引：{}",
+        works_index.display()
+    );
+
+    let read_rows = |path: &std::path::Path| -> Vec<Value> {
+        serde_json::from_str(&std::fs::read_to_string(path).expect("index.json 可读"))
+            .expect("index.json 可解析")
+    };
+
+    // ── works 树：真实 Node 写点——TS 腿人工保存非最新章（第 3 章）──
+    let (status, body) = send_json(
+        &loopback_client(),
+        &ts.base,
+        reqwest::Method::PUT,
+        "/api/v1/books/b1/chapters/3",
+        Some(
+            r##"{"content":"# 第3章 潮生\n\n潮声自远海而来，一如多年前的那个夜晚。（人工修订一行。）"}"##,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "Node 腿保存章失败：{body}");
+    let rows = read_rows(&works_index);
+    let edited = rows.iter().find(|r| r["number"] == 3).expect("第 3 章行在");
+    assert_eq!(edited["provenance"], "edited", "Node 写点未落 provenance");
+    assert_eq!(
+        edited["observations"][0]["code"], "manual-edit-review",
+        "Node 写点未落观测"
+    );
+
+    // ── books 树：真实 Rust 审批第 1 章（读进 golden 播种行 → 写回一轮）──
+    let (status, body) = send_json(
+        &loopback_client(),
+        &rust,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/chapters/1/approve",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "Rust 腿审批失败：{body}");
+
+    let rows = read_rows(&books_index);
+    let after = rows.iter().find(|r| r["number"] == 1).expect("第 1 章行在");
+    assert_eq!(after["status"], "approved", "审批未写回 books 树索引");
+    assert_eq!(
+        after["observations"], table["nodeWrittenRow"]["observations"],
+        "Rust 回写丢/变形 observations"
+    );
+    assert_eq!(
+        after["provenance"], table["nodeWrittenRow"]["provenance"],
+        "Rust 回写丢 provenance"
+    );
+    assert_eq!(
+        after["pendingStateProjection"], table["nodeWrittenRow"]["pendingStateProjection"],
+        "Rust 回写丢/变形 pendingStateProjection"
+    );
+    assert_eq!(
+        after["lengthSpec"], table["nodeWrittenRow"]["lengthSpec"],
+        "Rust 回写丢/变形 lengthSpec"
+    );
+    // 其余行：Rust 独有键原样；裸行零新增键。
+    let row2 = rows.iter().find(|r| r["number"] == 2).expect("第 2 章行在");
+    assert_eq!(
+        row2.get("reviewNote"),
+        table["rustWrittenRow"].get("reviewNote")
+    );
+    let row3 = rows.iter().find(|r| r["number"] == 3).expect("第 3 章行在");
+    for key in [
+        "observations",
+        "provenance",
+        "pendingStateProjection",
+        "lengthSpec",
+    ] {
+        assert!(row3.get(key).is_none(), "裸行 3 回写新增了 {key} 空键");
+    }
+
+    // ── 两腿读面：Node strict 解析过 books 侧不可见没关系，读各自树 200 即可 ──
+    let (status, body) = get_json(&ts, "/api/v1/books/b1").await;
+    assert_eq!(status, 200, "Node 腿读面失败：{body}");
+    let (status, body) = get_json(&rust, "/api/v1/books/b1").await;
+    assert_eq!(status, 200, "Rust 腿读面失败：{body}");
+
+    eprintln!(
+        "1794 键面回写保真对跑：works 树真实 Node 写点落 provenance/observations；books 树 golden 播种行经真实 Rust 审批回写四键逐字保留、裸行零新增键；两腿读面 200"
+    );
+}

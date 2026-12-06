@@ -1,0 +1,77 @@
+{
+  "columns": {
+    "always": [
+      "countingMode",
+      "target"
+    ],
+    "conditional": [
+      "maxChapterLength",
+      "minChapterLength"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "LengthCountingMode": {
+        "description": "章节长度计量模式。对齐 TS `\"zh_chars\" | \"en_words\"`。",
+        "enum": [
+          "zh_chars",
+          "en_words"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "章索引 `lengthSpec` 键的形状 = TS `LengthSpecSchema`（target+countingMode+\n可选显式边界，strict）。**与 Rust 工作型 `length_governance::LengthSpec`\n（soft/hard 区间）形状不同**——TS schema 是上游 min/max 形态，本类型只做\n索引键镜像（回写保真），不进提示装配。",
+    "properties": {
+      "countingMode": {
+        "$ref": "#/$defs/LengthCountingMode"
+      },
+      "maxChapterLength": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "minChapterLength": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "target": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "target",
+      "countingMode"
+    ],
+    "title": "ChapterLengthSpec",
+    "type": "object"
+  },
+  "name": "chapterLengthSpec",
+  "nullableKeys": [
+    "maxChapterLength",
+    "minChapterLength"
+  ],
+  "probeMaximalKeys": [
+    "countingMode",
+    "maxChapterLength",
+    "minChapterLength",
+    "target"
+  ],
+  "probeMinimalKeys": [
+    "countingMode",
+    "target"
+  ],
+  "rustType": "inkos_engine::models::chapter::ChapterLengthSpec",
+  "unknownKeys": "deny"
+}

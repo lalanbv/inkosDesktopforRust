@@ -476,6 +476,7 @@ mod tests {
         Observation {
             code: code.into(),
             summary: "s".into(),
+            review_question: None,
             evidence: Vec::new(),
             category: None,
             assessment: Some(assessment),

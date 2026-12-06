@@ -1052,6 +1052,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         state
             .save_chapter_index(
@@ -1460,6 +1464,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         state
             .save_chapter_index(
@@ -1782,6 +1790,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         state.save_chapter_index("b1", &[meta]).await.unwrap();
         let chapters_dir = state.book_dir("b1").join("chapters");

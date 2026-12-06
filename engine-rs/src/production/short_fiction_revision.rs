@@ -939,6 +939,7 @@ pub async fn apply_revision_plan(
                 observations: vec![Observation {
                     code: "CHAPTER_LENGTH_OUT_OF_RANGE".into(),
                     summary: "Compress this existing candidate to the supplied length range. Remove repeated explanation or redundant phrasing while preserving its events, facts, knowledge, chronology, decisions and complete scenes. Do not repeat the semantic rewrite or change its title.".into(),
+                    review_question: None,
                     evidence: Vec::new(),
                     category: Some(crate::models::observation::ObservationCategory::Quality),
                     assessment: Some(crate::models::observation::ObservationAssessment::Issue),

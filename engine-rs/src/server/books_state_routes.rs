@@ -3284,6 +3284,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         runtime
             .state
@@ -3621,6 +3625,10 @@ mod tests {
                     detected_at: None,
                     length_telemetry: None,
                     token_usage: None,
+                    observations: Vec::new(),
+                    provenance: None,
+                    pending_state_projection: None,
+                    length_spec: None,
                 }],
             )
             .await
@@ -3661,6 +3669,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         // 第 1 章快照 + 第 2 章索引/文件。
         let book_dir = dir.path().join("books").join("b1");

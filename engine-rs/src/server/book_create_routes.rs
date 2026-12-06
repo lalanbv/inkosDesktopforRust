@@ -983,6 +983,11 @@ pub(crate) async fn import_chapters_chain_with_resume(
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            // R115：provenance=imported 的语义对齐归 R104 批一；本项只保读键。
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         let mut updated = existing;
         match updated.iter().position(|m| m.number == chapter_number) {

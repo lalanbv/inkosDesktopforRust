@@ -1,0 +1,76 @@
+{
+  "columns": {
+    "always": [
+      "code",
+      "lastAppliedChapter",
+      "missingStages",
+      "status"
+    ],
+    "conditional": [],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "StateProjectionDegraded": {
+        "description": "`pendingStateProjection.status` 的字面单值（TS `z.literal(\"degraded\")`）。",
+        "enum": [
+          "degraded"
+        ],
+        "type": "string"
+      },
+      "StateProjectionStage": {
+        "description": "`pendingStateProjection.missingStages` 的字面单值\n（TS `z.array(z.literal(\"state-projection\")).length(1)`——长度约束 zod 侧\n校验，serde 面只钉键型）。",
+        "enum": [
+          "state-projection"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "上游 2.0 状态投影降级标记（TS `ChapterMetaSchema.pendingStateProjection`\nstrict 对象的精确互逆镜像；`deny_unknown_fields` 对齐 zod `.strict()`——\n881 号纪律）。缺省不落键 = 健康态零漂移。",
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "lastAppliedChapter": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "missingStages": {
+        "items": {
+          "$ref": "#/$defs/StateProjectionStage"
+        },
+        "type": "array"
+      },
+      "status": {
+        "$ref": "#/$defs/StateProjectionDegraded"
+      }
+    },
+    "required": [
+      "status",
+      "lastAppliedChapter",
+      "missingStages",
+      "code"
+    ],
+    "title": "PendingStateProjection",
+    "type": "object"
+  },
+  "name": "pendingStateProjection",
+  "nullableKeys": [],
+  "probeMaximalKeys": [
+    "code",
+    "lastAppliedChapter",
+    "missingStages",
+    "status"
+  ],
+  "probeMinimalKeys": [
+    "code",
+    "lastAppliedChapter",
+    "missingStages",
+    "status"
+  ],
+  "rustType": "inkos_engine::models::chapter::PendingStateProjection",
+  "unknownKeys": "deny"
+}

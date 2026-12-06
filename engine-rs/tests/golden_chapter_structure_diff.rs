@@ -115,6 +115,10 @@ fn meta_from_row(row: &IndexRow) -> ChapterMeta {
         detected_at: None,
         length_telemetry: None,
         token_usage: None,
+        observations: Vec::new(),
+        provenance: None,
+        pending_state_projection: None,
+        length_spec: None,
     }
 }
 

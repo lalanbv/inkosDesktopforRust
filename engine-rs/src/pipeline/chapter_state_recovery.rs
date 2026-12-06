@@ -139,6 +139,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         };
         assert_eq!(resolve_state_degraded_base_status(&meta), "audit-failed");
 

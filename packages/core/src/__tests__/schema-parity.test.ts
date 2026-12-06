@@ -39,6 +39,9 @@ import { describe, expect, it } from "vitest";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { ZodTypeAny } from "zod";
 import { BookRulesSchema } from "../models/book-rules.js";
+import { PendingStateProjectionSchema } from "../models/chapter.js";
+import { LengthSpecSchema } from "../models/length-governance.js";
+import { ObservationSchema } from "../models/observation.js";
 import { BookConfigSchema } from "../models/book.js";
 import { LLMConfigSchema, ProjectConfigSchema } from "../models/project.js";
 import {
@@ -79,6 +82,14 @@ const PAIRINGS: Record<string, ZodTypeAny> = {
   bookConfig: BookConfigSchema,
   projectConfig: ProjectConfigSchema,
   llmConfig: LLMConfigSchema,
+  // R115/1794 号：章索引四键的内部结构三对（Rust 侧同轮登记 probes 与
+  // golden）。ChapterMeta 顶层不进表——它有四个 TS schema 此前没有的键与
+  // 未知键策略差（serde 忽略 vs strict），见 golden 生成面 registry 注释。
+  observation: ObservationSchema,
+  // 注意传裸 schema 不是 `.optional()` 包装——zodToJsonSchema 对 optional
+  // 包装输出 anyOf（properties 空），配对面要求顶层 object 形态。
+  pendingStateProjection: PendingStateProjectionSchema,
+  chapterLengthSpec: LengthSpecSchema,
 };
 
 type Columns = { always: string[]; conditional: string[]; never: string[] };

@@ -1050,6 +1050,7 @@ async fn load_completed_short_run(
         None => vec![Observation {
             code: "production-history-unavailable".into(),
             summary: "This manuscript predates persisted stage results. Review status requires verification.".into(),
+            review_question: None,
             evidence: vec![to_project_path(&base_dir.join("reviews/draft-v001.md").to_string_lossy())],
             category: Some(ObservationCategory::Execution),
             assessment: Some(ObservationAssessment::Unavailable),
@@ -2002,6 +2003,7 @@ pub async fn produce_short(
                 vec![Observation {
                     code: "draft-review".into(),
                     summary: warning.clone(),
+                    review_question: None,
                     evidence: vec![to_project_path(
                         &base_dir.join("reviews/draft-warning.md").to_string_lossy(),
                     )],
@@ -2351,6 +2353,7 @@ pub async fn produce_short(
                 observations.push(Observation {
                     code: "package-generation".into(),
                     summary: warning.clone(),
+                    review_question: None,
                     evidence: Vec::new(),
                     category: Some(ObservationCategory::Execution),
                     assessment: Some(ObservationAssessment::Unavailable),
@@ -2488,6 +2491,7 @@ pub async fn produce_short(
                         .clone()
                         .unwrap_or_else(|| "cover-generation".into()),
                     summary: error.clone(),
+                    review_question: None,
                     evidence: Vec::new(),
                     category: Some(ObservationCategory::Execution),
                     assessment: Some(ObservationAssessment::Unavailable),
@@ -2787,6 +2791,7 @@ async fn refresh_delivery(
         summary: format!(
             "Chapter {number} does not satisfy the configured manuscript length or text contract."
         ),
+        review_question: None,
         evidence: vec![to_project_path(
             &base_dir
                 .join(format!("final/chapters/{:04}.md", number))
@@ -2807,6 +2812,7 @@ async fn refresh_delivery(
         contract_issues.push(Observation {
             code: "SHORT_TITLE_MISMATCH".into(),
             summary: "The manuscript title differs from the confirmed title.".into(),
+            review_question: None,
             evidence: vec![to_project_path(
                 &base_dir.join("final/short-story.json").to_string_lossy(),
             )],
@@ -2826,6 +2832,7 @@ async fn refresh_delivery(
                 code: "SHORT_OPENING_HOOK_CONTRACT".into(),
                 summary: "The independent opening scene does not satisfy the requested length."
                     .into(),
+                review_question: None,
                 evidence: vec![to_project_path(
                     &base_dir.join("final/short-story.json").to_string_lossy(),
                 )],

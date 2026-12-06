@@ -199,6 +199,83 @@ use crate::models::runtime_state::{
     HookPayoffTiming, HookRecord, HookStatus, HooksState, StateManifest,
 };
 
+// R115/1794 号：章索引键面三对（见 registry 内注释）。
+use crate::models::chapter::{
+    ChapterLengthSpec, PendingStateProjection, StateProjectionDegraded, StateProjectionStage,
+};
+use crate::models::length_governance::LengthCountingMode;
+use crate::models::observation::{
+    Observation, ObservationAssessment, ObservationCategory, ObservationSourceRef,
+    ObservationTarget,
+};
+
+fn probe_observation() -> (Observation, Observation) {
+    let minimal = Observation {
+        code: String::new(),
+        summary: String::new(),
+        review_question: None,
+        evidence: Vec::new(),
+        category: None,
+        assessment: None,
+        scope: None,
+        target_hash: None,
+        target: None,
+        source_refs: None,
+    };
+    let maximal = Observation {
+        code: "code".into(),
+        summary: "summary".into(),
+        review_question: Some("question".into()),
+        evidence: vec!["evidence".into()],
+        category: Some(ObservationCategory::Execution),
+        assessment: Some(ObservationAssessment::Issue),
+        scope: Some("scope".into()),
+        target_hash: Some("hash".into()),
+        target: Some(ObservationTarget {
+            work_id: "work".into(),
+            artifact_id: "artifact".into(),
+            revision_id: "revision".into(),
+        }),
+        source_refs: Some(vec![ObservationSourceRef {
+            source_id: "source".into(),
+            quote: "quote".into(),
+        }]),
+    };
+    (minimal, maximal)
+}
+
+fn probe_pending_state_projection() -> (PendingStateProjection, PendingStateProjection) {
+    let minimal = PendingStateProjection {
+        status: StateProjectionDegraded::Degraded,
+        last_applied_chapter: 0,
+        missing_stages: Vec::new(),
+        code: String::new(),
+    };
+    let maximal = PendingStateProjection {
+        last_applied_chapter: 3,
+        missing_stages: vec![StateProjectionStage::StateProjection],
+        code: "STATE_PROJECTION_SOURCE_CHANGED".into(),
+        ..minimal.clone()
+    };
+    (minimal, maximal)
+}
+
+fn probe_chapter_length_spec() -> (ChapterLengthSpec, ChapterLengthSpec) {
+    let minimal = ChapterLengthSpec {
+        target: 0,
+        counting_mode: LengthCountingMode::ZhChars,
+        min_chapter_length: None,
+        max_chapter_length: None,
+    };
+    let maximal = ChapterLengthSpec {
+        target: 3000,
+        counting_mode: LengthCountingMode::EnWords,
+        min_chapter_length: Some(1200),
+        max_chapter_length: Some(6000),
+    };
+    (minimal, maximal)
+}
+
 fn probe_state_manifest() -> (StateManifest, StateManifest) {
     let minimal = StateManifest {
         schema_version: 2,
@@ -535,6 +612,9 @@ pub fn registry() -> Vec<SchemaParityEntry> {
     let (bc_min, bc_max) = probe_book_config();
     let (pc_min, pc_max) = probe_project_config();
     let (llm_min, llm_max) = probe_llm_config();
+    let (obs_min, obs_max) = probe_observation();
+    let (psp_min, psp_max) = probe_pending_state_projection();
+    let (cls_min, cls_max) = probe_chapter_length_spec();
     vec![
         entry::<StateManifest>(
             "manifest",
@@ -601,6 +681,32 @@ pub fn registry() -> Vec<SchemaParityEntry> {
             "inkos_engine::models::project::LLMConfig",
             &llm_min,
             &llm_max,
+        ),
+        // R115/1794 号：章索引四键的内部结构对拍（observation / pendingStateProjection
+        // 的 TS 面 = `ObservationSchema` 与 `ChapterMetaSchema` 抽出的
+        // `PendingStateProjectionSchema`；lengthSpec 的 TS 面 = `LengthSpecSchema`，
+        // 即上游 min/max 形态——与 Rust 工作型 LengthSpec 的 soft/hard 形状刻意不同，
+        // 镜像类型是 `ChapterLengthSpec`）。`ChapterMeta` 顶层不进本表：它有四个
+        // TS schema 没有的键（reviewNote/detectionScore/detectionProvider/detectedAt，
+        // 1794 号已在 TS 侧补成 optional）且未知键策略两侧不同（serde 忽略 vs zod
+        // strict），登记策略差异要动只许收缩的 baseline——留键面全对拍轮处置。
+        entry::<Observation>(
+            "observation",
+            "inkos_engine::models::observation::Observation",
+            &obs_min,
+            &obs_max,
+        ),
+        entry::<PendingStateProjection>(
+            "pendingStateProjection",
+            "inkos_engine::models::chapter::PendingStateProjection",
+            &psp_min,
+            &psp_max,
+        ),
+        entry::<ChapterLengthSpec>(
+            "chapterLengthSpec",
+            "inkos_engine::models::chapter::ChapterLengthSpec",
+            &cls_min,
+            &cls_max,
         ),
     ]
 }

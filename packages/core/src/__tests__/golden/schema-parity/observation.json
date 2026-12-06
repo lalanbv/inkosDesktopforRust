@@ -1,0 +1,186 @@
+{
+  "columns": {
+    "always": [
+      "code",
+      "evidence",
+      "summary"
+    ],
+    "conditional": [
+      "assessment",
+      "category",
+      "reviewQuestion",
+      "scope",
+      "sourceRefs",
+      "target",
+      "targetHash"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "ObservationAssessment": {
+        "enum": [
+          "issue",
+          "resolved",
+          "unavailable",
+          "observation"
+        ],
+        "type": "string"
+      },
+      "ObservationCategory": {
+        "enum": [
+          "execution",
+          "quality",
+          "scope"
+        ],
+        "type": "string"
+      },
+      "ObservationSourceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "quote": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceId",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "ObservationTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          },
+          "revisionId": {
+            "type": "string"
+          },
+          "workId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workId",
+          "artifactId",
+          "revisionId"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "zod `.strict()` 全字段契约；`evidence` default([]) 在 TS parse 输出中恒在\n场（default 应用后序列化），serde 侧 `#[serde(default)]` + 恒序列化同款。\nR115：`review_question` 补齐 TS `reviewQuestion` 键（此前缺席——挂上\n`deny_unknown_fields` 的本类型进章索引 `observations` 键后，带着该键的\nNode 行会把整份索引解析打失败）。",
+    "properties": {
+      "assessment": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ObservationAssessment"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "category": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ObservationCategory"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "code": {
+        "type": "string"
+      },
+      "evidence": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "reviewQuestion": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scope": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sourceRefs": {
+        "items": {
+          "$ref": "#/$defs/ObservationSourceRef"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "summary": {
+        "type": "string"
+      },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ObservationTarget"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "targetHash": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "code",
+      "summary"
+    ],
+    "title": "Observation",
+    "type": "object"
+  },
+  "name": "observation",
+  "nullableKeys": [
+    "assessment",
+    "category",
+    "reviewQuestion",
+    "scope",
+    "sourceRefs",
+    "target",
+    "targetHash"
+  ],
+  "probeMaximalKeys": [
+    "assessment",
+    "category",
+    "code",
+    "evidence",
+    "reviewQuestion",
+    "scope",
+    "sourceRefs",
+    "summary",
+    "target",
+    "targetHash"
+  ],
+  "probeMinimalKeys": [
+    "code",
+    "evidence",
+    "summary"
+  ],
+  "rustType": "inkos_engine::models::observation::Observation",
+  "unknownKeys": "deny"
+}

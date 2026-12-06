@@ -1,0 +1,68 @@
+{
+  "comment": "R115/1794 号：章索引键面回写保真的双端同读样本。nodeWrittenRow=生产写入点形态（persistChapterArtifacts / recordManualEditObservation / runner 修订段的字面值：manual-edit-review、upstream-revision、STATE_PROJECTION_SOURCE_CHANGED）；rustWrittenRow=Rust 独有键（approve/检测面写，TS schema 须容忍读）；plainRow=无额外键的裸行（回写不得新增空键）；statuslessRow=无 status 行（Rust serde default=重建行同款 ready-for-review）。两侧测试逐字同读本文件，不许手改值。",
+  "nodeWrittenRow": {
+    "number": 1,
+    "title": "风起",
+    "wordCount": 18,
+    "createdAt": "2026-08-17T00:00:00.000Z",
+    "updatedAt": "2026-08-17T00:00:00.000Z",
+    "observations": [
+      {
+        "code": "manual-edit-review",
+        "summary": "第 1 章经人工编辑，请复核相关段落。",
+        "evidence": []
+      },
+      {
+        "code": "upstream-revision",
+        "summary": "第 2 章已修订，本章状态投影待重放。",
+        "evidence": []
+      }
+    ],
+    "provenance": "edited",
+    "pendingStateProjection": {
+      "status": "degraded",
+      "lastAppliedChapter": 2,
+      "missingStages": [
+        "state-projection"
+      ],
+      "code": "STATE_PROJECTION_SOURCE_CHANGED"
+    },
+    "lengthSpec": {
+      "target": 3000,
+      "countingMode": "zh_chars",
+      "minChapterLength": 1200,
+      "maxChapterLength": 6000
+    }
+  },
+  "rustWrittenRow": {
+    "number": 2,
+    "title": "云涌",
+    "status": "approved",
+    "wordCount": 24,
+    "createdAt": "2026-08-17T00:00:00.000Z",
+    "updatedAt": "2026-08-17T00:00:00.000Z",
+    "auditIssues": [],
+    "lengthWarnings": [],
+    "reviewNote": "[state-degraded] Rust 腿审注示例行。",
+    "detectionScore": 0.42,
+    "detectionProvider": "local-detector",
+    "detectedAt": "2026-08-18T00:00:00.000Z"
+  },
+  "plainRow": {
+    "number": 3,
+    "title": "破阵",
+    "status": "ready-for-review",
+    "wordCount": 12,
+    "createdAt": "2026-08-17T00:00:00.000Z",
+    "updatedAt": "2026-08-17T00:00:00.000Z",
+    "auditIssues": [],
+    "lengthWarnings": []
+  },
+  "statuslessRow": {
+    "number": 4,
+    "title": "收束",
+    "wordCount": 9,
+    "createdAt": "2026-08-17T00:00:00.000Z",
+    "updatedAt": "2026-08-17T00:00:00.000Z"
+  }
+}

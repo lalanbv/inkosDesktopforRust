@@ -833,6 +833,10 @@ pub(crate) fn chapter_meta_from_file(
         detected_at: None,
         length_telemetry: None,
         token_usage: None,
+        observations: Vec::new(),
+        provenance: None,
+        pending_state_projection: None,
+        length_spec: None,
     })
 }
 

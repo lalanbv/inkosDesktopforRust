@@ -602,6 +602,10 @@ pub async fn split_chapter(
         detected_at: None,
         length_telemetry: None,
         token_usage: None,
+        observations: Vec::new(),
+        provenance: None,
+        pending_state_projection: None,
+        length_spec: None,
     });
     next_index.sort_by_key(|meta| meta.number);
 
@@ -1900,6 +1904,10 @@ pub async fn undo_last_structure_operation(
                 detected_at: None,
                 length_telemetry: None,
                 token_usage: None,
+                observations: Vec::new(),
+                provenance: None,
+                pending_state_projection: None,
+                length_spec: None,
             });
         }
     }
@@ -2554,6 +2562,10 @@ mod tests {
             detected_at: None,
             length_telemetry: None,
             token_usage: None,
+            observations: Vec::new(),
+            provenance: None,
+            pending_state_projection: None,
+            length_spec: None,
         }
     }
 

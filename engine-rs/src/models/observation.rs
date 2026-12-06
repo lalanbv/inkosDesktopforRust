@@ -8,8 +8,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "export-bindings")]
+use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ObservationTarget {
     #[serde(rename = "workId")]
@@ -21,6 +25,8 @@ pub struct ObservationTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObservationSourceRef {
     #[serde(rename = "sourceId")]
@@ -29,29 +35,57 @@ pub struct ObservationSourceRef {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "export-bindings",
+    ts(export, type = "\"execution\" | \"quality\" | \"scope\"")
+)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum ObservationCategory {
+    #[serde(rename = "execution")]
     Execution,
+    #[serde(rename = "quality")]
     Quality,
+    #[serde(rename = "scope")]
     Scope,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(
+    feature = "export-bindings",
+    ts(
+        export,
+        type = "\"issue\" | \"resolved\" | \"unavailable\" | \"observation\""
+    )
+)]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 pub enum ObservationAssessment {
+    #[serde(rename = "issue")]
     Issue,
+    #[serde(rename = "resolved")]
     Resolved,
+    #[serde(rename = "unavailable")]
     Unavailable,
+    #[serde(rename = "observation")]
     Observation,
 }
 
 /// zod `.strict()` 全字段契约；`evidence` default([]) 在 TS parse 输出中恒在
 /// 场（default 应用后序列化），serde 侧 `#[serde(default)]` + 恒序列化同款。
+/// R115：`review_question` 补齐 TS `reviewQuestion` 键（此前缺席——挂上
+/// `deny_unknown_fields` 的本类型进章索引 `observations` 键后，带着该键的
+/// Node 行会把整份索引解析打失败）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Observation {
     pub code: String,
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_question: Option<String>,
     #[serde(default)]
     pub evidence: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,6 +111,11 @@ impl Observation {
         }
         if self.summary.is_empty() {
             return Err("summary must not be empty".into());
+        }
+        if let Some(question) = &self.review_question {
+            if question.is_empty() {
+                return Err("reviewQuestion must not be empty".into());
+            }
         }
         if let Some(source_refs) = &self.source_refs {
             for reference in source_refs {
@@ -248,6 +287,7 @@ pub fn resolve_observation_sources(
         resolved.push(Observation {
             code: submission.code.clone(),
             summary: submission.summary.clone(),
+            review_question: None,
             evidence: Vec::new(),
             category: submission.category,
             assessment: submission.assessment,
