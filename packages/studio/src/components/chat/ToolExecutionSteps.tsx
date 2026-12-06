@@ -1151,9 +1151,27 @@ function PipelineExecution({
       </CollapsibleTrigger>
       {isActive && (
         <StallWaitLine
-          state={snapshotToTaskProgressState(exec.startedAt, exec.progressSignal)}
+          state={snapshotToTaskProgressState(
+            exec.startedAt,
+            // R109/1796 号：实时信号锚优先；任务快照恢复（progressSignal 不带）
+            // 回退服务端落盘的 lastSignalAt——重载后立即显示等待时长。
+            exec.progressSignal ?? (
+              exec.lastSignalAt !== undefined
+                ? { at: exec.lastSignalAt, kind: "unknown", chars: 0, hasOutput: false, hasPhaseNarrative: false, lastOutputAt: null }
+                : undefined
+            ),
+          )}
           thresholdMs={TASK_STALL_THRESHOLD_CHAT_MS}
         />
+      )}
+      {/* R109/1796 号：失败卡诊断行——「上游 N 秒无输出后中止」（§3.3 批二）。 */}
+      {exec.status === "error" && exec.diagnostics && exec.diagnostics.lastOutputMs !== null && (
+        <div className="px-3 pb-1 text-[12px] text-muted-foreground/70">
+          {tr(
+            `上游 ${Math.floor(exec.diagnostics.lastOutputMs / 1000)} 秒无输出后中止`,
+            `Upstream produced no output for ${Math.floor(exec.diagnostics.lastOutputMs / 1000)}s before aborting`,
+          )}
+        </div>
       )}
       <ProposedActionPreview
         exec={exec}

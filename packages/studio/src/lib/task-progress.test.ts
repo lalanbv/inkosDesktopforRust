@@ -101,18 +101,82 @@ describe("R109 判据表（唯一事实源）", () => {
     expect(taskStallView(state, START + 60_000, TASK_STALL_THRESHOLD_BOOK_MS).show).toBe(false);
   });
 
-  it("阈值边界：恰等于阈值显示（≥）；两界面阈值常量 15s/45s", () => {
+  it("阈值边界：恰等于阈值显示（≥）；批二两界面阈值统一 15s（服务端节奏 10s）", () => {
     const state = deriveTaskProgress(events([{ event: "write:start", at: 0 }]), START);
     expect(taskStallView(state, START + 15_000, TASK_STALL_THRESHOLD_CHAT_MS).show).toBe(true);
     expect(taskStallView(state, START + 14_999, TASK_STALL_THRESHOLD_CHAT_MS).show).toBe(false);
     expect(TASK_STALL_THRESHOLD_CHAT_MS).toBe(15_000);
-    expect(TASK_STALL_THRESHOLD_BOOK_MS).toBe(45_000);
+    expect(TASK_STALL_THRESHOLD_BOOK_MS).toBe(15_000);
   });
 
   it("三态文案只陈述事实并带秒数", () => {
-    expect(stallCopy({ show: true, kind: "no-output", waitedMs: 16_000 }).zh).toContain("尚未收到任何输出");
-    expect(stallCopy({ show: true, kind: "stage-only", waitedMs: 46_000 }).zh).toContain("没有正文输出");
-    expect(stallCopy({ show: true, kind: "stalled-after-output", waitedMs: 20_000 }).zh).toContain("停顿 20 秒");
+    expect(stallCopy({ show: true, kind: "no-output", waitedMs: 16_000, outputWaitedMs: null }).zh).toContain("尚未收到任何输出");
+    expect(stallCopy({ show: true, kind: "stage-only", waitedMs: 46_000, outputWaitedMs: null }).zh).toContain("没有正文输出");
+    expect(stallCopy({ show: true, kind: "stalled-after-output", waitedMs: 20_000, outputWaitedMs: null }).zh).toContain("停顿 20 秒");
+  });
+
+  it("stalled-after-output 文案锚=服务端产出时刻（1796：不再依赖事件到达时刻）", () => {
+    // 事件到达锚 20s，服务端产出时刻更晚（事件批次延迟）→ 秒数取服务端锚。
+    expect(
+      stallCopy({ show: true, kind: "stalled-after-output", waitedMs: 20_000, outputWaitedMs: 8_000 }).zh,
+    ).toContain("停顿 8 秒");
+    // 无产出证据（null）回退信号锚。
+    expect(
+      stallCopy({ show: true, kind: "stalled-after-output", waitedMs: 20_000, outputWaitedMs: null }).zh,
+    ).toContain("停顿 20 秒");
+  });
+
+  it("1796：progress 事件携带服务端 lastOutputAt（增字推进+等值并入；无效值忽略）", () => {
+    const first = progressSignalFrom(undefined, 100, 50, 90);
+    expect(first).toMatchObject({ kind: "progress", chars: 50, lastOutputAt: 90 });
+    // 等值事件：锚不推进，但服务端产出时刻证据更新并入。
+    const second = progressSignalFrom(first, 200, 50, 150);
+    expect(second).toMatchObject({ at: first!.at, chars: 50, lastOutputAt: 150 });
+    // 无效值（null/非数）保留既有证据。
+    expect(progressSignalFrom(second, 300, 50, null)).toMatchObject({ lastOutputAt: 150 });
+    expect(progressSignalFrom(second, 300, 50, "x")).toMatchObject({ lastOutputAt: 150 });
+  });
+
+  it("1796：deriveTaskProgress 重放 lastOutputAt（增字取服务端、等值并入、产出前 null）", () => {
+    const state = deriveTaskProgress(events([
+      { event: "write:start", at: 0 },
+      { event: "log", at: 1_000 },
+      { event: "llm:progress", at: 2_000, totalChars: 10, lastOutputAt: 1_900 },
+      { event: "llm:progress", at: 12_000, totalChars: 10, lastOutputAt: 11_500 },
+      { event: "llm:progress", at: 22_000, totalChars: 10 },
+    ]), START);
+    expect(state.lastOutputAt).toBe(11_500);
+    expect(state.chars).toBe(10);
+    // 无产出：恒 null。
+    const noOutput = deriveTaskProgress(events([
+      { event: "write:start", at: 0 },
+      { event: "llm:progress", at: 2_000, totalChars: 0, lastOutputAt: null },
+    ]), START);
+    expect(noOutput.lastOutputAt).toBe(null);
+  });
+
+  it("1796：taskStallView 输出服务端产出锚 outputWaitedMs（钳 ≥0）", () => {
+    const state = deriveTaskProgress(events([
+      { event: "write:start", at: 0 },
+      { event: "llm:progress", at: 2_000, totalChars: 10, lastOutputAt: START + 1_900 },
+    ]), START);
+    const view = taskStallView(state, START + 30_000, 15_000);
+    expect(view.show).toBe(true);
+    expect(view.kind).toBe("stalled-after-output");
+    expect(view.waitedMs).toBe(28_000);
+    expect(view.outputWaitedMs).toBe(28_100);
+    // 时钟抖动防御：产出时刻晚于 now → 钳 0。
+    const skewed = taskStallView(state, START + 1_000, 15_000);
+    expect(skewed.show).toBe(false);
+    const future = taskStallView(
+      deriveTaskProgress(events([
+        { event: "write:start", at: 0 },
+        { event: "llm:progress", at: 2_000, totalChars: 10, lastOutputAt: START + 60_000 },
+      ]), START),
+      START + 30_000,
+      15_000,
+    );
+    expect(future.outputWaitedMs).toBe(0);
   });
 
   it("store 侧助手：progressSignalFrom 等值返回原样；narrativeSignalFrom 恒推进", () => {

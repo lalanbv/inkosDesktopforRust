@@ -285,8 +285,10 @@ async fn build_project_router(
         .await
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok());
-    // 126 号：流式进度钩子——llm:progress 广播（books 面不带 sessionId——
-    // TS 该面 pipeline 无 sessionIdForSSE）。
+    // 126 号：流式进度钩子——llm:progress 广播。R109/1796 号：router 按项目
+    // 缓存、跨任务共享，归属不能内嵌——发射时向 task-local 归属回查
+    // （write-next/draft 任务在 scoped 作用域内跑链）：有归属 → 载荷带
+    // sessionId（伪会话 `book:{id}:write`，与 TS 书面同形）+ 喂 tracker。
     AgentRouter::new(
         crate::llm::agent_router::LlmEndpointConfig {
             base_url: project.base_url,
@@ -304,10 +306,19 @@ async fn build_project_router(
     .with_max_in_flight(project.max_in_flight)
     .with_progress_hook({
         Arc::new(move |progress: &crate::llm::provider::StreamProgress| {
-            hub.broadcast(
-                "llm:progress",
-                &serde_json::to_value(progress).unwrap_or_else(|_| serde_json::json!({})),
-            );
+            let mut payload =
+                serde_json::to_value(progress).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(attribution) = crate::server::task_progress::current_attribution() {
+                if let Some(session_id) = &attribution.session_id {
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("sessionId".into(), serde_json::json!(session_id));
+                    }
+                }
+                if let Ok(mut tracker_state) = attribution.tracker.lock() {
+                    tracker_state.on_progress(progress.total_chars);
+                }
+            }
+            hub.broadcast("llm:progress", &payload);
         })
     })
 }
@@ -533,8 +544,18 @@ pub async fn draft(
     let task_runtime = runtime.clone();
     let task_book_id = book_id.clone();
     tokio::spawn(async move {
+        // R109/1796 号：draft 同书面 tracker + 归属（draft 无 sessionId 体——
+        // 归属仅喂 tracker，载荷不带 sessionId）。
+        let tracker = Arc::new(std::sync::Mutex::new(
+            crate::server::task_progress::TaskSignalTracker::started_now(),
+        ));
         // draft 语义 = 写完即停（manual 审核模式），结算照走。
-        let result = run_draft(&task_runtime, &task_book_id, &body).await;
+        let result = crate::server::task_progress::scoped(
+            None,
+            tracker.clone(),
+            run_draft(&task_runtime, &task_book_id, &body),
+        )
+        .await;
         match result {
             Ok(outcome) => {
                 task_runtime.hub.broadcast(
@@ -549,9 +570,25 @@ pub async fn draft(
             }
             Err(error) => {
                 let message = error.to_string();
+                let stopped = message.contains("Operation aborted");
+                let diagnostics = tracker
+                    .lock()
+                    .map(|tracker_state| {
+                        serde_json::to_value(tracker_state.diagnostics(if stopped {
+                            "stopped"
+                        } else {
+                            "error"
+                        }))
+                        .unwrap_or_else(|_| serde_json::json!({}))
+                    })
+                    .unwrap_or_else(|_| serde_json::json!({}));
                 task_runtime.hub.broadcast(
                     "draft:error",
-                    &serde_json::json!({ "bookId": task_book_id, "error": message }),
+                    &serde_json::json!({
+                        "bookId": task_book_id,
+                        "error": message,
+                        "diagnostics": diagnostics,
+                    }),
                 );
             }
         }
@@ -2622,6 +2659,9 @@ pub async fn write_next_config_with_events(runtime: &BooksRuntime) -> WriteNextC
 /// 事件广播装配（127 号抽出）：任意 hub（write-next 路由运行时 / 测试）可复用。
 /// 237 号：`on_log` 在 SSE 广播之外同步落盘 inkos.log（TS fileSink 三通道
 /// 对应面——此前阶段日志仅广播不落盘，LogViewer 缺常规阶段叙事）。
+/// R109/1796 号：归属 task-local 命中时 log/compression 载荷带 sessionId、
+/// log 喂 tracker 阶段叙事（配置闭包可能跨任务共享——bin runner 装配一次，
+/// 不能内嵌任务状态）。
 pub fn with_event_broadcasts(
     config: WriteNextConfig,
     hub: &crate::server::sse::BroadcastHub,
@@ -2633,19 +2673,37 @@ pub fn with_event_broadcasts(
     WriteNextConfig {
         on_context_compression: Some(std::sync::Arc::new(
             move |event: &crate::models::context_compression::ContextCompressionEvent| {
-                compression_hub.broadcast(
-                    "context:compression",
-                    &serde_json::to_value(event).unwrap_or_else(|_| serde_json::json!({})),
-                );
+                let mut payload =
+                    serde_json::to_value(event).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(attribution) = crate::server::task_progress::current_attribution() {
+                    if let (Some(session_id), Some(map)) =
+                        (&attribution.session_id, payload.as_object_mut())
+                    {
+                        map.insert("sessionId".into(), serde_json::json!(session_id));
+                    }
+                    if let Ok(mut tracker_state) = attribution.tracker.lock() {
+                        tracker_state.on_compression();
+                    }
+                }
+                compression_hub.broadcast("context:compression", &payload);
             },
         )),
         on_log: Some(std::sync::Arc::new(move |level: &str, message: &str| {
             // TS scopedSseSink 负载：{level, tag, message}（+ 会话/执行标记——
-            // books 面无）。
-            log_hub.broadcast(
-                "log",
-                &serde_json::json!({ "level": level, "tag": "studio", "message": message }),
-            );
+            // R109/1796 号归属命中时带 sessionId，与 TS 书面同形）。
+            let mut payload =
+                serde_json::json!({ "level": level, "tag": "studio", "message": message });
+            if let Some(attribution) = crate::server::task_progress::current_attribution() {
+                if let Some(session_id) = &attribution.session_id {
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("sessionId".into(), serde_json::json!(session_id));
+                    }
+                }
+                if let Ok(mut tracker_state) = attribution.tracker.lock() {
+                    tracker_state.on_phase(message);
+                }
+            }
+            log_hub.broadcast("log", &payload);
             crate::utils::log_file::append_log_event(&log_root, level, "studio", message);
         })),
         ..config

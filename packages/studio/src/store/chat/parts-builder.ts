@@ -13,7 +13,7 @@ export type StreamEvent =
   | { type: "tool:start"; id: string; tool: string; agent?: string; stages?: string[] }
   | { type: "tool:end"; id: string; isError?: boolean; result?: unknown; details?: unknown }
   | { type: "log:stage"; stageName: string }
-  | { type: "llm:progress"; status: string; elapsedMs: number; totalChars: number; chineseChars: number }
+  | { type: "llm:progress"; status: string; elapsedMs: number; totalChars: number; chineseChars: number; lastOutputAt?: number | null }
   | ContextCompressionStreamEvent;
 
 export type ContextCompressionCategory = "session_context" | "story_context";

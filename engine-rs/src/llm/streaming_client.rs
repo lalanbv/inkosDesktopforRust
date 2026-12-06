@@ -182,11 +182,22 @@ struct StreamMonitor {
     last_emit: std::time::Instant,
     total_chars: u32,
     chinese_chars: u32,
+    /// R109/1796 号：最近一次产出（非空增量）的 epoch ms；与 TS
+    /// `createStreamMonitor` 同形（None=尚无产出）。
+    last_output_at: Option<u64>,
     callback: crate::llm::provider::StreamProgressCallback,
 }
 
-/// TS `createStreamMonitor(intervalMs = 30000)` 的节流间隔。
-const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// TS `createStreamMonitor(intervalMs = 10000)` 的节流间隔（R109 批二：
+/// 节奏 30s→10s，首字即发一次）。
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn epoch_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 impl StreamMonitor {
     fn new(callback: crate::llm::provider::StreamProgressCallback) -> Self {
@@ -196,6 +207,7 @@ impl StreamMonitor {
             last_emit: now,
             total_chars: 0,
             chinese_chars: 0,
+            last_output_at: None,
             callback,
         }
     }
@@ -207,7 +219,13 @@ impl StreamMonitor {
                 .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
                 .count() as u32,
         );
-        if self.last_emit.elapsed() >= PROGRESS_INTERVAL {
+        if text.is_empty() {
+            return;
+        }
+        let first_output = self.last_output_at.is_none();
+        self.last_output_at = Some(epoch_millis());
+        // 首字信号：首个非空增量立即发一次，不等墙钟。
+        if first_output || self.last_emit.elapsed() >= PROGRESS_INTERVAL {
             self.emit(crate::llm::provider::StreamStatus::Streaming);
             self.last_emit = std::time::Instant::now();
         }
@@ -223,6 +241,7 @@ impl StreamMonitor {
             total_chars: self.total_chars,
             chinese_chars: self.chinese_chars,
             status,
+            last_output_at: self.last_output_at,
         });
     }
 }
@@ -1734,17 +1753,51 @@ mod tests {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push(progress.clone());
             }));
+        // R109/1796 号：首个非空增量立即发一次（首字信号）。
         monitor.on_delta("你好abc世界");
         monitor.on_delta("x");
         monitor.finish();
         let events = events
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // <30s 节流 → 无 streaming 心跳，仅终态 done（TS 同款默认间隔语义）。
+        // 首字信号（streaming）+ 终态 done；<10s 节流 → 无墙钟心跳。
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0].status, StreamStatus::Streaming);
+        assert_eq!(events[0].total_chars, 7);
+        assert_eq!(events[0].chinese_chars, 4);
+        // lastOutputAt=产出时刻（epoch ms，首字即非 null）。
+        assert!(events[0].last_output_at.is_some());
+        assert_eq!(events[1].status, StreamStatus::Done);
+        assert_eq!(events[1].total_chars, 8);
+        assert_eq!(events[1].chinese_chars, 4);
+        assert!(events[1].last_output_at.is_some());
+    }
+
+    #[test]
+    fn stream_monitor_empty_delta_is_not_output() {
+        use crate::llm::provider::{StreamProgress, StreamStatus};
+        let events: std::sync::Arc<std::sync::Mutex<Vec<StreamProgress>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let mut monitor =
+            StreamMonitor::new(std::sync::Arc::new(move |progress: &StreamProgress| {
+                sink.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(progress.clone());
+            }));
+        // 空增量不算产出：不触发首字信号、不更新 last_output_at。
+        monitor.on_delta("");
+        monitor.finish();
+        let events = events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].status, StreamStatus::Done);
-        assert_eq!(events[0].total_chars, 8);
-        assert_eq!(events[0].chinese_chars, 4);
+        assert_eq!(events[0].total_chars, 0);
+        assert!(
+            events[0].last_output_at.is_none(),
+            "无产出 → lastOutputAt=null"
+        );
     }
 
     // ── 130 号：流不活动看门狗 + 完整性守卫 ─────────────────────────────

@@ -157,6 +157,26 @@ fn write_fixture_llm(root: &Path, llm: &str) {
     .unwrap();
 }
 
+/// R109/1796 号：写作链就绪夹具——共享夹具缺 TS `isCompleteBookDirectory`
+/// 的地基四件（volume_map/book_rules/current_state/pending_hooks），TS 腿
+/// write-next 会在首个模型调用前 WORK_NOT_READY 快败（首轮真跑实录）。只
+/// 给需要真跑写作链的对跑调用，不动其余对跑的夹具形态。两棵树都要有
+///（Rust 读 books/、TS 读 works/<id>/source——1666 号双根布局）。
+fn write_fixture_ready_for_writing(root: &Path) {
+    for base in ["books/b1", "works/b1/source"] {
+        let story = root.join(base).join("story");
+        std::fs::create_dir_all(story.join("outline")).unwrap();
+        std::fs::write(
+            story.join("outline").join("volume_map.md"),
+            "## 卷一\n开篇之前。",
+        )
+        .unwrap();
+        std::fs::write(story.join("book_rules.md"), "# 书规\n\n示例规则。").unwrap();
+        std::fs::write(story.join("current_state.md"), "# 当前状态\n\n林动苏醒。").unwrap();
+        std::fs::write(story.join("pending_hooks.md"), "# 伏笔\n\n无未决伏笔。").unwrap();
+    }
+}
+
 /// 1672 号：**缺 key** 的项目根——服务项指向非回环端点、secrets 缺席（回环端点
 /// 免 key，测不到「缺 key」）。书与 [`write_fixture`] 同一份、同样双根布局，
 /// 两腿都认得这本书，对跑打的才是配置问题而不是「书不存在」。
@@ -3006,6 +3026,282 @@ async fn sse_event_face_duel() {
 
     // 引擎 bin 由 EngineBin 守卫在作用域结束时回收。
     eprintln!("SSE 事件面对跑通过：七类共享词汇事件（含 thinking 三事件）序列与负载形态双端等价");
+}
+
+/// R109/1796 号：write-next SSE 事件采集——订阅（等连接 ping 自同步，1666 号
+/// 惯例）→ POST write-next（伪会话 sessionId）→ 等终态（write:error /
+/// write:complete）→ 收束。返回原始 (event, payload) 序列（ping/task:snapshot
+/// 已滤）。
+async fn sse_write_next_events(
+    base: &str,
+    book_id: &str,
+    session_id: &str,
+) -> Vec<(String, Value)> {
+    let events: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let target = base.to_string();
+    let (subscribed_tx, subscribed_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut subscribed_tx = Some(subscribed_tx);
+    let collector = tokio::spawn(async move {
+        let response = match loopback_client()
+            .get(format!("{target}/api/v1/events"))
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(_) => return,
+        };
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        let mut buffer = String::new();
+        let deadline = Instant::now() + Duration::from_secs(150);
+        loop {
+            if Instant::now() > deadline {
+                break;
+            }
+            let chunk = match tokio::time::timeout(Duration::from_secs(5), stream.next()).await {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => continue,
+            };
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(position) = buffer.find("\n\n") {
+                let block: String = buffer.drain(..position + 2).collect();
+                let mut name = String::new();
+                let mut data = String::new();
+                for line in block.lines() {
+                    if let Some(value) = line.strip_prefix("event:") {
+                        name = value.trim().to_string();
+                    } else if let Some(value) = line.strip_prefix("data:") {
+                        data = value.trim().to_string();
+                    }
+                }
+                if name.is_empty() {
+                    continue;
+                }
+                if name == "ping" {
+                    if let Some(signaller) = subscribed_tx.take() {
+                        let _ = signaller.send(());
+                    }
+                    continue;
+                }
+                if name == "task:snapshot" {
+                    continue;
+                }
+                let payload = serde_json::from_str(&data).unwrap_or(Value::String(data));
+                sink.lock().unwrap().push((name, payload));
+            }
+        }
+    });
+    // 订阅在服务端生效后才发起任务（未收到连接 ping = 订阅未就绪，判负）。
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(5), subscribed_rx).await,
+        Ok(Ok(()))
+    ) {
+        panic!("{base} SSE 订阅 5s 未就绪（未收到连接 ping）");
+    }
+
+    let client = loopback_client();
+    let response = client
+        .post(format!("{base}/api/v1/books/{book_id}/write-next"))
+        .header("content-type", "application/json")
+        .body(format!(r#"{{"sessionId":"{session_id}"}}"#))
+        .send()
+        .await
+        .expect("write-next 请求失败");
+    assert_eq!(response.status().as_u16(), 200, "{base} write-next 应 200");
+
+    // 等终态事件（链路对 mock 非章节输出失败 → write:error；成功 → write:complete）。
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let terminal = {
+            let seen = events.lock().unwrap();
+            seen.iter()
+                .any(|(name, _)| name == "write:error" || name == "write:complete")
+        };
+        if terminal || Instant::now() > deadline {
+            assert!(
+                terminal,
+                "{base} 120s 内 write-next 未到达终态事件（write:error/complete）"
+            );
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    collector.abort();
+    let _ = collector.await;
+    let collected = events.lock().unwrap().clone();
+    collected
+}
+
+/// R109/1796 号：进度事件与终态诊断两腿同形对跑（task_progress_fields_duel）
+/// ——同一夹具 write-next 带伪会话 sessionId，两腿各跑一次写作链（mock LLM
+/// 「OK」非章节输出 → 链路解析失败 → write:error）：
+/// ① llm:progress 载荷键集两腿恰等（{sessionId,status,elapsedMs,totalChars,
+///    chineseChars,lastOutputAt}——归属与产出时刻都是批二新键）；
+/// ② 每个进度事件 sessionId=伪会话（Rust 归属 task-local 回查、TS
+///    sessionIdForSSE——批二「补归属」两腿落地）；
+/// ③ 首字信号：两腿都有 totalChars>0 且 lastOutputAt≠null 的事件；
+/// ④ write:error 载荷键集两腿恰等（{bookId,error,diagnostics}）且
+///    diagnostics 键集与共享 golden（九字段两腿同形）恰等。
+#[tokio::test]
+async fn task_progress_fields_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+    // R109/1796 号：本对跑要真跑 TS 写作链——夹具补齐 TS
+    // `isCompleteBookDirectory` 的地基四件（共享夹具为只读对跑而设，未带；
+    // 放本对跑局部，不动其它对跑的夹具形态）。两棵树都要有（Rust 读
+    // books/、TS 读 works/<id>/source——1666 号双根布局）。
+    write_fixture_ready_for_writing(&root);
+
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    let bin_port = next_sidecar_port().await;
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_inkos-engine-server"))
+        .env("INKOS_PROJECT_ROOT", &root)
+        .env("INKOS_PORT", bin_port.to_string())
+        .env(
+            "INKOS_BUILTIN_GENRES_DIR",
+            root.join("assets").join("genres"),
+        )
+        .env(
+            "INKOS_BUILTIN_SKILLS_DIR",
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("packages")
+                .join("core")
+                .join("skills"),
+        )
+        .stdout(std::process::Stdio::from(
+            std::fs::File::create("/tmp/duel-bin-progress-out.log").unwrap(),
+        ))
+        .stderr(std::process::Stdio::from(
+            std::fs::File::create("/tmp/duel-bin-progress-err.log").unwrap(),
+        ))
+        .spawn()
+        .map(EngineBin)
+        .expect("bin 起动失败");
+    let bin = format!("http://127.0.0.1:{bin_port}");
+    wait_child_ready(&mut command, &bin, "/tmp/duel-bin-progress-err.log").await;
+
+    let golden = serde_json::from_str::<Value>(include_str!(
+        "../../packages/studio/src/__tests__/golden/task-progress-diagnostics.json"
+    ))
+    .expect("diagnostics golden 解析失败");
+    let golden_keys: Vec<String> = golden["keys"]
+        .as_array()
+        .expect("golden keys")
+        .iter()
+        .map(|key| key.as_str().expect("键应为字符串").to_string())
+        .collect();
+
+    // 两腿各自：订阅 → write-next（伪会话）→ 终态。
+    let ts_events = sse_write_next_events(&ts.base, "b1", "book:b1:write").await;
+    let rust_events = sse_write_next_events(&bin, "b1", "book:b1:write").await;
+
+    let expected_progress_keys = [
+        "sessionId",
+        "status",
+        "elapsedMs",
+        "totalChars",
+        "chineseChars",
+        "lastOutputAt",
+    ];
+
+    let assert_face = |label: &str,
+                       events: &[(String, Value)],
+                       session_id: &str|
+     -> std::collections::BTreeSet<String> {
+        let progress: Vec<&Value> = events
+            .iter()
+            .filter(|(name, _)| name == "llm:progress")
+            .map(|(_, payload)| payload)
+            .collect();
+        assert!(!progress.is_empty(), "{label} 无 llm:progress 事件");
+        let mut key_sets: std::collections::BTreeSet<String> = Default::default();
+        let mut first_output_seen = false;
+        for payload in &progress {
+            let map = payload
+                .as_object()
+                .unwrap_or_else(|| panic!("{label} progress 载荷非对象: {payload}"));
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            key_sets.insert(keys.join(","));
+            let mut expected_keys = expected_progress_keys;
+            expected_keys.sort_unstable();
+            assert_eq!(keys, expected_keys, "{label} progress 键集漂移: {keys:?}");
+            assert_eq!(
+                map.get("sessionId").and_then(Value::as_str),
+                Some(session_id),
+                "{label} progress 归属缺失/不符: {payload}"
+            );
+            if map["totalChars"].as_u64().unwrap_or(0) > 0 && !map["lastOutputAt"].is_null() {
+                first_output_seen = true;
+            }
+            // 产出时刻证据：增字事件必带；null 只允许出现在无产出遥测上。
+            if map["totalChars"].as_u64().unwrap_or(0) > 0 {
+                assert!(
+                    map["lastOutputAt"].is_number(),
+                    "{label} 增字事件缺 lastOutputAt: {payload}"
+                );
+            }
+        }
+        assert!(
+            first_output_seen,
+            "{label} 无首字信号（totalChars>0 且 lastOutputAt≠null 的事件）"
+        );
+        // write:error 终态键集 + diagnostics 九字段。
+        let error_payload = events
+            .iter()
+            .find(|(name, _)| name == "write:error")
+            .map(|(_, payload)| payload)
+            .unwrap_or_else(|| panic!("{label} 无 write:error"));
+        let error_map = error_payload.as_object().expect("write:error 载荷非对象");
+        let mut error_keys: Vec<&str> = error_map.keys().map(String::as_str).collect();
+        error_keys.sort_unstable();
+        assert_eq!(
+            error_keys,
+            ["bookId", "diagnostics", "error"],
+            "{label} write:error 键集: {error_keys:?}"
+        );
+        let diagnostics = error_map["diagnostics"]
+            .as_object()
+            .expect("{label} diagnostics 非对象");
+        let mut diag_keys: Vec<&str> = diagnostics.keys().map(String::as_str).collect();
+        diag_keys.sort_unstable();
+        let mut expected_diag = golden_keys.clone();
+        expected_diag.sort();
+        assert_eq!(
+            diag_keys, expected_diag,
+            "{label} diagnostics 键集与共享 golden 漂移: {diag_keys:?}"
+        );
+        assert!(
+            error_map["error"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()),
+            "{label} write:error 无错误文本"
+        );
+        key_sets
+    };
+
+    let ts_key_sets = assert_face("TS", &ts_events, "book:b1:write");
+    let rust_key_sets = assert_face("Rust", &rust_events, "book:b1:write");
+    assert_eq!(
+        ts_key_sets, rust_key_sets,
+        "两腿 llm:progress 载荷键集不等（归属/产出时刻字段面漂移）"
+    );
+
+    // 引擎 bin 由 EngineBin 守卫在作用域结束时回收。
+    eprintln!(
+        "进度事件与终态诊断对跑通过：键集两腿恰等（{rust_key_sets:?}）、归属 sessionId=伪会话、首字信号与 lastOutputAt 双端在位、diagnostics 九字段同形"
+    );
 }
 
 /// 185 号：timeline 双端契约对跑——GET 缺文件 `timeline:null`、PUT 合法落盘

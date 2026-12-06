@@ -265,6 +265,8 @@ import {
   saveStudioTaskSnapshot,
   type StudioTaskSnapshot,
 } from "./task-store.js";
+import { feedTaskSignal, TaskSignalTracker, type TaskDiagnostics, type TaskSignalInput } from "./task-diagnostics.js";
+import { isWriteStoppedMessage } from "../shared/write-stopped.js";
 
 // -- Studio server language (read per request from the project config's `language`) --
 
@@ -1137,6 +1139,10 @@ interface CollectedToolExec {
   logs?: string[];
   startedAt: number;
   completedAt?: number;
+  /** R109/1796 号：最近有效信号 epoch ms（快照/卡片载荷同键面）。 */
+  lastSignalAt?: number;
+  /** R109/1796 号：终态诊断（九字段两腿同形，api/task-diagnostics.ts）。 */
+  diagnostics?: TaskDiagnostics;
 }
 
 class ConfirmedActionExecutionError extends Error {
@@ -3123,12 +3129,16 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 事件维持只带 sessionId，走"最近一张运行中卡"的回退。
       readonly executionIdForSSE?: string;
       readonly bookIdForSettings?: string;
+      // R109/1796 号：任务层信号馈入点——进度/日志/压缩在广播之外喂给
+      // 调用面的 TaskSignalTracker（终态 diagnostics 与 lastSignalAt 的来源）。
+      readonly taskSignalTap?: (signal: TaskSignalInput) => void;
     },
   ): Promise<PipelineConfig> {
     const currentConfig = overrides?.currentConfig ?? await loadCurrentProjectConfig();
     const sseExecutionTag = overrides?.executionIdForSSE
       ? { executionId: overrides.executionIdForSSE }
       : {};
+    const taskSignalTap = overrides?.taskSignalTap;
     const scopedSseSink: LogSink = overrides?.sessionIdForSSE
       ? {
           write(entry) {
@@ -3139,6 +3149,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
               tag: entry.tag,
               message: entry.message,
             });
+            taskSignalTap?.({ kind: "log", message: entry.message });
           },
         }
       : sseSink;
@@ -3157,6 +3168,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           ...sseExecutionTag,
           ...event,
         });
+        taskSignalTap?.({ kind: "compression" });
       },
       onStreamProgress: (progress) => {
         broadcast("llm:progress", {
@@ -3166,7 +3178,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           elapsedMs: progress.elapsedMs,
           totalChars: progress.totalChars,
           chineseChars: progress.chineseChars,
+          // R109/1796 号：服务端记录的最近一次产出时刻（epoch ms，无产出
+          // null）——界面「距最近一次有效输出」不再依赖事件到达时刻。
+          lastOutputAt: progress.lastOutputAt,
         });
+        taskSignalTap?.({ kind: "progress", totalChars: progress.totalChars });
       },
       externalContext: overrides?.externalContext,
     };
@@ -4235,11 +4251,27 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/books/:id/write-next", async (c) => {
     const id = c.req.param("id");
-    const body = await c.req.json<{ wordCount?: number }>().catch(() => ({ wordCount: undefined }));
+    const body = await c.req
+      .json<{ wordCount?: number; sessionId?: unknown }>()
+      .catch((): { wordCount?: number; sessionId?: unknown } => ({}));
+    // R109/1796 号：书面任务归属——客户端带伪会话 id（`book:{id}:write`，
+    // 与 task-store 快照键/abort 端点同锚）；此前本面收下但忽略，进度/日志
+    // 事件不带 sessionId，前端只能按 bookId 生命周期事件粗归因。trim+限长
+    // 与聊天会话 id 同宽。
+    const writeSessionId = typeof body.sessionId === "string"
+      ? body.sessionId.trim().slice(0, 200) || undefined
+      : undefined;
+    // R109/1796 号：任务层信号账本——终态 write:error 附 diagnostics
+    // （九字段两腿同形；停止定性 stopped）。
+    const writeTracker = new TaskSignalTracker();
 
     broadcast("write:start", { bookId: id });
 
-    const pipeline = new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: id }));
+    const pipeline = new PipelineRunner(await buildPipelineConfig({
+      bookIdForSettings: id,
+      ...(writeSessionId ? { sessionIdForSSE: writeSessionId } : {}),
+      taskSignalTap: (signal) => feedTaskSignal(writeTracker, signal),
+    }));
     const [writingSkills, reviewSkills] = await Promise.all([
       resolveStudioProfileSkills(root, "longform-novel"),
       resolveStudioProfileSkills(root, "longform-novel", { includeRecommended: true }),
@@ -4276,7 +4308,15 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         // 794 号：写链失败的服务端栈日志（此前仅广播 message——栈只在客户端
         // SSE 面，服务端排障无据；含 TypeBox decode 类框架错误的定位栈）。
         console.error(`[studio] write-next 失败（${id}）:`, e instanceof Error ? e.stack : e);
-        broadcast("write:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
+        const message = e instanceof Error ? e.message : String(e);
+        // R109/1796 号：终态 diagnostics（与 Rust write_next_route 同形；
+        // 停止定性 stopped——isWriteStoppedMessage 同源判定）。
+        const stopped = isWriteStoppedMessage(message);
+        broadcast("write:error", {
+          bookId: id,
+          error: message,
+          diagnostics: writeTracker.diagnostics(stopped ? "stopped" : "error"),
+        });
       },
     );
 
@@ -8922,6 +8962,12 @@ function yamlScalar(value: unknown): string {
       // 不带这个 id，前端才能把任务日志与聊天轮工具日志分开归属。
       const confirmedTaskId = confirmedIntent ? `direct-${confirmedIntent}-${randomUUID()}` : undefined;
 
+      // R109/1796 号：任务层信号账本——确认任务的进度/日志/压缩与本轮
+      // draft/thinking 增量喂入；错误终态产出 diagnostics（进 exec 快照与
+      // agent:error 载荷）。聊天轮（无确认意图）不喂。
+      const taskTracker = new TaskSignalTracker();
+      const confirmedTaskActive = Boolean(confirmedIntent && confirmedTaskId);
+
       const pipeline = new PipelineRunner(await buildPipelineConfig({
         client: pipelineClient,
         model: reqModel ?? config.llm.model,
@@ -8929,6 +8975,9 @@ function yamlScalar(value: unknown): string {
         sessionIdForSSE: bookSession.sessionId,
         bookIdForSettings: activeBookId ?? undefined,
         ...(confirmedTaskId ? { executionIdForSSE: confirmedTaskId } : {}),
+        taskSignalTap: confirmedTaskActive
+          ? (signal) => feedTaskSignal(taskTracker, signal)
+          : undefined,
       }));
 
       if (confirmedIntent && confirmedTaskId) {
@@ -9017,6 +9066,8 @@ function yamlScalar(value: unknown): string {
             ...(playMode ? { playMode } : {}),
           });
           const exec = confirmedOutcome.execution;
+          // R109/1796 号：管线运行期信号时刻并入 exec（此后增量/工具事件随手续写）。
+          exec.lastSignalAt = taskTracker.lastSignalAt() ?? Date.now();
 
           let createdBookId: string | null = null;
           if (exec.status === "completed") {
@@ -9088,8 +9139,17 @@ function yamlScalar(value: unknown): string {
                 const update = event.assistantMessageEvent;
                 if (update.type === "text_delta") {
                   broadcast("draft:delta", { sessionId: streamSessionId, text: update.delta });
+                  // R109/1796 号：文本增量是可见输出信号（确认任务才有账本）。
+                  if (update.delta) {
+                    taskTracker.onVisibleDelta();
+                    exec.lastSignalAt = Date.now();
+                  }
                 } else if (update.type === "thinking_delta") {
                   broadcast("thinking:delta", { sessionId: streamSessionId, text: (update as { delta?: string }).delta ?? "" });
+                  if ((update as { delta?: string }).delta) {
+                    taskTracker.onReasoningDelta();
+                    exec.lastSignalAt = Date.now();
+                  }
                 } else if (update.type === "thinking_start") {
                   broadcast("thinking:start", { sessionId: streamSessionId });
                 } else if (update.type === "thinking_end") {
@@ -9108,6 +9168,9 @@ function yamlScalar(value: unknown): string {
                 };
                 continuedToolExecs.push(toolExec);
                 exec.logs = [...(exec.logs ?? []), `${toolExec.label}…`].slice(-80);
+                // R109/1796 号：工具事件是信号——tracker 喂相位、exec 带信号时刻。
+                feedTaskSignal(taskTracker, { kind: "log", message: `${toolExec.label}…` });
+                exec.lastSignalAt = Date.now();
                 void persistConfirmedTask(bookSession.sessionId, confirmedIntent, exec, sourceRequestId).catch(() => undefined);
                 broadcast("tool:start", {
                   sessionId: streamSessionId,
@@ -9128,6 +9191,8 @@ function yamlScalar(value: unknown): string {
                   else toolExec.result = summarizeToolResult(event.result);
                   toolExec.details = (event.result as { details?: unknown } | undefined)?.details;
                   exec.logs = [...(exec.logs ?? []), `${toolExec.label}: ${toolExec.status}`].slice(-80);
+                  feedTaskSignal(taskTracker, { kind: "log", message: `${toolExec.label}: ${toolExec.status}` });
+                  exec.lastSignalAt = Date.now();
                   void persistConfirmedTask(bookSession.sessionId, confirmedIntent, exec, sourceRequestId).catch(() => undefined);
                 }
                 broadcast("tool:end", {
@@ -9137,6 +9202,10 @@ function yamlScalar(value: unknown): string {
                   result: event.result,
                   details: toolExec?.details,
                   isError: event.isError,
+                  // R109/1796 号：失败工具的终态诊断（失败卡「上游 N 秒无输出后中止」）。
+                  ...(event.isError && confirmedTaskActive
+                    ? { diagnostics: taskTracker.diagnostics(isWriteStoppedMessage(extractToolError(event.result)) ? "stopped" : "error") }
+                    : {}),
                 });
               }
             },
@@ -9144,6 +9213,7 @@ function yamlScalar(value: unknown): string {
           const incomplete=Boolean(continuation.errorMessage)||!continuation.completion||continuation.completion.status==='blocked';
           exec.status = incomplete ? "error" : "completed";
           exec.completedAt = Date.now();
+          exec.lastSignalAt = taskTracker.lastSignalAt() ?? exec.lastSignalAt ?? exec.completedAt;
           if (incomplete) {
             const reason=continuation.errorMessage??continuation.completion?.message??'Missing request completion evidence.';
             const message=continuation.responseText||pick(surfaceLanguage,'已完成的部分已保存；剩余交付步骤尚未完成。','Completed production is saved; the remaining requested steps are not complete.');
@@ -9152,13 +9222,18 @@ function yamlScalar(value: unknown): string {
               ...(exec.logs ?? []),
               message,
             ].slice(-80);
+            // R109/1796 号：错误终态 diagnostics（快照 + agent:error 载荷）。
+            exec.diagnostics = taskTracker.diagnostics(
+              isWriteStoppedMessage(message) ? "stopped" : "error",
+              exec.completedAt,
+            );
             exec.details = {
               ...(exec.details && typeof exec.details === "object" ? exec.details as Record<string, unknown> : {}),
               primaryExecutionStatus:'completed',continuationError:reason,
             };
             await persistConfirmedTask(bookSession.sessionId,confirmedIntent,exec,sourceRequestId);
             await refreshBookSessionFromTranscript();
-            broadcast('agent:error',{instruction,activeBookId:bookSession.bookId,sessionId:bookSession.sessionId,sessionKind:bookSession.sessionKind,error:message});
+            broadcast('agent:error',{instruction,activeBookId:bookSession.bookId,sessionId:bookSession.sessionId,sessionKind:bookSession.sessionKind,error:message,diagnostics:exec.diagnostics});
             return c.json({error:{code:'AGENT_TASK_INCOMPLETE',message},completionStatus:'blocked',response:message,
               ...(continuation.blockedEpisode ? {blockedEpisode:continuation.blockedEpisode} : {}),
               session:workSessionResponseMetadata(bookSession),details:{toolExecutions:[exec,...continuedToolExecs]}},continuation.errorMessage?502:422);

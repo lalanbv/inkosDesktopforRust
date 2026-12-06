@@ -23613,11 +23613,14 @@ mod sub126_e2e {
             .unwrap();
         assert!(outcome.content.contains("修仙故事"));
         let events = events.lock().unwrap();
-        // 测试语境 < 30s 节流 → 仅终态 done；计数 = 流内容（中文全计）。
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].status, StreamStatus::Done);
+        // R109/1796 号：首字信号（首个非空增量立即发 streaming）+ 终态 done；
+        // 测试语境 < 10s 节流 → 无墙钟心跳。计数 = 流内容（中文全计）。
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0].status, StreamStatus::Streaming);
         assert!(events[0].total_chars >= 14, "{events:?}");
         assert!(events[0].chinese_chars >= 13, "{events:?}");
+        assert!(events[0].last_output_at.is_some(), "首字信号携带产出时刻");
+        assert_eq!(events[1].status, StreamStatus::Done);
     }
 
     #[tokio::test]
@@ -23648,6 +23651,8 @@ mod sub126_e2e {
             total_chars: 42,
             chinese_chars: 20,
             status: StreamStatus::Streaming,
+            // R109/1796 号：产出时刻证据（无归属作用域 → 载荷仍恒带该键）。
+            last_output_at: Some(1_100),
         });
         let event = subscriber.recv().await.unwrap();
         assert_eq!(event.event, "llm:progress");

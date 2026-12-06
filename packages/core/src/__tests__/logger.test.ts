@@ -125,6 +125,7 @@ describe("Logger.child()", () => {
 describe("createStreamMonitor", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00Z"));
   });
 
   afterEach(() => {
@@ -132,36 +133,89 @@ describe("createStreamMonitor", () => {
   });
 
   it("calls onProgress at interval with correct counts", () => {
-    const calls: Array<{ totalChars: number; chineseChars: number; status: string }> = [];
+    const calls: Array<{ totalChars: number; chineseChars: number; status: string; lastOutputAt: number | null }> = [];
     const monitor = createStreamMonitor((progress) => {
       calls.push({
         totalChars: progress.totalChars,
         chineseChars: progress.chineseChars,
         status: progress.status,
+        lastOutputAt: progress.lastOutputAt,
       });
     }, 1000);
 
+    // R109/1796 号：首个非空增量立即发一次（首字信号）——不等墙钟。
     monitor.onChunk("hello");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.status).toBe("streaming");
+    expect(calls[0]!.totalChars).toBe(5);
     monitor.onChunk("世界你好");
 
-    // Advance past one interval
-    vi.advanceTimersByTime(1000);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.totalChars).toBe(9); // 5 + 4
-    expect(calls[0]!.chineseChars).toBe(4);
-    expect(calls[0]!.status).toBe("streaming");
-
-    // More chunks
-    monitor.onChunk("abc");
+    // Advance past one interval（墙钟续发——无新字也发）
     vi.advanceTimersByTime(1000);
     expect(calls).toHaveLength(2);
-    expect(calls[1]!.totalChars).toBe(12);
+    expect(calls[1]!.totalChars).toBe(9); // 5 + 4
+    expect(calls[1]!.chineseChars).toBe(4);
+    expect(calls[1]!.status).toBe("streaming");
+
+    // More chunks（未达首字条件、未到墙钟——不发）
+    monitor.onChunk("abc");
+    vi.advanceTimersByTime(1000);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.totalChars).toBe(12);
 
     monitor.stop();
     // stop() emits a final "done" event
+    expect(calls).toHaveLength(4);
+    expect(calls[3]!.status).toBe("done");
+    expect(calls[3]!.totalChars).toBe(12);
+  });
+
+  it("1796：lastOutputAt=最近一次产出的服务端时刻（产出时记，非发射时记）", () => {
+    // 必红变异靶：把 lastOutputAt 取发射时刻（emit 里 Date.now()）而非产出
+    // 时刻（onChunk 里记）——本用例红（12000 ≠ 2000）。
+    const calls: Array<{ totalChars: number; lastOutputAt: number | null }> = [];
+    const monitor = createStreamMonitor((progress) => {
+      calls.push({ totalChars: progress.totalChars, lastOutputAt: progress.lastOutputAt });
+    }, 10_000);
+
+    monitor.onChunk("第一段");
+    const firstAt = Date.now();
+    vi.advanceTimersByTime(2_000);
+    monitor.onChunk("第二段");
+    const secondAt = Date.now();
+    expect(secondAt).toBe(firstAt + 2_000);
+    // 首字信号只在首个非空增量发一次——第二段产出不再立即发。
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.lastOutputAt).toBe(firstAt);
+    // 长静默后墙钟发射（t=+12s）：lastOutputAt 仍是最近产出时刻，不是发射时刻。
+    vi.advanceTimersByTime(10_000);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.totalChars).toBe(6);
+    expect(calls[1]!.lastOutputAt).toBe(secondAt);
+    monitor.stop();
     expect(calls).toHaveLength(3);
-    expect(calls[2]!.status).toBe("done");
-    expect(calls[2]!.totalChars).toBe(12);
+    expect(calls[2]!.lastOutputAt).toBe(secondAt);
+    // 无产出发射（墙钟先到）→ null。
+    const silent: Array<{ lastOutputAt: number | null }> = [];
+    const idle = createStreamMonitor((progress) => {
+      silent.push({ lastOutputAt: progress.lastOutputAt });
+    }, 1_000);
+    vi.advanceTimersByTime(1_000);
+    expect(silent).toHaveLength(1);
+    expect(silent[0]!.lastOutputAt).toBe(null);
+    idle.stop();
+  });
+
+  it("1796：空增量不算产出（不触发首字信号、不更新 lastOutputAt）", () => {
+    const calls: Array<{ lastOutputAt: number | null }> = [];
+    const monitor = createStreamMonitor((progress) => {
+      calls.push({ lastOutputAt: progress.lastOutputAt });
+    }, 10_000);
+    monitor.onChunk("");
+    expect(calls).toHaveLength(0);
+    monitor.onChunk("字");
+    expect(calls).toHaveLength(1);
+    monitor.stop();
   });
 
   it("works without onProgress (undefined)", () => {

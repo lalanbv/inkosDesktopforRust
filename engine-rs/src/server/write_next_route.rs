@@ -98,14 +98,18 @@ pub async fn write_next(
     let task_runtime = runtime.clone();
     let task_book_id = book_id.clone();
     tokio::spawn(async move {
+        // R109/1796 号：任务层信号账本——进度钩子（项目级缓存 router 经
+        // task-local 归属回查）与日志回调喂入，终态产出 diagnostics。
+        let tracker = Arc::new(std::sync::Mutex::new(
+            crate::server::task_progress::TaskSignalTracker::started_now(),
+        ));
         // 检查点（174 号 W-C5）+ 可停止（175 号）：sessionId 给定时任务全程
         // 留痕且真实可中止——启动先注册确认任务表（句柄被管线真实消费，
         // stop 端点与重启对账同一来源）再落 Running 快照（对账窗口语义与
         // TS 确认任务一致），终态快照落盘后才注销。
-        let checkpoint = body
-            .session_id
-            .as_deref()
-            .map(|session_id| WriteNextCheckpoint::start(session_id, &task_book_id, &body));
+        let checkpoint = body.session_id.as_deref().map(|session_id| {
+            WriteNextCheckpoint::start(session_id, &task_book_id, &body, tracker.clone())
+        });
         let abort: AbortHandle = Arc::new(std::sync::Mutex::new(false));
         if let Some(entry) = &checkpoint {
             active_confirmed_tasks()
@@ -114,17 +118,41 @@ pub async fn write_next(
                 .insert(entry.execution_id.clone(), abort.clone());
             entry.persist_running(&task_runtime).await;
         }
+        // R109/1796 号：Running 快照的 lastSignalAt 随信号刷新（10s 节流，
+        // 与进度事件节奏同拍）；终态落盘前停掉——终态写是最后一只笔。
+        let signal_updater = checkpoint.as_ref().map(|entry| {
+            let entry = entry.clone();
+            let runtime = task_runtime.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    entry.persist_running(&runtime).await;
+                }
+            })
+        });
 
-        let result = (task_runtime.runner)(
-            task_runtime.state.clone(),
-            task_book_id.clone(),
-            body.word_count,
-            body.temperature,
-            abort,
-            body.context,
+        // R109/1796 号：归属作用域——进度钩子/日志回调发射时按任务回查
+        // sessionId（伪会话 `book:{id}:write`）与 tracker（链内模型调用
+        // 与广播都在本任务内联执行）。
+        let result = crate::server::task_progress::scoped(
+            body.session_id.clone(),
+            tracker.clone(),
+            (task_runtime.runner)(
+                task_runtime.state.clone(),
+                task_book_id.clone(),
+                body.word_count,
+                body.temperature,
+                abort,
+                body.context,
+            ),
         )
         .await
         .map_err(crate::pipeline::write_next::WriteNextError::Write);
+        if let Some(updater) = signal_updater {
+            updater.abort();
+        }
         match result {
             Ok(outcome) => {
                 task_runtime.hub.broadcast(
@@ -154,14 +182,32 @@ pub async fn write_next(
                 // 1005 号：协议面转 EN（对齐 IMPORT_ABORTED_MESSAGE「英文锚文本；
                 // 展示层本地化」既存先例与 1004 号错误协议全 EN 族判据）——
                 // TS 判定面 isWriteStoppedMessage 认 EN 新形/zh 旧形/abort 遗留三形。
-                let user_message = if message.contains("Operation aborted") {
+                let stopped = message.contains("Operation aborted");
+                let user_message = if stopped {
                     "Writing stopped at your request.".to_string()
                 } else {
                     message.clone()
                 };
+                // R109/1796 号：终态事件载荷附 diagnostics（九字段两腿同形；
+                // 停止定性 stopped，其余 error）。
+                let diagnostics = tracker
+                    .lock()
+                    .map(|tracker_state| {
+                        serde_json::to_value(tracker_state.diagnostics(if stopped {
+                            "stopped"
+                        } else {
+                            "error"
+                        }))
+                        .unwrap_or_else(|_| serde_json::json!({}))
+                    })
+                    .unwrap_or_else(|_| serde_json::json!({}));
                 task_runtime.hub.broadcast(
                     "write:error",
-                    &serde_json::json!({ "bookId": task_book_id, "error": user_message }),
+                    &serde_json::json!({
+                        "bookId": task_book_id,
+                        "error": user_message,
+                        "diagnostics": diagnostics,
+                    }),
                 );
                 if let Some(entry) = &checkpoint {
                     entry
@@ -191,16 +237,25 @@ pub async fn write_next(
 
 /// write-next 会话级检查点：一次任务的 Running/终态快照共用同一执行 id 与
 /// startedAt（TS 确认任务「同一 exec 对象演化」的最小等价形态）。
+#[derive(Clone)]
 struct WriteNextCheckpoint {
     session_id: String,
     execution_id: String,
     book_id: String,
     started_at: f64,
     args: Option<serde_json::Map<String, serde_json::Value>>,
+    /// R109/1796 号：任务层信号账本（Running 快照 lastSignalAt 与终态
+    /// diagnostics 的来源；与广播路径共享同一实例）。
+    tracker: crate::server::task_progress::SharedTracker,
 }
 
 impl WriteNextCheckpoint {
-    fn start(session_id: &str, book_id: &str, body: &WriteNextBody) -> Self {
+    fn start(
+        session_id: &str,
+        book_id: &str,
+        body: &WriteNextBody,
+        tracker: crate::server::task_progress::SharedTracker,
+    ) -> Self {
         let mut args = serde_json::Map::new();
         if let Some(word_count) = body.word_count {
             args.insert("wordCount".into(), serde_json::json!(word_count));
@@ -214,6 +269,7 @@ impl WriteNextCheckpoint {
             book_id: book_id.to_string(),
             started_at: now_ms(),
             args: (!args.is_empty()).then_some(args),
+            tracker,
         }
     }
 
@@ -223,6 +279,20 @@ impl WriteNextCheckpoint {
         error: Option<&str>,
     ) -> StudioTaskSnapshot {
         let now = now_ms();
+        let tracker = self.tracker.lock().ok();
+        // R109/1796 号：最近有效信号时刻随快照落盘（重载后立即能显示等待
+        // 时长）；错误终态附 diagnostics（停止定性 stopped，其余 error）。
+        let last_signal_at = tracker
+            .as_ref()
+            .and_then(|tracker_state| tracker_state.last_signal_at_ms())
+            .map(|millis| millis as f64);
+        let diagnostics = match (status, tracker.as_ref()) {
+            (StudioTaskExecutionStatus::Error, Some(tracker_state)) => {
+                let stopped = error.is_some_and(|message| message.contains("Operation aborted"));
+                Some(tracker_state.diagnostics(if stopped { "stopped" } else { "error" }))
+            }
+            _ => None,
+        };
         StudioTaskSnapshot {
             version: 1,
             session_id: self.session_id.clone(),
@@ -242,6 +312,8 @@ impl WriteNextCheckpoint {
                 logs: None,
                 started_at: self.started_at,
                 completed_at: (status != StudioTaskExecutionStatus::Running).then_some(now),
+                last_signal_at,
+                diagnostics,
             },
             updated_at: now,
         }

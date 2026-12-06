@@ -1,0 +1,25 @@
+{
+  "comment": "R109/1796 号：任务终态诊断的双端同读样本（九字段两腿同形）。Rust=engine-rs server/task_progress.rs TaskDiagnostics（serde camelCase），TS=studio api/task-diagnostics.ts TaskDiagnostics。两侧测试逐字同读本文件：断言各自序列化器的键序恰等 keys、字段类型同此样本；样本值仅为形态锚（时刻字段两侧各自实跑取值），不许手改 keys。",
+  "diagnostics": {
+    "startedAt": 1765000000000,
+    "elapsedMs": 42000,
+    "firstResponseMs": 1200,
+    "lastResponseMs": 41000,
+    "lastOutputMs": 39500,
+    "phase": "撰写第 3 章…",
+    "endReason": "error",
+    "visibleEvents": 12,
+    "reasoningEvents": 3
+  },
+  "keys": [
+    "startedAt",
+    "elapsedMs",
+    "firstResponseMs",
+    "lastResponseMs",
+    "lastOutputMs",
+    "phase",
+    "endReason",
+    "visibleEvents",
+    "reasoningEvents"
+  ]
+}

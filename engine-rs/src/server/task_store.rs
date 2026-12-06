@@ -69,6 +69,14 @@ pub struct StudioTaskExecution {
     pub started_at: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<f64>,
+    /// R109/1796 号：最近一次有效信号的 epoch ms（重载后立即能显示等待时长；
+    /// 先补 Node 腿可选键，再落本侧镜像——键面纪律）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_signal_at: Option<f64>,
+    /// R109/1796 号：终态诊断（九字段两腿同形；`crate::server::task_progress::
+    /// TaskDiagnostics` 的存储形态——错误终态时随快照落盘）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<crate::server::task_progress::TaskDiagnostics>,
 }
 
 /// 任务快照。对齐 TS `StudioTaskSnapshot`（version 固定 1）。
@@ -256,6 +264,8 @@ mod tests {
                 logs: Some(vec!["stage: 规划完成".to_string()]),
                 started_at: 1_786_752_000.0,
                 completed_at: None,
+                last_signal_at: None,
+                diagnostics: None,
             },
             updated_at: 1_786_752_001.0,
         }

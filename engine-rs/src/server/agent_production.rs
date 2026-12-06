@@ -763,6 +763,10 @@ pub struct CollectedToolExec {
     pub logs: Option<Vec<String>>,
     pub started_at: f64,
     pub completed_at: Option<f64>,
+    /// R109/1796 号：最近有效信号 epoch ms（信号点随手更新，快照落盘带上）。
+    pub last_signal_at: Option<f64>,
+    /// R109/1796 号：终态诊断（错误终态时由任务层填充）。
+    pub diagnostics: Option<crate::server::task_progress::TaskDiagnostics>,
 }
 
 impl CollectedToolExec {
@@ -808,6 +812,15 @@ impl CollectedToolExec {
         if let Some(completed_at) = self.completed_at {
             map.insert("completedAt".into(), json!(completed_at));
         }
+        // R109/1796 号：信号时刻与终态诊断随卡片载荷（TS exec 对象同键面）。
+        if let Some(last_signal_at) = self.last_signal_at {
+            map.insert("lastSignalAt".into(), json!(last_signal_at));
+        }
+        if let Some(diagnostics) = &self.diagnostics {
+            if let Ok(value) = serde_json::to_value(diagnostics) {
+                map.insert("diagnostics".into(), value);
+            }
+        }
         obj
     }
 
@@ -831,6 +844,8 @@ impl CollectedToolExec {
             logs: self.logs.clone(),
             started_at: self.started_at,
             completed_at: self.completed_at,
+            last_signal_at: self.last_signal_at,
+            diagnostics: self.diagnostics.clone(),
         }
     }
 }
@@ -3161,7 +3176,18 @@ pub async fn run_confirmed_production(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(task_id.clone(), abort.clone());
 
-    let result = run_confirmed_production_locked(runtime, &request, &task_id, &abort).await;
+    // R109/1796 号：归属作用域——确认生产任务的模型调用经项目级缓存 router
+    // 的进度钩子发射时，按任务-local 回查 sessionId（与 TS 书面 sessionIdForSSE
+    // 对齐）并喂 tracker；tracker 由 Err 终态产出 diagnostics。
+    let tracker: crate::server::task_progress::SharedTracker = Arc::new(Mutex::new(
+        crate::server::task_progress::TaskSignalTracker::started_now(),
+    ));
+    let result = crate::server::task_progress::scoped(
+        Some(request.session_id.to_string()),
+        tracker.clone(),
+        run_confirmed_production_locked(runtime, &request, &task_id, &abort, tracker),
+    )
+    .await;
 
     active_confirmed_tasks()
         .lock()
@@ -3196,6 +3222,7 @@ async fn run_confirmed_production_locked(
     request: &ProductionRequest<'_>,
     task_id: &str,
     abort: &AbortHandle,
+    tracker: crate::server::task_progress::SharedTracker,
 ) -> Result<ProductionOutcome, ProductionError> {
     let root = runtime.state.project_root();
     let lang = request.language;
@@ -4014,6 +4041,10 @@ async fn run_confirmed_production_locked(
         logs: None,
         started_at: utc_now_ms() as f64,
         completed_at: None,
+        // R109/1796 号：信号面（thinking/delta/tool 广播点）随手更新
+        // last_signal_at；终态 diagnostics 由失败路径填充。
+        last_signal_at: None,
+        diagnostics: None,
     };
 
     persist_confirmed_task(
@@ -4056,14 +4087,21 @@ async fn run_confirmed_production_locked(
         let session_log = session_id.to_string();
         let intent = request.intent;
         let source_id = request.source_request_id.map(String::from);
+        let tracker = tracker.clone();
         move |message: String| {
             let handle = {
                 let mut sink = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                sink.0.push(message);
+                sink.0.push(message.clone());
                 let mut entry = base.clone();
                 let mut logs = sink.0.clone();
                 logs.truncate(80);
                 entry.logs = Some(logs);
+                // R109/1796 号：阶段叙事既是信号——tracker 喂相位、快照带
+                // lastSignalAt（重载后等待时长可判）。
+                if let Ok(mut tracker_state) = tracker.lock() {
+                    tracker_state.on_phase(&message);
+                }
+                entry.last_signal_at = Some(utc_now_ms() as f64);
                 let root_log = root_log.clone();
                 let session_log = session_log.clone();
                 let source_id = source_id.clone();
@@ -4613,6 +4651,16 @@ async fn run_confirmed_production_locked(
             exec.status = "error";
             exec.completed_at = Some(utc_now_ms() as f64);
             exec.error = Some(message.clone());
+            // R109/1796 号：错误终态填 diagnostics（进快照 + tool:end 载荷，
+            // 失败卡据此显示「上游 N 秒无输出后中止」）；停止定性 stopped。
+            let stopped = message.contains("Operation aborted");
+            let diagnostics = tracker
+                .lock()
+                .map(|tracker_state| {
+                    tracker_state.diagnostics(if stopped { "stopped" } else { "error" })
+                })
+                .ok();
+            exec.diagnostics = diagnostics.clone();
             persist_confirmed_task(
                 root,
                 session_id,
@@ -4621,16 +4669,19 @@ async fn run_confirmed_production_locked(
                 request.source_request_id,
             )
             .await;
-            runtime.hub.broadcast(
-                "tool:end",
-                &json!({
-                    "sessionId": session_id,
-                    "id": exec.id,
-                    "tool": exec.tool,
-                    "result": { "content": [{ "type": "text", "text": message }] },
-                    "isError": true,
-                }),
-            );
+            let mut tool_end = json!({
+                "sessionId": session_id,
+                "id": exec.id,
+                "tool": exec.tool,
+                "result": { "content": [{ "type": "text", "text": message }] },
+                "isError": true,
+            });
+            if let Some(diagnostics) = &diagnostics {
+                if let Ok(value) = serde_json::to_value(diagnostics) {
+                    tool_end["diagnostics"] = value;
+                }
+            }
+            runtime.hub.broadcast("tool:end", &tool_end);
             // 建书失败：book:error 广播 + create-status error 态。
             if let Some(pending) = &pending_book_id {
                 crate::server::book_create_routes::set_create_status(
@@ -4973,6 +5024,8 @@ mod tests {
                 logs: None,
                 started_at: 900.0,
                 completed_at: None,
+                last_signal_at: None,
+                diagnostics: None,
             },
         };
 
@@ -5346,6 +5399,8 @@ mod tests {
                 logs: Some(vec!["正在为 b1 写下一章…".into()]),
                 started_at: 500.0,
                 completed_at: None,
+                last_signal_at: None,
+                diagnostics: None,
             },
         };
         let block = build_running_task_context_block(&task, StudioLang::Zh);

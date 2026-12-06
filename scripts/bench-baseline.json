@@ -34,6 +34,7 @@
     "title_dedup/resolve_no_duplicate_200": 26799.182801472303,
     "tool_registry/lookup_last_hit": 28.3445411511429,
     "tool_registry/lookup_miss": 31.58949911771645,
-    "tool_registry/schemas_book_session_layer": 2736.479049703797
+    "tool_registry/schemas_book_session_layer": 2736.479049703797,
+    "task_progress/task_progress_emission_face": 355
   }
 }

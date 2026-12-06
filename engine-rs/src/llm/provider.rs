@@ -89,6 +89,9 @@ pub struct StreamProgress {
     pub total_chars: u32,
     pub chinese_chars: u32,
     pub status: StreamStatus,
+    /// R109/1796 号：最近一次产出（非空增量）的 epoch ms；尚无产出=null。
+    /// 与 TS `StreamProgress.lastOutputAt` 同形（恒序列化，不 skip）。
+    pub last_output_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

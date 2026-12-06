@@ -43,6 +43,11 @@ export interface StreamProgress {
   readonly totalChars: number;
   readonly chineseChars: number;
   readonly status: "streaming" | "done";
+  /**
+   * R109/1796 号：服务端记录的最近一次产出（非空增量）时刻（epoch ms）；
+   * 尚无产出时为 null。界面「距最近一次有效输出」以它为准，不依赖事件到达时刻。
+   */
+  readonly lastOutputAt: number | null;
 }
 
 export type OnStreamProgress = (progress: StreamProgress) => void;
@@ -270,40 +275,46 @@ function mergeUserAgent(headers?: Record<string, string>): Record<string, string
 
 export function createStreamMonitor(
   onProgress?: OnStreamProgress,
-  intervalMs: number = 30000,
+  intervalMs: number = 10000,
 ): { readonly onChunk: (text: string) => void; readonly stop: () => void } {
   let totalChars = 0;
   let chineseChars = 0;
+  // R109/1796 号：最近一次产出（非空增量）的服务端时刻；首字即发一次
+  // （首字信号），此后按 intervalMs 墙钟续发（无新字也发——等值不推进
+  // 的判定在客户端判据表）。
+  let lastOutputAt: number | null = null;
   const startTime = Date.now();
   let timer: ReturnType<typeof setInterval> | undefined;
 
+  const emit = (status: "streaming" | "done"): void => {
+    onProgress?.({
+      elapsedMs: Date.now() - startTime,
+      totalChars,
+      chineseChars,
+      status,
+      lastOutputAt,
+    });
+  };
+
   if (onProgress) {
-    timer = setInterval(() => {
-      onProgress({
-        elapsedMs: Date.now() - startTime,
-        totalChars,
-        chineseChars,
-        status: "streaming",
-      });
-    }, intervalMs);
+    timer = setInterval(() => emit("streaming"), intervalMs);
   }
 
   return {
     onChunk(text: string): void {
       totalChars += text.length;
       chineseChars += (text.match(/[\u4e00-\u9fff]/g) || []).length;
+      if (text.length === 0 || !onProgress) return;
+      const firstOutput = lastOutputAt === null;
+      lastOutputAt = Date.now();
+      if (firstOutput) emit("streaming");
     },
     stop(): void {
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;
       }
-      onProgress?.({
-        elapsedMs: Date.now() - startTime,
-        totalChars,
-        chineseChars,
-        status: "done",
-      });
+      emit("done");
     },
   };
 }

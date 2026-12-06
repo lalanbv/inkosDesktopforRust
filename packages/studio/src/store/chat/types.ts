@@ -36,6 +36,22 @@ export interface ToolExecution {
   // R109/1795 号：最近一次有效信号锚（判据表见 lib/task-progress.ts；纯界面
   // 运行时字段，不落盘、任务快照重放不带它——恢复后等待行重新从 0 计时）。
   progressSignal?: TaskProgressSnapshot;
+  // R109/1796 号：任务快照恢复锚——服务端落盘的最近有效信号时刻（任务快照
+  // `lastSignalAt`）。重载后等待行据此立即显示等待时长，不再从 0 计时。
+  lastSignalAt?: number;
+  // R109/1796 号：错误终态诊断（九字段两腿同形；失败卡据此显示
+  // 「上游 N 秒无输出后中止」）。
+  diagnostics?: {
+    readonly startedAt: number;
+    readonly elapsedMs: number;
+    readonly firstResponseMs: number | null;
+    readonly lastResponseMs: number | null;
+    readonly lastOutputMs: number | null;
+    readonly phase: string | null;
+    readonly endReason: string;
+    readonly visibleEvents: number;
+    readonly reasoningEvents: number;
+  };
   // 后台生产任务的工具卡（来自带 background 标记的 tool:start 或任务快照恢复）。
   // 无 executionId 事件的回退路由据此跳过任务卡，只挂聊天轮工具卡。
   background?: boolean;

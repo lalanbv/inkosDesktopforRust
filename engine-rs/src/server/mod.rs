@@ -37,6 +37,7 @@ pub mod skill_routes;
 pub mod sse;
 pub mod static_routes;
 pub mod style_routes;
+pub mod task_progress;
 pub mod task_store;
 pub mod translation_routes;
 pub mod trash_routes;

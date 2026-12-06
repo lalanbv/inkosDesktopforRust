@@ -101,6 +101,13 @@ const selfCheckOnly = process.argv.includes("--self-check-only");
 // 人工保存写 provenance/observations → Rust 审批回写逐字保留 → Node strict
 // 读回）新增真跑对跑一条。33 个对跑真跑 31 / 豁免 2——地板 32 → 33，上限不变。
 //
+// 1796 号：R109 批二进度事件与终态诊断对跑（task_progress_fields_duel：
+// 两腿 write-next 带伪会话各跑一次写作链 → llm:progress 载荷键集恰等
+// {sessionId,status,elapsedMs,totalChars,chineseChars,lastOutputAt}、归属
+// sessionId=伪会话双端在位、首字信号与 lastOutputAt 双端在位、write:error
+// 载荷 diagnostics 九字段与共享 golden 恰等）新增真跑对跑一条。34 个对跑
+// 真跑 32 / 豁免 2——地板 33 → 34，上限不变。
+//
 // 测试总数怎么取：本脚本把 cargo 的 stdout 与 stderr **分开采集后拼接**
 // （stdout 在前、stderr 在后）。`Running <binary>` 走 stderr、`running N tests`
 // 走 stdout——两者在拼接输出里不相邻，不能按「节」取。靠序号对应：cargo
@@ -108,7 +115,7 @@ const selfCheckOnly = process.argv.includes("--self-check-only");
 // ↔ 第 k 条 `test result:`，并用 `passed + failed + ignored === N` 交叉验证
 // 对应没错位（1666 首版按节取数在真实日志上取到 0——合成夹具没复现拼接
 // 形态，真实日志才暴露；夹具此后按真实拼接形态构造）。
-const DUEL_EXECUTED_FLOOR = 33; // 1679+1681 两轮各 +1、1685 保留期清扫 +1、1688 结构撤销 +1、1703 敏感检查对跑 +1、1722 版本清理执行面对跑 +1、1726 并发上限配置面对跑 +1、1736 SSE 帧序号契约对跑 +1、1737 R94 关联号+诊断端点对跑 +1、1744 R96 出稿清单对跑 +1、1745 R84 AI 参与度报告对跑 +1、1753 R80 缓存命中入账对跑 +1、1764 R87 轮次回退对跑 +1（18→…→30→31；1766 勘误落库号）、1793 R110 重试预算对跑 +1（31→32）、1794 R115 章索引键面保真对跑 +1（32→33）
+const DUEL_EXECUTED_FLOOR = 34; // 1679+1681 两轮各 +1、1685 保留期清扫 +1、1688 结构撤销 +1、1703 敏感检查对跑 +1、1722 版本清理执行面对跑 +1、1726 并发上限配置面对跑 +1、1736 SSE 帧序号契约对跑 +1、1737 R94 关联号+诊断端点对跑 +1、1744 R96 出稿清单对跑 +1、1745 R84 AI 参与度报告对跑 +1、1753 R80 缓存命中入账对跑 +1、1764 R87 轮次回退对跑 +1（18→…→30→31；1766 勘误落库号）、1793 R110 重试预算对跑 +1（31→32）、1794 R115 章索引键面保真对跑 +1（32→33）、1796 R109 批二进度面+诊断对跑 +1（33→34）
 const DUEL_EXEMPT_CEILING = 2;
 const DUEL_LEDGER_ENV = "INKOS_DUEL_LEDGER";
 // 当前树形态的对跑总数 = 真跑地板 + 豁免上限。自检里「恰在两个水位上」的夹具

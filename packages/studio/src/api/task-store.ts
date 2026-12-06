@@ -2,6 +2,7 @@ import { mkdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { RequestedIntent, AgentSessionConfig } from "@actalk/inkos-core";
 import { commitAtomicFileSet } from "@actalk/inkos-core";
+import type { TaskDiagnostics } from "./task-diagnostics.js";
 
 export type StudioTaskExecutionStatus = "running" | "processing" | "completed" | "error";
 
@@ -23,6 +24,10 @@ export interface StudioTaskExecution {
   readonly logs?: ReadonlyArray<string>;
   readonly startedAt: number;
   readonly completedAt?: number;
+  /** R109/1796 号：最近有效信号 epoch ms（重载后立即能显示等待时长）。 */
+  readonly lastSignalAt?: number;
+  /** R109/1796 号：终态诊断（九字段两腿同形，api/task-diagnostics.ts）。 */
+  readonly diagnostics?: TaskDiagnostics;
 }
 
 export interface StudioTaskSnapshot {
@@ -74,6 +79,14 @@ function parseStudioTaskSnapshot(value: unknown): StudioTaskSnapshot {
   ) throw new Error("Invalid Studio task execution identity.");
   if (execution.logs !== undefined && (!Array.isArray(execution.logs) || execution.logs.some((log) => typeof log !== "string"))) {
     throw new Error("Invalid Studio task execution logs.");
+  }
+  // R109/1796 号：可选键宽容解析（缺省合法；类型错才拒——Rust 侧 serde
+  // Option 同语义）。
+  if (execution.lastSignalAt !== undefined && typeof execution.lastSignalAt !== "number") {
+    throw new Error("Invalid Studio task execution lastSignalAt.");
+  }
+  if (execution.diagnostics !== undefined && !isRecord(execution.diagnostics)) {
+    throw new Error("Invalid Studio task execution diagnostics.");
   }
 
   return value as unknown as StudioTaskSnapshot;

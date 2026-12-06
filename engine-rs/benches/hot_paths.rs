@@ -1012,6 +1012,9 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // 热路径：内容未变 → 不再分词（1677 前形态 1_679 次 / 213KB；1777 流式
     // 借用比对 + 栈上 [u8;64] 摘要后 142 次 / 64KB——打开+哈希+检索全链）。
     ("book_search/warm_300ch", 170), //                          142  I/O：哈希 + 检索
+    // R109/1796 号：进度事件单次发射面（节奏 30s→10s + 首字信号后高频）——
+    // 13 纯 CPU：serde Value 树 + sessionId 注入 + tracker 锁内记账 + 入队。
+    ("task_progress/emission_face", 15),
 ];
 
 /// 工作负载跑 5 次取最小分配（次数，字节数）。
@@ -1296,6 +1299,67 @@ fn bench_session_read_face(c: &mut Criterion) {
     group.finish();
 }
 
+/// R109/1796 号：批二进度事件发射面基准——节奏 30s→10s + 首字信号后，
+/// 发射次数上升，单次发射成本直接进热路径预算。每次迭代=书面路由钩子
+/// 同款发射体（books_routes build_project_router 逐语句镜像）：serde
+/// to_value + task-local 归属回查（sessionId 注入 + tracker 馈入）+
+/// hub.broadcast（1 订阅者）。监控器本体（StreamMonitor 增量/节流）零分配
+/// 构造，不在计量面。
+fn bench_task_progress(c: &mut Criterion) {
+    // broadcast() 是同步 send；订阅者用后台 runtime drain（同 bench_sse_broadcast）。
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .build()
+        .expect("bench runtime");
+    let _guard = rt.enter();
+
+    let mut group = c.benchmark_group("task_progress");
+    group.sample_size(30);
+    let id = "task_progress/emission_face";
+    let hub = BroadcastHub::new();
+    let _receiver = hub.subscribe();
+    let tracker: inkos_engine::server::task_progress::SharedTracker =
+        std::sync::Arc::new(std::sync::Mutex::new(
+            inkos_engine::server::task_progress::TaskSignalTracker::started_now(),
+        ));
+    let progress = inkos_engine::llm::provider::StreamProgress {
+        elapsed_ms: 1_200,
+        total_chars: 42,
+        chinese_chars: 20,
+        status: inkos_engine::llm::provider::StreamStatus::Streaming,
+        last_output_at: Some(1_150),
+    };
+    let emit = |hub: &BroadcastHub,
+                tracker: &inkos_engine::server::task_progress::SharedTracker| {
+        let attribution = Some(inkos_engine::server::task_progress::ProgressAttribution {
+            session_id: Some("book:b1:write".to_string()),
+            tracker: tracker.clone(),
+        });
+        inkos_engine::server::task_progress::scoped_sync(attribution, || {
+            let mut payload =
+                serde_json::to_value(&progress).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(attr) = inkos_engine::server::task_progress::current_attribution() {
+                if let Some(session_id) = &attr.session_id {
+                    if let Some(map) = payload.as_object_mut() {
+                        map.insert("sessionId".into(), serde_json::json!(session_id));
+                    }
+                }
+                if let Ok(mut tracker_state) = attr.tracker.lock() {
+                    tracker_state.on_progress(progress.total_chars);
+                }
+            }
+            hub.broadcast("llm:progress", &payload);
+        });
+    };
+
+    assert_budget(id, measure_min(|| emit(&hub, &tracker)));
+
+    group.bench_function(id, |b| {
+        b.iter(|| emit(&hub, &tracker));
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_sensitive_words,
@@ -1308,6 +1372,7 @@ criterion_group!(
     bench_backup_export,
     bench_read_chain,
     bench_book_search,
-    bench_session_read_face
+    bench_session_read_face,
+    bench_task_progress
 );
 criterion_main!(benches);

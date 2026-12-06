@@ -61,6 +61,8 @@ interface StreamProgressEventData {
   readonly elapsedMs: number;
   readonly totalChars: number;
   readonly chineseChars: number;
+  /** R109/1796 号：服务端产出时刻（epoch ms | null）。 */
+  readonly lastOutputAt: number | null;
 }
 
 interface ProgressThrottle {
@@ -275,8 +277,9 @@ export function attachSessionStreamListeners({
   const applyStageProgress = (execution: ToolExecution, data: StreamProgressEventData): ToolExecution => ({
     ...execution,
     // R109/1795 号：判据表（lib/task-progress.ts）——totalChars 未增加的
-    // progress 事件不推进信号锚（服务端墙钟定时器无新字也发）。
-    progressSignal: progressSignalFrom(execution.progressSignal, Date.now(), data.totalChars),
+    // progress 事件不推进信号锚（服务端墙钟定时器无新字也发）；1796 号起
+    // 事件带服务端产出时刻 lastOutputAt。
+    progressSignal: progressSignalFrom(execution.progressSignal, Date.now(), data.totalChars, data.lastOutputAt),
     stages: execution.stages?.map((stage) =>
       stage.status === "active"
         ? {
@@ -564,6 +567,11 @@ export function attachSessionStreamListeners({
             );
             if (data.isError) execution.error = extractToolError(data.result);
             else execution.result = summarizeResult(data.result);
+            // R109/1796 号：失败工具的终态诊断（载荷可选键，失败卡显示
+            // 「上游 N 秒无输出后中止」）。
+            if (data.isError && data.diagnostics && typeof data.diagnostics === "object") {
+              execution.diagnostics = data.diagnostics as ToolExecution["diagnostics"];
+            }
             const details = data.details ?? extractToolDetails(data.result);
             if (details !== undefined) execution.details = details;
             return execution;
@@ -645,6 +653,10 @@ export function attachSessionStreamListeners({
         elapsedMs: numberOrZero(data.elapsedMs),
         totalChars: numberOrZero(data.totalChars),
         chineseChars: numberOrZero(data.chineseChars),
+        // R109/1796 号：服务端产出时刻透传（epoch ms | null）。
+        lastOutputAt: typeof data.lastOutputAt === "number" && Number.isFinite(data.lastOutputAt)
+          ? data.lastOutputAt
+          : null,
       });
     } catch {
       // ignore

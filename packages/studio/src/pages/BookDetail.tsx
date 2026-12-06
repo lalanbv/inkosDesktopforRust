@@ -221,6 +221,13 @@ export function BookDetail({
   const c = useColors(theme);
   const { data, loading, error, refetch } = useApi<BookData>(`/books/${bookId}`);
   const [writeRequestPending, setWriteRequestPending] = useState(false);
+  // R109/1796 号：task:snapshot 恢复的等待锚（重载后 running 快照携带的
+  // startedAt/lastSignalAt/lastOutputAt；SSE 实时信号到达后以较新者为准）。
+  const [restoredProgress, setRestoredProgress] = useState<{
+    startedAt: number | null;
+    lastSignalAt: number | null;
+    lastOutputAt: number | null;
+  } | null>(null);
   const [draftRequestPending, setDraftRequestPending] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -351,21 +358,43 @@ export function BookDetail({
       settled = true;
       source.close();
     };
-    source.addEventListener("task:snapshot", (event) => {
-      try {
-        const snapshot = JSON.parse((event as MessageEvent).data) as {
-          execution?: { status?: string };
-        };
-        if (snapshot.execution?.status === "running" || snapshot.execution?.status === "processing") {
-          setWriteRequestPending(true);
-        } else {
-          refetch();
-        }
-      } catch {
-        // 坏快照忽略——维持默认态。
-      }
-      close();
-    });
+        source.addEventListener("task:snapshot", (event) => {
+          try {
+            const snapshot = JSON.parse((event as MessageEvent).data) as {
+              execution?: {
+                status?: string;
+                startedAt?: number;
+                lastSignalAt?: number;
+                diagnostics?: {
+                  lastOutputMs?: number | null;
+                  endReason?: string;
+                };
+              };
+            };
+            if (snapshot.execution?.status === "running" || snapshot.execution?.status === "processing") {
+              setWriteRequestPending(true);
+              // R109/1796 号：快照恢复等待锚——startedAt/lastSignalAt/服务端
+              // 产出时刻入等待行（重载后立即显示等待时长；此后 SSE 事件
+              // 推进实时锚，取两者较新）。
+              const execution = snapshot.execution;
+              setRestoredProgress({
+                startedAt: typeof execution.startedAt === "number" ? execution.startedAt : null,
+                lastSignalAt: typeof execution.lastSignalAt === "number" ? execution.lastSignalAt : null,
+                lastOutputAt: execution.diagnostics
+                  && typeof execution.diagnostics.lastOutputMs === "number"
+                  && typeof execution.startedAt === "number"
+                  ? execution.startedAt + execution.diagnostics.lastOutputMs
+                  : null,
+              });
+            } else {
+              setRestoredProgress(null);
+              refetch();
+            }
+          } catch {
+            // 坏快照忽略——维持默认态。
+          }
+          close();
+        });
     const timer = window.setTimeout(close, 5000);
     return () => {
       window.clearTimeout(timer);
@@ -375,6 +404,19 @@ export function BookDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId]);
   const activity = useMemo(() => deriveBookActivity(sse.messages, bookId), [bookId, sse.messages]);
+  // R109/1796 号：实时派生无锚（刷新后 SSE 无历史）时用快照锚顶上；实时锚
+  // 存在则以实时为准（事件推进的锚恒不早于快照落盘时刻）。
+  const stallProgress = useMemo(() => {
+    const derived = activity.progress;
+    if (derived.startedAt !== null || derived.lastSignalAt !== null) return derived;
+    if (!restoredProgress) return derived;
+    return {
+      ...derived,
+      startedAt: restoredProgress.startedAt,
+      lastSignalAt: restoredProgress.lastSignalAt,
+      lastOutputAt: restoredProgress.lastOutputAt,
+    };
+  }, [activity.progress, restoredProgress]);
   const writing = writeRequestPending || activity.writing;
   const drafting = draftRequestPending || activity.drafting;
   const latestPersistedChapter = data ? data.nextChapter - 1 : 0;
@@ -1072,8 +1114,8 @@ export function BookDetail({
       </div>
 
       <WriteStatusBanner writing={writing} drafting={drafting} lastError={activity.lastError} t={t} />
-      {/* R109/1795 号：write-next 无进展等待行（阈值 45 秒＝30 秒节奏加余量；判据表 lib/task-progress.ts） */}
-      <StallWaitLine state={activity.progress} thresholdMs={TASK_STALL_THRESHOLD_BOOK_MS} />
+      {/* R109/1796 号：write-next 无进展等待行（批二服务端节奏 10s 后阈值统一 15 秒；判据表 lib/task-progress.ts；快照恢复锚见 restoredProgress） */}
+      <StallWaitLine state={stallProgress} thresholdMs={TASK_STALL_THRESHOLD_BOOK_MS} />
 
       {/* Tool Strip */}
       <div className="flex flex-wrap items-center gap-2 py-1">
