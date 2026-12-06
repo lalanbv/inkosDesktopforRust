@@ -11,9 +11,9 @@ allowBuilds:
   protobufjs: true
 minimumReleaseAgeExclude:
   - '@earendil-works/chord@0.87.1'
-  - '@earendil-works/pi-agent-core@0.87.1'
-  - '@earendil-works/pi-ai@0.87.1'
-  - '@earendil-works/pi-telemetry@0.87.1'
+  - '@earendil-works/pi-agent-core@1.6.0'
+  - '@earendil-works/pi-ai@1.6.0'
+  - '@earendil-works/pi-telemetry@1.6.0'
 # pnpm 11 起依赖覆写同样从 package.json 的 pnpm 字段迁到这里（旧位置的
 # pnpm.overrides 已被静默忽略——277/278 号审计）。此覆写为安全修复：
 # pi-ai(0.67.1 精确锁定)→@google/genai→protobufjs 传递链上的 critical
@@ -28,8 +28,12 @@ overrides:
   # 629 号：0.87.0→0.87.1 补丁对齐（上游 09-22；openai-completions 空 text 块
   # 过滤防 provider 400+模型注册表刷新；agent-core/telemetry dist 与 0.87.0
   # 逐字节等价=tarball 对勘实证）。1.0 线（openai SDK 6→7 传递）另立施工图。
-  "@earendil-works/pi-ai": 0.87.1
-  "@earendil-works/pi-agent-core": 0.87.1
+  # 1791 号（R120 批一）：0.87.1→1.6.0 对齐清单实值（1637 号升 1.6.0 时此文件
+  # 漏同步——本机 pnpm 9.15.9 不读本文件，pnpm why 证装的是 1.6.0 而非 0.87.1，
+  # 即覆写休眠的直接证据；同步是给未来 pnpm 11 迁移留一致状态，批二升 1.8.0
+  # 时随批再动）。上方 minimumReleaseAgeExclude 同批同因。
+  "@earendil-works/pi-ai": 1.6.0
+  "@earendil-works/pi-agent-core": 1.6.0
   protobufjs: ^7.5.8
   mermaid: ^11.16.1
   # 556 号：dompurify afterSanitize 脱管子树 DOM XSS（GHSA-p98j-92pf-mc4p，

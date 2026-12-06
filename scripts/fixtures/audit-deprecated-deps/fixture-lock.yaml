@@ -1,0 +1,35 @@
+# audit-deprecated-deps 必红夹具二（1791 号）：锁文件三面各一处——
+# importer 依赖键、packages 条目（带 deprecated 标记）、snapshots 峰后缀键；
+# 另有 pi-ai 家族两链并存（家族面必红——「装两份」的真实形态）与
+# pi-agent-core packages+snapshots 两段同版本（去重面：重复段只计一）。
+# 自检喂空基线必须咬出：锁文件 importer 出现弃用包 / 新增弃用包条目×2 /
+# 家族 pi-ai 链集合漂移（两链）；pi-agent-core 链数=1 钉死去重行为。
+# 此文件不参与任何安装。
+importers:
+  packages/fake:
+    dependencies:
+      '@mariozechner/pi-ai':
+        specifier: 0.67.1
+        version: 0.67.1
+
+packages:
+  '@mariozechner/pi-agent-core@0.73.1':
+    resolution: {integrity: sha512-FAKEFIXTURE0000000000000000000000000000000000000000000000000000}
+    engines: {node: '>=20.0.0'}
+    deprecated: please use @earendil-works/pi-agent-core instead going forward
+
+  '@mariozechner/pi-ai@0.67.1':
+    resolution: {integrity: sha512-FAKEFIXTURE1111111111111111111111111111111111111111111111111111}
+
+  '@earendil-works/pi-ai@1.6.0':
+    resolution: {integrity: sha512-FAKEFIXTURE2222222222222222222222222222222222222222222222222222}
+    engines: {node: '>=22.19.0'}
+
+snapshots:
+  '@mariozechner/pi-agent-core@0.73.1(ws@8.23.1)(zod@3.25.76)':
+    dependencies:
+      '@mariozechner/pi-ai': 0.67.1(@opentelemetry/api@1.9.0)
+
+  '@mariozechner/pi-ai@0.67.1(@opentelemetry/api@1.9.0)':
+    dependencies:
+      '@earendil-works/pi-ai': 1.6.0

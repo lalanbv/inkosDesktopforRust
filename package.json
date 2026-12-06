@@ -41,6 +41,7 @@
     "release": "pnpm build && pnpm test",
     "audit:rust": "node scripts/audit-rust.mjs",
     "audit:npm": "node scripts/audit-npm.mjs",
+    "audit:deprecated-deps": "node scripts/audit-deprecated-deps.mjs",
     "change-no": "node scripts/next-change-no.mjs",
     "change-no:test": "node scripts/next-change-no.test.mjs",
     "clippy:gate": "node scripts/clippy-gate.mjs",
@@ -61,7 +62,7 @@
     "review-matrix:rust": "node scripts/review-cycle-matrix.mjs --engine rust"
   },
   "engines": {
-    "node": ">=22.16.0",
+    "node": ">=22.19.0",
     "pnpm": ">=9.0.0"
   },
   "pnpm": {

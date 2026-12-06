@@ -1,0 +1,11 @@
+{
+  "_comment": "audit-deprecated-deps 必红夹具一（1791 号）：弃用包两种声明形态各一处——dependencies 直接声明 + overrides 键名。自检喂空基线必须咬出 2 处；此文件不参与任何构建/安装。",
+  "name": "deprecated-deps-guard-fixture",
+  "private": true,
+  "dependencies": {
+    "@mariozechner/pi-agent-core": "0.73.1"
+  },
+  "overrides": {
+    "@mariozechner/pi-ai": "0.67.1"
+  }
+}

@@ -43,6 +43,12 @@ const steps = [
   ["audit:npm", ["node", ["scripts/audit-npm.mjs"]]],
   // 1666 号：语义/模板模式审计入常驻（检测器不在门禁里=红了几十轮没人看）。
   ["audit:semantic-patterns", ["node", ["scripts/audit-semantic-patterns.mjs"]]],
+  // R120 批一（1791 号）：pi 运行时防回退守卫——弃用包名单（@mariozechner/pi-*，
+  // registry 弃用终版 0.73.1）+ pi 家族多链检测（锁文件 importers/packages/
+  // snapshots 三段 + 各 package.json 六段；基线值级锚定双向红，--update 唯一
+  // 收缩通道；必红夹具自检走同一解析路径）。688 号合并把 548 号迁移铺回、
+  // 旧作用域 41 文件并存七周无守卫的检测器。静态 ~0.2s 零依赖，--fast 亦跑。
+  ["audit:deprecated-deps", ["node", ["scripts/audit-deprecated-deps.mjs"]]],
   // R81（1727 号）：模型卡外源化守卫——预设窗口值/收录面 vs OpenRouter 快照
   // （离线跑快照；基线只许收缩；改一个窗口值即红）。快照刷新=手动
   // `node scripts/model-catalog-diff.mjs --fetch`（外网），门禁不联网。
