@@ -1,4 +1,4 @@
-import type { Api, Model } from "@mariozechner/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { getAllEndpoints } from "./providers/index.js";
 import { lookupModel } from "./providers/lookup.js";
 import type { ProviderCompat } from "./providers/types.js";

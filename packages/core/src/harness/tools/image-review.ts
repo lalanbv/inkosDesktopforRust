@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {Type} from "@sinclair/typebox";
-import type {ImageContent} from "@mariozechner/pi-ai";
+import type {ImageContent} from "@earendil-works/pi-ai";
 import {prepareWorkerMessages, type AgentContext} from "../../agents/base.js";
 import {runWorkerAgentTool} from "../../agent/worker-agent.js";
 import {rasterMimeType} from "../../utils/raster-format.js";

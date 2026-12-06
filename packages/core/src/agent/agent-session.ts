@@ -4,22 +4,27 @@ import { authorStructuredEditReviewer, withStructuredEditReviewer } from "../har
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { actionFailureFacts } from "../harness/action-observation.js";
-import { Agent } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
 import { preserveToolArgumentTypes } from "./tool-arguments.js";
 import { createTurnCompletionTool, TurnArtifactDeliveries, TURN_COMPLETION_GUIDANCE, TURN_COMPLETION_TOOL, type TurnCompletion } from "./turn-completion.js";
 import {RequestDeliveryLedger,interpretDeliveryRequirements,createDeliveryRequirementsTool,REQUEST_DELIVERY_TOOL,type RequestDeliveryState} from './request-delivery.js';
-import type { AgentEvent, AgentMessage } from "@mariozechner/pi-agent-core";
-import { getModel, getEnvApiKey, createAssistantMessageEventStream } from "@mariozechner/pi-ai";
+import type { AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
+// 1792 号（R120 批二）：getModel/getEnvApiKey 属旧全局 API，1.8.0 只在
+// /compat 兼容入口提供（过渡期入口；终态改模型集合接口，v19 深化三 §3.3）。
+import { getModel, getEnvApiKey } from "@earendil-works/pi-ai/compat";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
   Model,
   Api,
   AssistantMessage,
   Context as PiContext,
   ImageContent,
+  JsonObject,
+  JsonValue,
   Message,
   SimpleStreamOptions,
   ToolResultMessage,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import type { PipelineRunner } from "../pipeline/runner.js";
 import {inspectMatchingShortRevision} from "../pipeline/short-fiction-runner.js";
 import {
@@ -297,6 +302,13 @@ interface CachedAgent {
   ensureDelivery: (signal?:AbortSignal, finishing?:boolean)=>Promise<void>;
   pendingWorkTransition?: AgentWorkTransition;
   completedPlayScene?: string;
+  /**
+   * 1792 号（R120 批二）：1.8.0 的 AgentState.systemPrompt 改为只读（上游语义：
+   * 改提示须追加 system 消息），本仓「本回合临时前置引导」改经 transformContext
+   * 注入——这里持有本回合的引导文本（恢复重试观测），回合收尾置空（原 1933/2000
+   * 的临时改写+复位等价迁移）。
+   */
+  episodeGuidance?: string;
   agent: Agent;
   sessionId: string;
   projectRoot: string;
@@ -735,35 +747,38 @@ async function executeSelectedSessionAction(
 function resumedActionMessages(
   model: Model<Api>,
   action: NonNullable<AgentSessionConfig["resumeAction"]>,
-): readonly [AssistantMessage, ToolResultMessage<ActionResult & { displayText: string }>] {
+): readonly [AssistantMessage, ToolResultMessage<ActionResult & { displayText: string }> & { timestamp: number }] {
+  // 1792 号（R120 批二）：1.8.0 的 ToolResultMessage 是条件类型（IsJsonCompatible
+  // 分流），字面量对其上下文定形失效（role 收宽成 string → 整体判 never）——
+  // 元素级显式定形。
   const toolName = capabilityToolName(action.capabilityId, action.actionId);
   const timestamp = Date.now();
-  return [
-    {
-      role: "assistant",
-      content: [{
-        type: "toolCall",
-        id: action.toolCallId,
-        name: toolName,
-        arguments: action.parameters,
-      }],
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      usage: ZERO_PI_USAGE,
-      stopReason: "toolUse",
-      timestamp,
-    },
-    {
-      role: "toolResult",
-      toolCallId: action.toolCallId,
-      toolName,
-      content: [{ type: "text", text: renderActionResultForAgent(action.result) }],
-      details: { ...action.result, displayText: action.result.content ?? action.result.summary },
-      isError: false,
-      timestamp: timestamp + 1,
-    },
-  ];
+  const actionAssistant: AssistantMessage = {
+    role: "assistant",
+    content: [{
+      type: "toolCall",
+      id: action.toolCallId,
+      name: toolName,
+      // 1792 号（R120 批二）：1.8.0 的 AgentToolCall.arguments 收紧为 JsonObject。
+      arguments: action.parameters as JsonObject,
+    }],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: ZERO_PI_USAGE,
+    stopReason: "toolUse",
+    timestamp,
+  };
+  const actionResult = {
+    role: "toolResult",
+    toolCallId: action.toolCallId,
+    toolName,
+    content: [{ type: "text", text: renderActionResultForAgent(action.result) }],
+    details: { ...action.result, displayText: action.result.content ?? action.result.summary },
+    isError: false,
+    timestamp: timestamp + 1,
+  } as ToolResultMessage<ActionResult & { displayText: string }>;
+  return [actionAssistant, actionResult];
 }
 
 export async function compileHarnessContextText(input: {
@@ -820,7 +835,10 @@ export function convertAgentMessagesForModel(messages: AgentMessage[]): Message[
   return messages.flatMap((message): Message[] => {
     if (!message || typeof message !== "object" || !("role" in message)) return [];
     const raw = message as { role?: unknown; content?: unknown };
-    if (raw.role === "user" || raw.role === "assistant" || raw.role === "toolResult") {
+    // 1792 号（R120 批二）：1.8.0 的基座 system 物化为 state.messages 首条系统
+    // 消息（createMutableAgentState 前置，defaultConvertToLlm 同样放行）——
+    // 转换器必须携带，否则流上失去 system 段（prefix-stability 咬到的形态）。
+    if (raw.role === "system" || raw.role === "user" || raw.role === "assistant" || raw.role === "toolResult") {
       return [message as Message];
     }
     return [];
@@ -1045,9 +1063,10 @@ function completedInteractiveScene(capabilityId: string, result: ActionResult): 
 // 新动作却永远不收尾」的模型；上限保证任何形态都有界。默认值远高于产品引擎
 // 自己的 12 轮上限，正常交互碰不到。
 //
-// 挂在 transformContext 上：pi 每轮模型调用前走它一次（先于 streamFn），拿到的
-// 消息尾部就是刚执行完的那一轮。Agent 包装类转发配置是白名单，没有
-// shouldStopAfterTurn 这类底层钩子（给了也在运行时被静默丢弃）。
+// 挂在 transformContext 上：pi 每轮模型调用前走它一次（先于 streamFunction），拿到的
+// 消息尾部就是刚执行完的那一轮。上游 1.x 已移除 shouldStopAfterTurn 这类底层
+// 钩子（1792 号核 1.8.0 类型面：仅存可选的 finishTurn，由它决定回合是否继续），
+// 停轮判定仍由本层在 transformContext/streamFunction 里完成。
 const MAX_CONSECUTIVE_UNKNOWN_TOOL_ROUNDS = 5;
 const MAX_CONSECUTIVE_FAILED_TOOL_ROUNDS = 8;
 const MAX_REPEATED_ROUNDS = 6;
@@ -1137,7 +1156,7 @@ function quoteToolNames(names: readonly string[]): string {
 }
 
 // 回合由守卫停下时的原因：任一层到阈值就有值，否则 undefined。只在命中时才拼文案，
-// streamFn 每轮调用它做判定，正常路径不分配。
+// streamFunction 每轮调用它做判定，正常路径不分配。
 function turnStallReason(cached: CachedAgent): string | undefined {
   if (cached.unknownToolRounds >= MAX_CONSECUTIVE_UNKNOWN_TOOL_ROUNDS) {
     return `Agent stopped: the model called unknown tools (${quoteToolNames(cached.unknownToolNames)}) in ${cached.unknownToolRounds} consecutive turns.`;
@@ -1486,7 +1505,10 @@ async function runAgentSessionUnlocked(
         })],
         messages: initialAgentMessages,
       },
-      transformContext: withTurnGuard(createHarnessContextTransform({
+      // 1792 号（R120 批二）：1.8.0 AgentState.systemPrompt 只读，本回合临时引导
+      //（恢复重试观测）改在 transformContext 尾部追加 system 消息（上游语义：
+      // 后到的 system = 附加指令），收尾 episodeGuidance 置空即复位。
+      transformContext: withTurnGuard(async (messages, signal) => createHarnessContextTransform({
         projectRoot,
         work,
         profile,
@@ -1525,6 +1547,9 @@ async function runAgentSessionUnlocked(
           signal: request.signal,
         }),
         onContextCompression,
+      })(messages, signal).then((transformed) => {
+        const guidance = cached?.episodeGuidance;
+        return guidance ? [...transformed, { role: "system", timestamp: Date.now(), content: guidance }] : transformed;
       }), () => cached),
       convertToLlm: convertAgentMessagesForModel,
       streamFn: (streamModel, context, options) => {
@@ -1711,7 +1736,9 @@ async function runAgentSessionUnlocked(
           seq,
           role: "toolResult",
           ...(resumeAction.replayOnly ? { visibility: "model" as const } : {}),
-          timestamp: actionResult.timestamp,
+          // 1792 号：ToolResultMessage 条件类型在调用点不解析（判 never），
+          // 两分支均带 timestamp——就地窄化取值。
+          timestamp: (actionResult as { timestamp: number }).timestamp,
           piTurnIndex: 0,
           toolCallId: resumeAction.toolCallId,
           sourceToolAssistantUuid: actionAssistantUuid,
@@ -1816,7 +1843,7 @@ async function runAgentSessionUnlocked(
       if (Array.isArray(result?.content)) await persistAgentEvent({
         type: "message_end",
         message: { role: "toolResult", toolCallId: event.toolCallId, toolName: event.toolName,
-          content: result.content, details: result.details, isError: event.isError, timestamp: Date.now() },
+          content: result.content, details: result.details as JsonValue, isError: event.isError, timestamp: Date.now() },
       });
       return;
     }
@@ -1900,7 +1927,6 @@ async function runAgentSessionUnlocked(
   let blockedEpisode: AgentSessionResult["blockedEpisode"];
   let errorMessage: string | undefined;
   let errorCode:string|undefined;
-  const originalSystemPrompt=agent.state.systemPrompt;
   const turnMessageStartIndex = agent.state.messages.length;
   const abortContainingWorkflow = () => agent.abort();
   config.signal?.addEventListener("abort", abortContainingWorkflow, { once: true });
@@ -1926,7 +1952,8 @@ async function runAgentSessionUnlocked(
             : "A saved operation cannot currently be resumed directly. Use its status to decide how to continue.";
           const observation={kind:"pending_work_operation",...pending};
           recordExecutionEvidence("work-operation-observed",observation);
-          agent.state.systemPrompt=[originalSystemPrompt,guidance,JSON.stringify(observation)].join("\n\n");
+          // 1792 号：1.8.0 systemPrompt 只读——引导经 transformContext 注入（见 episodeGuidance）。
+          cached!.episodeGuidance=[guidance,JSON.stringify(observation)].join("\n\n");
         }
       }
       if (config.resumeAction) {
@@ -1993,7 +2020,7 @@ async function runAgentSessionUnlocked(
     removeCachedAgent(cacheKey);
     throw error;
   } finally {
-    agent.state.systemPrompt=originalSystemPrompt;
+    cached!.episodeGuidance=undefined;
     config.signal?.removeEventListener("abort", abortContainingWorkflow);
     cached.currentEpisode = null;
     unsubscribe();

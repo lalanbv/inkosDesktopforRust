@@ -15,7 +15,7 @@ import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Model } from "@mariozechner/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import { chatCompletion, createLLMClient } from "../llm/provider.js";
 import { guardedPiNonStreaming, guardedPiStream } from "../agent/pi-stream.js";
 import { runWithAgentTrajectory } from "../llm/agent-trajectory.js";

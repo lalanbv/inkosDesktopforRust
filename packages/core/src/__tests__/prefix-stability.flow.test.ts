@@ -17,7 +17,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Model } from "@mariozechner/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import { runAgentSession, abortAgentSession } from "../agent/agent-session.js";
 
 // 1015/855 号惯用形：测试凭据走 env 注入 + 非凭据回退。

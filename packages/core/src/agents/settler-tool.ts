@@ -1,4 +1,4 @@
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { RuntimeStateDelta } from "../models/runtime-state.js";
 import { RecordedInputs } from "../agent/recorded-inputs.js";
 import { Type } from "@sinclair/typebox";

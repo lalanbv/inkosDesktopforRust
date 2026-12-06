@@ -10,7 +10,7 @@ import { runAgentSession, abortAgentSession, evictAgentCache } from "../agent/ag
 import { loadBookSession } from "../interaction/book-session-store.js";
 import { readTranscriptEvents } from "../interaction/session-transcript.js";
 import { listWorkManifests } from "../harness/work-store.js";
-import type { Model } from "@mariozechner/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import {createTurnCompletionTool,TurnArtifactDeliveries} from '../agent/turn-completion.js';
 import {createWorkManifest,saveWorkManifest} from '../harness/work-store.js';
 import {syncWorkSourceArtifacts} from '../harness/source-sync.js';

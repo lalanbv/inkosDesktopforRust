@@ -1,7 +1,7 @@
 import { actionFailureFacts } from "../action-observation.js";
 import { loadWorkManifest } from "../work-store.js";
 import { Type, type Static } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../../pipeline/runner.js";
 import { runShortFictionStage, type ShortProductionStage } from "../../pipeline/short-fiction-runner.js";
 import { readShortProductionState } from "../../pipeline/short-production-state.js";

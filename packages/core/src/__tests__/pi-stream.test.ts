@@ -3,7 +3,7 @@ import {fixtureToolCalls} from './tool-call-fixtures.js';
 const TEST_KEY = process.env.INKOS_TEST_LLM_KEY ?? "test-key-placeholder";
 import {createHash} from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Context, Model } from "@mariozechner/pi-ai";
+import type { Context, Model } from "@earendil-works/pi-ai";
 import { Type } from "@sinclair/typebox";
 import { guardedPiNonStreaming } from "../agent/pi-stream.js";
 import { createLLMClient } from "../llm/provider.js";

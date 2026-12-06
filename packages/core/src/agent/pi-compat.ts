@@ -2,7 +2,7 @@ import type {
   AgentTool,
   AgentToolResult,
   AgentToolUpdateCallback,
-} from "@mariozechner/pi-agent-core";
+} from "@earendil-works/pi-agent-core";
 
 /**
  * 1018 号：mz 0.73.1 的 AgentTool 泛型逆变收紧——execute params 从 any 收到

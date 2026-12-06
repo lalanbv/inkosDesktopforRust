@@ -1,8 +1,10 @@
 import type {CoverDrawingMethod} from '../pipeline/short-cover-description.js';
 import { withWorkMutationScope } from "../utils/work-mutation-scope.js";
 import { createBuiltInWorkProfileRegistry } from "../harness/builtin-profiles.js";
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+// 1792 号（R120 批二）：TypeBox 构造器 1.5.0 起不再由 pi-ai 再导出，直接走本仓
+// typebox 别名（全树单实例，@sinclair/typebox → npm:typebox@^1.4.7）。
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { PipelineRunner } from "../pipeline/runner.js";
 import { defaultChapterLength } from "../utils/length-metrics.js";
 import { mkdir, readFile, writeFile, readdir, rm, stat } from "node:fs/promises";

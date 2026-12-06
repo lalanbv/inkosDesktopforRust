@@ -1,5 +1,5 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { UserMessage } from "@mariozechner/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { estimateTextTokens, ESTIMATED_IMAGE_TOKENS } from "../llm/provider.js";
 import { createHash } from "node:crypto";
 import type { ContextCompressionCallback } from "../models/context-compression.js";

@@ -5,7 +5,7 @@ import {scriptDialogueScopeRequest,locateScriptExchange,scriptDialogueEditContra
 import {checkDialogueNotation} from '../../agents/script-notation.js';
 import { numberReviewSource } from "../../models/observation.js";
 import { Type, type Static } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {reviewImageArtifact} from "./image-review.js";
 import {persistArtifactReview} from "./review-report.js";
 import type { PipelineRunner } from "../../pipeline/runner.js";

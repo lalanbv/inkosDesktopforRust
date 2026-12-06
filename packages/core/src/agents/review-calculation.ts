@@ -1,6 +1,6 @@
 import {Type} from '@sinclair/typebox';
 import {Value} from '@sinclair/typebox/value';
-import type {AgentTool} from '@mariozechner/pi-agent-core';
+import type {AgentTool} from '@earendil-works/pi-agent-core';
 
 const Parameters=Type.Object({
   operation:Type.Union([Type.Literal('add'),Type.Literal('subtract'),Type.Literal('multiply'),Type.Literal('divide')]),

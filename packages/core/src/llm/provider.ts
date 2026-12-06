@@ -1,10 +1,12 @@
 import {TextModelCall, type TextModelAttempt} from './text-call-evidence.js';
 import type { LLMConfig } from "../models/project.js";
+// 1792 号（R120 批二）：streamSimple/completeSimple 是旧全局分发器别名，
+// 1.8.0 只在 /compat 兼容入口提供（与 getModel 同批，终态走 api 工厂/模型集合）。
 import {
   streamSimple as piStreamSimple,
   completeSimple as piCompleteSimple,
-  createAssistantMessageEventStream,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai/compat";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
   Api as PiApi,
   Model as PiModel,
@@ -12,7 +14,7 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStream,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import { resolveServicePreset } from "./service-presets.js";
 import { getEndpoint } from "./providers/index.js";
 import { lookupModel } from "./providers/lookup.js";

@@ -1,6 +1,6 @@
 import {Type, type Static} from '@sinclair/typebox';
 import {Value} from '@sinclair/typebox/value';
-import type {AgentTool} from '@mariozechner/pi-agent-core';
+import type {AgentTool} from '@earendil-works/pi-agent-core';
 
 const Clock = Type.String({minLength:1,description:'The shared, text-supported time origin. For dayOfMonth, identify the same month in the story.'});
 const Minute = Type.Optional(Type.Integer({minimum:0,maximum:1439,description:'Hour*60+minute. Supply the time of day on both endpoints when known.'}));

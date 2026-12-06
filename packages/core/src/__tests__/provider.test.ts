@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AssistantMessage, Model, Api } from "@mariozechner/pi-ai";
+import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
 import {
   __resetFixedTemperatureWarnings,
   chatCompletion,
@@ -8,15 +8,17 @@ import {
 import { runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { readFile } from "node:fs/promises";
 
-// ── Mock @mariozechner/pi-ai ──────────────────────────────────────────────────
+// ── Mock pi-ai compat ────────────────────────────────────────────────────────
+// 1792 号（R120 批二）：streamSimple/completeSimple/complete 自 1.8.0 起只在
+// /compat 兼容入口提供，provider.ts 也从该入口导入——mock 目标跟着迁移。
 // We intercept streamSimple so tests don't hit the network.
 
 const mockStreamSimple = vi.fn();
 const mockCompleteSimple = vi.fn();
 const mockComplete = vi.fn();
 
-vi.mock("@mariozechner/pi-ai", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@mariozechner/pi-ai")>();
+vi.mock("@earendil-works/pi-ai/compat", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@earendil-works/pi-ai/compat")>();
   return {
     ...original,
     streamSimple: (...args: unknown[]) => mockStreamSimple(...args),

@@ -1,4 +1,4 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { activeChainEvents, readTranscriptEvents } from "./session-transcript.js";
 import {
   BookSessionSchema,
@@ -11,6 +11,13 @@ import type { MessageEvent, SessionKind, TranscriptEvent } from "./session-trans
 import {projectHistoricalReads} from './read-observation.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object";
+}
+
+// 1792 号（R120 批二）：1.8.0 的 Message 成员是 interface（无隐式索引签名），
+// `value is Record<string, unknown>` 谓词会把 AgentMessage 联合收窄到只剩
+// ToolResultMessage（条件别名成员）——消息级判别一律走本谓词保住联合。
+function isMessageObject(value: unknown): value is AgentMessage & Record<string, unknown> {
   return !!value && typeof value === "object";
 }
 
@@ -48,7 +55,7 @@ function isThinkingBlock(block: unknown): boolean {
 }
 
 function removeTrailingThinking(message: AgentMessage): AgentMessage {
-  if (!isObject(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
+  if (!isMessageObject(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
     return message;
   }
 
@@ -89,13 +96,13 @@ function historicalContextMessage(record: Record<string, unknown>, timestamp: nu
 export function cleanRestoredAgentMessages(messages: AgentMessage[]): AgentMessage[] {
   const availableToolCalls = new Set<string>();
   for (const message of messages) {
-    if (isObject(message) && message.role === "assistant") {
+    if (isMessageObject(message) && message.role === "assistant") {
       for (const id of toolCallIds(message)) availableToolCalls.add(id);
     }
   }
 
   const cleaned = messages.filter((message) => {
-    if (!isObject(message)) return false;
+    if (!isMessageObject(message)) return false;
     if (message.role === "toolResult") {
       return typeof message.toolCallId === "string" && availableToolCalls.has(message.toolCallId);
     }
@@ -107,7 +114,7 @@ export function cleanRestoredAgentMessages(messages: AgentMessage[]): AgentMessa
 
   if (cleaned.length === 0) return cleaned;
   const last = cleaned[cleaned.length - 1];
-  if (isObject(last) && last.role === "assistant") {
+  if (isMessageObject(last) && last.role === "assistant") {
     cleaned[cleaned.length - 1] = removeTrailingThinking(last);
   }
 
@@ -141,7 +148,7 @@ export function adaptRestoredAgentMessagesForModel(
 
   const pushHistoricalToolResults = (toolResults: AgentMessage[]) => {
     const results = toolResults.map((message) => {
-      const raw: Record<string, unknown> = isObject(message) ? message : {};
+      const raw: Record<string, unknown> = isMessageObject(message) ? message : {};
       const toolName = typeof raw.toolName === "string" ? raw.toolName : "tool";
       const toolCallId = typeof raw.toolCallId === "string" ? raw.toolCallId : "unknown";
       const text = contentBlocks(raw)
@@ -157,7 +164,7 @@ export function adaptRestoredAgentMessagesForModel(
       return { toolName, toolCallId, isError: raw.isError === true, text };
     });
     const timestamp = toolResults.reduce((max, message) => {
-      if (isObject(message) && typeof message.timestamp === "number") {
+      if (isMessageObject(message) && typeof message.timestamp === "number") {
         return Math.max(max, message.timestamp);
       }
       return max;
@@ -167,7 +174,7 @@ export function adaptRestoredAgentMessagesForModel(
 
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
-    if (!isObject(message)) continue;
+    if (!isMessageObject(message)) continue;
 
     if (message.role === "assistant") {
       const content = contentBlocks(message);
@@ -179,7 +186,7 @@ export function adaptRestoredAgentMessagesForModel(
       const previous = adapted[adapted.length - 1];
       if (
         isBridge &&
-        isObject(previous) &&
+        isMessageObject(previous) &&
         previous.role === "assistant" && previous.model === "historical-execution-record"
       ) {
         continue;
@@ -233,7 +240,7 @@ export function adaptRestoredAgentMessagesForModel(
       while (nextIndex < messages.length) {
         const next = messages[nextIndex];
         if (
-          !isObject(next) ||
+          !isMessageObject(next) ||
           next.role !== "toolResult" ||
           typeof next.toolCallId !== "string" ||
           !foreignToolCallIds.has(next.toolCallId)
@@ -267,7 +274,7 @@ export function adaptRestoredAgentMessagesForModel(
   }
 
   return adapted.filter((message) => {
-    if (!isObject(message) || message.role !== "assistant") return true;
+    if (!isMessageObject(message) || message.role !== "assistant") return true;
     return hasTextContent(message) || hasToolCallContent(message);
   });
 
@@ -435,7 +442,7 @@ export async function restoreAgentMessagesFromTranscript(
 }
 
 function sanitizeRestoredSkillMessage(message: AgentMessage): AgentMessage {
-  if (!isObject(message)) return message;
+  if (!isMessageObject(message)) return message;
   if (message.role === "toolResult" && message.toolName === "use_skill") {
     return {
       ...message,

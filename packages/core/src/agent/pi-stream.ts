@@ -1,7 +1,9 @@
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
 import { normalizeCacheUsage } from "../utils/cache-usage.js";
 import { randomUUID } from "node:crypto";
-import { createAssistantMessageEventStream, streamSimple } from "@mariozechner/pi-ai";
+// 1792 号（R120 批二）：streamSimple 属旧全局分发器别名，1.8.0 只在 /compat 提供。
+import { streamSimple } from "@earendil-works/pi-ai/compat";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type Tool } from "@earendil-works/pi-ai";
 import type {
   Api,
   AssistantMessage,
@@ -11,7 +13,7 @@ import type {
   Model,
   SimpleStreamOptions,
   ToolCall,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import {
   assertWithinContextWindow,
   createRequestDeadline,
@@ -29,13 +31,17 @@ import { recordRunLogCall, type RunLogErrorKind } from "../utils/run-log.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { applyModelRequestCapabilities } from "../llm/model-request-capabilities.js";
 
-type ResultStreamOptions = SimpleStreamOptions & {toolChoice?:unknown; requireToolAfterTruncation?:boolean; recoverCoordinatorLimit?:boolean;recoverOutputLimit?:boolean;
-  /** 1762 号（上游合并定线）：会话流放行未知工具轮——上游在 observe 层新增的
+type ResultStreamOptions = Omit<SimpleStreamOptions, "toolChoice"> & {requireToolAfterTruncation?:boolean; recoverCoordinatorLimit?:boolean;recoverOutputLimit?:boolean;
+  /** 1792 号（R120 批二）：1.8.0 把 ToolChoice 类型窄到 auto|none，但
+   * openai-completions 适配器运行时逐字转发（params.tool_choice = options.toolChoice，
+   * dist 对勘实证），"required"/function 形态下发面保留——类型面本仓自宽。
+   * 1762 号（上游合并定线）：会话流放行未知工具轮——上游在 observe 层新增的
    * 缺失必需工具传输级重试（missingRequiredTool：toolChoice=required 下模型
    * 返回表外工具名或纯文本 → 重试一次 → 硬错杀回合）会绕过 1680 号会话级
    * 三层快停守卫（未知工具轮须进 agent loop 记 toolResult、由守卫按 5 轮
    * 计数停轮并出作者友好文案）。会话 streamFn 置 true；worker/非会话流
    * 缺省 false 保留上游重试语义。 */
+  toolChoice?: "auto" | "none" | "required" | { readonly type: string; readonly function?: { readonly name: string } };
   passUnknownToolRoundsThrough?:boolean};
 
 type RetryReason = "missing_tool" | "length_without_tool" | "increase_output_budget";
@@ -145,7 +151,9 @@ export function guardedPiStream<TApi extends Api>(
       headers: { ...(options?.headers ?? {}), ...traceHeaders },
       onPayload: async (payload, activeModel) => {
         let configured = explicitDeepSeekThinkingMode(payload, activeModel);
-        const choice = (options as SimpleStreamOptions & { toolChoice?: unknown } | undefined)?.toolChoice;
+        const choice = (options as { toolChoice?: unknown } | undefined)?.toolChoice;
+        // 以下到 streamSimple 调用整块按 SimpleStreamOptions 收敛（本仓自宽的
+        // toolChoice 面靠适配器逐字转发送达，见 ResultStreamOptions 注释）。
         if ((choice === "none" || (choice && typeof choice === "object" && "type" in choice && choice.type === "none"))
           && configured && typeof configured === "object") {
           configured = { ...configured, tool_choice: activeModel.api === "anthropic-messages" ? {type:"none"} : "none" };
@@ -157,7 +165,7 @@ export function guardedPiStream<TApi extends Api>(
         return prepared;
       },
       signal,
-    }) as never,
+    } as SimpleStreamOptions) as never,
     options?.signal,
     deadlineOptions,
   ) as never;
@@ -168,7 +176,7 @@ export function guardedPiStream<TApi extends Api>(
   return observeModelStream(model, { modelCallId: modelCall?.modelCallId, probe: createRunLogProbe(nested, options?.signal, modelCall?.agentRole ?? "agent"), passUnknownToolRoundsThrough: options?.passUnknownToolRoundsThrough }, checked, emptyRetries > 0 && !options?.signal?.aborted ? (reason) => guardedPiStream(model,
     reason==="missing_tool" ? requiredToolRetryContext(context,options?.toolChoice) : context,
     reason==="increase_output_budget"?{...options,maxTokens:budget!.next}:reason==="length_without_tool"?{...options,requireToolAfterTruncation:false}:options, emptyRetries-1, deadlineOptions, true) : undefined,
-  options?.toolChoice,context.tools,()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
+  options?.toolChoice,transcriptToolsOf(context),()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
 }
 
 /**
@@ -210,8 +218,9 @@ export function guardedPiNonStreaming<TApi extends Api>(
         messages: toOpenAIChatMessages(context),
         stream: false,
       };
-      if (context.tools?.length) {
-        payload.tools = context.tools.map((tool) => ({
+      const requestTools = transcriptToolsOf(context);
+      if (requestTools?.length) {
+        payload.tools = requestTools.map((tool) => ({
           type: "function",
           function: {
             name: tool.name,
@@ -273,7 +282,7 @@ export function guardedPiNonStreaming<TApi extends Api>(
   return observeModelStream(model, { modelCallId: modelCall?.modelCallId, probe: createRunLogProbe(nested, options?.signal, modelCall?.agentRole ?? "agent"), passUnknownToolRoundsThrough: options?.passUnknownToolRoundsThrough }, eventStream, emptyRetries > 0 && !options?.signal?.aborted ? (reason) => guardedPiNonStreaming(model,
     reason==="missing_tool" ? requiredToolRetryContext(context,options?.toolChoice) : context,
     reason==="increase_output_budget"?{...options,maxTokens:budget!.next}:reason==="length_without_tool"?{...options,requireToolAfterTruncation:false}:options, proxyUrl, emptyRetries-1, true) : undefined,
-    options?.toolChoice,context.tools,()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
+    options?.toolChoice,transcriptToolsOf(context),()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
 }
 
 const discardedToolOutputs = new WeakSet<AssistantMessage>();
@@ -330,11 +339,21 @@ async function* verifyStreamedToolArguments(source:AsyncIterable<AssistantMessag
 }
 
 
+// 1792 号（R120 批二）：1.8.0 工具面随系统消息走（toolsAdded/toolsRemoved 增量），
+// TranscriptContext 不再携带 tools 字段——本仓读工具集一律先经本函数从转录解析
+//（Context 简写形态仍直通，兼容仓内自拼 context 的调用点）。
+function transcriptToolsOf(context: Context): Tool[] | undefined {
+  if (context.tools) return context.tools;
+  const resolved = getCurrentTools(context.messages);
+  return resolved.length ? resolved : undefined;
+}
+
 function requiredToolRetryContext(context: Context, choice: unknown): Context {
   const selected = choice && typeof choice === "object"
     ? choice as {type?:string;name?:string;function?:{name?:string}} : undefined;
   const requestedName = selected?.type === "function" ? selected.function?.name ?? selected.name : undefined;
-  const name = requestedName ?? (context.tools?.length === 1 ? context.tools[0]!.name : undefined);
+  const tools = transcriptToolsOf(context);
+  const name = requestedName ?? (tools?.length === 1 ? tools[0]!.name : undefined);
   return { ...context, messages: [...context.messages, {
     role: "user", timestamp: Date.now(), content: [
       "Execution feedback: the previous response did not supply the required tool call and was not accepted as a result.",
@@ -352,6 +371,17 @@ function missingRequiredTool(message: AssistantMessage, choice: unknown, offered
   const calls = message.content.filter(part => part.type === "toolCall");
   return !calls.some(call => !name || call.name === name)
     || calls.some(call => !offered?.some(tool => tool.name === call.name));
+}
+
+// 1792 号（R120 批二）：1.8.0 适配器把「流结束无 finish_reason」（空流）从容忍
+// 完成改成抛错（openai-completions dist 实证）。该形态有两条到达路——经
+// guardAssistantMessageStream 传输层合成的 errorMessage 事件、未经合成的原始
+// Error 走 observe 的 catch 路——两形态同判并入空响应重试通道（生产措辞锚定，
+// 与 1007 号「映射正则↔生产字面」同法）。
+function streamEndedWithoutFinishReason(error: unknown): boolean {
+  const message = error instanceof Error ? error.message
+    : (error as { errorMessage?: string } | undefined)?.errorMessage;
+  return message === "Stream ended without finish_reason";
 }
 
 function observeModelStream(model: Model<Api>, telemetry: {
@@ -384,14 +414,24 @@ function observeModelStream(model: Model<Api>, telemetry: {
   };
   void (async () => {
     let lastPartial: AssistantMessage | undefined;
+    // 1792 号（R120 批二）：1.8.0 适配器对「流结束无 finish_reason」提前抛错——
+    // 已见工具片段的截断流在 0.73.1 由解析完成后的参数完整性校验判
+    // MODEL_TOOL_ARGUMENTS_INVALID；在错误事件上补回同码，重试/耗尽两态的
+    // 对外契约（code 面与 attempts 计数）与旧形态逐字对齐。
+    let sawToolcallFragments = false;
     try {
       let pendingStart: Parameters<typeof output.push>[0] | undefined;
-      for await (const event of source) {
+      for await (const incoming of source) {
+        if (incoming.type === "toolcall_start" || incoming.type === "toolcall_delta" || incoming.type === "toolcall_end") sawToolcallFragments = true;
+        const event = incoming.type === "error" && sawToolcallFragments && streamEndedWithoutFinishReason(incoming.error)
+          ? { ...incoming, error: { ...incoming.error, errorCode: "MODEL_TOOL_ARGUMENTS_INVALID" } as typeof incoming.error }
+          : incoming;
         if ("partial" in event) lastPartial = event.partial;
         if (event.type === "start") { pendingStart = event; continue; }
         const errorCode=event.type==='error'?(event.error as AssistantMessage & {errorCode?:string}).errorCode:undefined;
         if (event.type === "error" && retry && event.error.stopReason !== "aborted"
-          && (errorCode==="MODEL_STREAM_INACTIVITY" || errorCode==="MODEL_TOOL_ARGUMENTS_INVALID")) {
+          && (errorCode==="MODEL_STREAM_INACTIVITY" || errorCode==="MODEL_TOOL_ARGUMENTS_INVALID"
+            || streamEndedWithoutFinishReason(event.error))) {
           recordExecutionEvidence("model-call-completed", {modelCallId,status:"error",response:event.error,
             ...(lastPartial?.content.length?{partialOutput:lastPartial}:{})});
           recordExecutionEvidence("model-call-retry", {modelCallId,reason:errorCode});
@@ -462,6 +502,11 @@ function observeModelStream(model: Model<Api>, telemetry: {
         forward(event);
       }
     } catch (error) {
+      if (retry && streamEndedWithoutFinishReason(error)) {
+        recordExecutionEvidence("model-call-retry", { modelCallId, reason: "MODEL_EMPTY_RESPONSE", recovery: "empty_stream_parse", sameContext: true });
+        for await (const retried of retry()) forward(retried);
+        return;
+      }
       const message = emptyAssistantMessage(model);
       message.stopReason = "error"; message.errorMessage = String(error);
       recordExecutionEvidence("model-call-completed", { modelCallId, status: "error", response: message, ...(lastPartial?.content.length ? { partialOutput: lastPartial } : {}) });
@@ -519,7 +564,14 @@ function explicitDeepSeekThinkingMode(payload: unknown, model: Model<Api>): unkn
 function toOpenAIChatMessages(context: Context): Array<Record<string, unknown>> {
   const messages: Array<Record<string, unknown>> = [];
   const imageObservations: Array<Record<string, unknown>> = [];
-  if (context.systemPrompt?.trim()) messages.push({ role: "system", content: context.systemPrompt });
+  // 1792 号（R120 批二）：1.8.0 的 system 段以系统消息形式活在转录里
+  //（TranscriptContext 无 systemPrompt 字段）——重放全部系统消息为线格式首条
+  // system（getCurrentSystemPrompt 聚合 content+sections）；仓内自拼的 Context
+  // 简写形态仍优先（其 messages 同样含系统消息，简写在场时跳过转录重放防双份）。
+  const systemPrompt = context.systemPrompt?.trim()
+    ? context.systemPrompt
+    : getCurrentSystemPrompt(context.messages);
+  if (systemPrompt?.trim()) messages.push({ role: "system", content: systemPrompt });
   for (const message of context.messages) {
     if(message.role!=='toolResult')messages.push(...imageObservations.splice(0));
     if (message.role === "user") {
@@ -547,6 +599,9 @@ function toOpenAIChatMessages(context: Context): Array<Record<string, unknown>> 
       });
       continue;
     }
+    // 1792 号（R120 批二）：1.8.0 的 Message 联合含 SystemMessage（content 可为
+    // string），须显式分流；system 由 context.systemPrompt 单独承载，不进工具面。
+    if (message.role !== "toolResult") continue;
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)

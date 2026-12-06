@@ -5,7 +5,7 @@
 // 遍、用量记两遍）、续投交换在模型上下文里出现两次；而 currentEpisode 非 null 的
 // 缓存项 removeCachedAgent 拒收、TTL 清理也不收，直到进程重启都在。
 import { afterEach, expect, it, vi } from "vitest";
-import type { Model } from "@mariozechner/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

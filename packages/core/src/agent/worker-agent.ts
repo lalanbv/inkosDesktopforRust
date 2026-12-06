@@ -1,5 +1,5 @@
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
   createAssistantMessageEventStream,
   type Api,
@@ -8,10 +8,11 @@ import {
   type ImageContent,
   type Message,
   type Model,
-  type Provider,
   type SimpleStreamOptions,
-} from "@mariozechner/pi-ai";
+} from "@earendil-works/pi-ai";
 import type { Static, TSchema } from "@sinclair/typebox";
+import type { AgentToolParams } from "@earendil-works/pi-agent-core";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { Value } from "@sinclair/typebox/value";
 import {
   chatCompletion,
@@ -69,7 +70,7 @@ function workerModel(client: LLMClient, modelId: string, maxTokens?: number): Mo
     id: modelId,
     name: modelId,
     api: toPiApi(client.apiFormat),
-    provider: client.provider as Provider,
+    provider: client.provider,
     baseUrl: "",
     reasoning: false,
     input: ["text"],
@@ -139,12 +140,22 @@ function textFromContent(content: Message["content"]): string {
 
 function contextMessages(context: Context): LLMMessage[] {
   const messages: LLMMessage[] = [];
-  if (context.systemPrompt?.trim()) {
-    messages.push({ role: "system", content: context.systemPrompt });
+  // 1792 号（R120 批二）：1.8.0 的基座 system 以系统消息形式活在转录里
+  //（TranscriptContext 无 systemPrompt 字段）——简写形态（仓内自拼）优先，
+  // 否则放行转录中的 system 消息（ getCurrentSystemPrompt 聚合基座+增量段）。
+  const systemPrompt = context.systemPrompt?.trim()
+    ? context.systemPrompt
+    : getCurrentSystemPrompt(context.messages);
+  if (systemPrompt?.trim()) {
+    messages.push({ role: "system", content: systemPrompt });
   }
   for (const message of context.messages) {
     if (message.role === "user") {
       messages.push({ role: "user", content: textFromContent(message.content) });
+      continue;
+    }
+    if (message.role === "toolResult") {
+      messages.push({ role: "user", content: `[Tool result: ${message.toolName}]\n${textFromContent(message.content)}` });
       continue;
     }
     if (message.role === "assistant") {
@@ -157,10 +168,7 @@ function contextMessages(context: Context): LLMMessage[] {
       });
       continue;
     }
-    messages.push({
-      role: "user",
-      content: `[Tool result: ${message.toolName}]\n${textFromContent(message.content)}`,
-    });
+    // 其余（system 已在上面聚合）不进对话消息。
   }
   return messages;
 }
@@ -374,7 +382,10 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
   };
   const tool: AgentTool<TParameters, Static<TParameters>> = {
     ...toolDefinition,
-    prepareArguments: params => prepareArguments(resultTool.parameters, resultTool.name, params) as Static<TParameters>,
+    // 1792 号（R120 批二）：1.8.0 的 execute 参数类型是 pi 自有的
+    // AgentToolParams（IsAny→any，否则 pi 的 Static 解析），与本仓 typebox 的
+    // Static 同名不同型——以 pi 的类型面为准收敛。
+    prepareArguments: params => prepareArguments(resultTool.parameters, resultTool.name, params) as AgentToolParams<TParameters>,
     execute: async (_toolCallId, params): Promise<AgentToolResult<Static<TParameters>>> => {
       if (submitted !== undefined) throw Object.assign(new Error('The final result is already recorded; later tool calls cannot change it.'),{code:'WORKER_RESULT_ALREADY_FINALIZED'});
       // 1030 号：Parse 后统一 Clean——typebox 1.x 的 Parse 保留未知键（探针：
@@ -438,15 +449,30 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
       // Reserve one response per missing input, a final selection and its correction.
       const collect = modelTurns > 1 && remaining > 0 && pending && pending.keys.length > 0 && remaining <= pending.keys.length + 1;
       finalTurn = remaining === 0 || (!collect && finalParameters !== undefined && modelTurns > 1 && remaining === 1);
+      // 1792 号（R120 批二）：1.8.0 起 StreamFn 的 context 是 TranscriptContext
+      //（branded，仅 messages）——引导与工具面调整以**增量系统消息**表达
+      //（content=追加指令；toolsRemoved+toolsAdded=替换当前工具集），不再用
+      // Context 简写，避免流式路径 normalizeContext 前置出第二条系统消息、
+      // 基座提示被简写覆盖重复。
+      const currentTools = getCurrentTools(context.messages);
+      const guidanceParts = [
+        'Complete the task within the response budget below. Batch independent supporting calls and leave a later response to read their results and submit the final tool. Do not claim incomplete work is complete.',
+        ...(collect ? [JSON.stringify({requiredInputs:pending, instruction:'Record the missing inputs using the supplied evidence. You may submit independent calls together. Do not invent evidence.'})] : []),
+        JSON.stringify({workerBudget:{response:modelTurns,maxResponses:maxResultTurns,remainingResponses:maxResultTurns-modelTurns,finalTool:resultTool.name}}),
+      ];
+      const selectedTools = finalTurn
+        ? [{ name: toolDefinition.name, description: toolDefinition.description, parameters: finalParameters ? finalParameters() : toolDefinition.parameters }]
+        : collect ? supportingTools.filter(tool=>tool.name===pending.toolName).map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) : [];
       const boundedContext=supportingTools.length?{
-        ...context,
-        ...(finalTurn ? {tools:[{...toolDefinition, parameters:finalParameters ? finalParameters() : toolDefinition.parameters}]}
-          : collect ? {tools:supportingTools.filter(tool=>tool.name===pending.toolName)} : {}),
-        systemPrompt:[context.systemPrompt,
-          'Complete the task within the response budget below. Batch independent supporting calls and leave a later response to read their results and submit the final tool. Do not claim incomplete work is complete.',
-          ...(collect ? [JSON.stringify({requiredInputs:pending, instruction:'Record the missing inputs using the supplied evidence. You may submit independent calls together. Do not invent evidence.'})] : []),
-          JSON.stringify({workerBudget:{response:modelTurns,maxResponses:maxResultTurns,remainingResponses:maxResultTurns-modelTurns,finalTool:resultTool.name}}),
-        ].join('\n\n'),
+        messages: [...context.messages, {
+          role: "system" as const,
+          timestamp: Date.now(),
+          content: guidanceParts.join('\n\n'),
+          ...(selectedTools.length ? {
+            toolsRemoved: currentTools.map((tool) => ({ name: tool.name })),
+            toolsAdded: selectedTools,
+          } : {}),
+        }],
       }:context;
       const resultOptions = {
           ...streamOptions,

@@ -144,7 +144,7 @@ describe("Pi worker harness", () => {
   });
 
   it("submits host-consumed state through one typed Pi tool call", async () => {
-    const { createAssistantMessageEventStream } = await import("@mariozechner/pi-ai");
+    const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
     guardedPiStreamMock.mockImplementation((model: AgentContext["client"]["_piModel"]) => {
       const stream = createAssistantMessageEventStream();
       const message = {
@@ -197,7 +197,7 @@ describe("Pi worker harness", () => {
   });
 
   it("honors non-streaming transport for structured worker submissions", async () => {
-    const { createAssistantMessageEventStream } = await import("@mariozechner/pi-ai");
+    const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
     guardedPiNonStreamingMock.mockImplementation((model: AgentContext["client"]["_piModel"]) => {
       const stream = createAssistantMessageEventStream();
       const message = {
@@ -250,11 +250,13 @@ describe("Pi worker harness", () => {
   // 888 号 M3b：finish-by-calling system 追加文本双端金标准（与 Rust
   // production/structured_agent.rs finish_by_calling_text 逐字共用）。
   it("appends the finish-by-calling instruction to the merged system prompt verbatim", async () => {
-    const { createAssistantMessageEventStream } = await import("@mariozechner/pi-ai");
+    const { createAssistantMessageEventStream, getCurrentSystemPrompt } = await import("@earendil-works/pi-ai");
     let capturedSystemPrompt: string | undefined;
     guardedPiStreamMock.mockImplementation(
-      (_model: AgentContext["client"]["_piModel"], context: { systemPrompt: string }) => {
-        capturedSystemPrompt = context.systemPrompt;
+      (_model: AgentContext["client"]["_piModel"], context: { messages: Array<{ role: string; content: unknown }> }) => {
+        // 1792 号（R120 批二）：1.8.0 的合并 system 以转录首条系统消息承载
+        //（state 物化），不再是 context.systemPrompt 简写——聚合重放取全文。
+        capturedSystemPrompt = getCurrentSystemPrompt(context.messages as never);
         const stream = createAssistantMessageEventStream();
         const message = {
           role: "assistant" as const,

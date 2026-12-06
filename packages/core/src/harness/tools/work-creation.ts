@@ -1,6 +1,6 @@
 import type {CheckCreationSources} from '../../agent/creation-source-binding.js';
 import { Type, type Static } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createBuiltInWorkProfileRegistry } from "../builtin-profiles.js";
 import { createInitialWorkManifestWrite, syncWorkSourceArtifacts } from "../source-sync.js";
 import { loadWorkManifest } from "../work-store.js";

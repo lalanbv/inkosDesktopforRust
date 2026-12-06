@@ -9,7 +9,7 @@ import {archiveSelectionError,interpretArchiveContinuation,sameArchiveMembers} f
 import {inspectPackageSources,isWorkPackagePath} from '../harness/package-sources.js';
 import {Type, type Static} from '@sinclair/typebox';
 import {z} from 'zod';
-import type {AgentTool} from '@mariozechner/pi-agent-core';
+import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {DeliveryTargetSchema,OperationReceiptSchema,RequestDeliveryStateSchema,type ActionArtifactRef,type OperationReceipt,type RequestDeliveryState,type ArtifactFieldScope,type ArchiveContinuation,type WorkManifest} from '../harness/contracts.js';
 import {readArtifactRevision} from '../harness/artifact-reader.js';
 import {loadWorkManifest} from '../harness/work-store.js';

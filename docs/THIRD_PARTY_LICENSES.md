@@ -1,10 +1,10 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-04T00:45:08.874Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-06T08:24:03.896Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=9ea209dc76c68f467757aef7389b0dac92099ce83574abad50a37fb9ab17bb0d pnpm-lock=b7fe20fdb8aa5d51d559ea004ba6d0247cb724e8bc1af36ff4b17700f6bbcc30 -->
+<!-- inkos:licenses-fingerprint cargo-lock=9ea209dc76c68f467757aef7389b0dac92099ce83574abad50a37fb9ab17bb0d pnpm-lock=2935e6db6080ec7a0fd22793e92d25304f28ed392af6eb12e9ae28b1adc33a77 -->
 
-## npm 依赖（1055 包）
+## npm 依赖（1061 包）
 
 | 包 | 版本 | 许可证 |
 | --- | --- | --- |
@@ -36,6 +36,7 @@
 | @aws-sdk/credential-provider-login | 3.972.94 | Apache-2.0 |
 | @aws-sdk/credential-provider-node | 3.972.100 | Apache-2.0 |
 | @aws-sdk/credential-provider-node | 3.972.30 | Apache-2.0 |
+| @aws-sdk/credential-provider-node | 3.972.82 | Apache-2.0 |
 | @aws-sdk/credential-provider-process | 3.972.25 | Apache-2.0 |
 | @aws-sdk/credential-provider-process | 3.972.86 | Apache-2.0 |
 | @aws-sdk/credential-provider-sso | 3.972.29 | Apache-2.0 |
@@ -130,9 +131,13 @@
 | @csstools/css-tokenizer | 4.0.3 | MIT |
 | @dotenvx/dotenvx | 1.61.0 | BSD-3-Clause |
 | @earendil-works/pi-agent-core | 1.6.0 | MIT |
+| @earendil-works/pi-agent-core | 1.8.0 | MIT |
 | @earendil-works/pi-ai | 1.6.0 | MIT |
+| @earendil-works/pi-ai | 1.8.0 | MIT |
 | @earendil-works/pi-schema | 1.6.0 | MIT |
+| @earendil-works/pi-schema | 1.8.0 | MIT |
 | @earendil-works/pi-telemetry | 1.6.0 | MIT |
+| @earendil-works/pi-telemetry | 1.8.0 | MIT |
 | @ecies/ciphers | 0.2.6 | MIT |
 | @esbuild/darwin-arm64 | 0.28.2 | MIT |
 | @exodus/bytes | 1.16.0 | MIT |
@@ -143,6 +148,7 @@
 | @fontsource-variable/geist | 5.3.0 | OFL-1.1 |
 | @google/genai | 1.50.0 | Apache-2.0 |
 | @google/genai | 2.32.0 | Apache-2.0 |
+| @google/genai | 3.6.1 | Apache-2.0 |
 | @hono/node-server | 1.19.19 | MIT |
 | @iconify/types | 2.0.0 | MIT |
 | @iconify/utils | 3.1.0 | MIT |

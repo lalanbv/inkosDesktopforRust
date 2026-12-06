@@ -1,6 +1,6 @@
 import {exportOutput} from '../../utils/export-output.js';
 import { Type } from "@sinclair/typebox";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { loadStoryGraph } from "../../interactive-film/graph-store.js";

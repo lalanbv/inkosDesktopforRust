@@ -1,32 +1,17 @@
 {
   "_comment": "R120 批一（1791 号）：pi 运行时防回退守卫基线——值级锚定，与实际严格相等（双向红）。只许经 `node scripts/audit-deprecated-deps.mjs --update` 从实际扫描面刷新（model-catalog-baseline 同型）。批二作用域迁移后此基线须收缩到全空；任何新增出现点/链数上升=红。",
-  "manifests": {
-    "packages/core/package.json": [
-      "@mariozechner/pi-agent-core",
-      "@mariozechner/pi-ai"
-    ]
-  },
-  "lockImporters": {
-    "packages/core": [
-      "@mariozechner/pi-agent-core",
-      "@mariozechner/pi-ai"
-    ]
-  },
-  "lockPackages": [
-    "@mariozechner/pi-agent-core@0.73.1",
-    "@mariozechner/pi-ai@0.73.1"
-  ],
+  "manifests": {},
+  "lockImporters": {},
+  "lockPackages": [],
   "familyVersions": {
     "pi-agent-core": [
-      "@earendil-works/pi-agent-core@1.6.0",
-      "@mariozechner/pi-agent-core@0.73.1"
+      "@earendil-works/pi-agent-core@1.8.0"
     ],
     "pi-ai": [
-      "@earendil-works/pi-ai@1.6.0",
-      "@mariozechner/pi-ai@0.73.1"
+      "@earendil-works/pi-ai@1.8.0"
     ],
     "pi-telemetry": [
-      "@earendil-works/pi-telemetry@1.6.0"
+      "@earendil-works/pi-telemetry@1.8.0"
     ]
   }
 }

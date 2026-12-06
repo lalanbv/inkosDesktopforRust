@@ -102,7 +102,9 @@ it.each([
       baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, apiFormat: 'chat', stream: streaming, thinkingBudget: 0 });
     const context = { messages: [{ role: 'user' as const, content: 'Submit a value.', timestamp: 1 }],
       tools: [{ name: 'submit_value', description: 'Submit', parameters: Type.Object({ value: Type.Number() }) }] };
-    const run = async (toolChoice?: unknown) => withExecutionEvidence((type,payload)=>{if(type==='model-request-prepared')preparedKeys.push(payload.parameterKeys);},async()=>{
+    // 1792 号（R120 批二）：1.8.0 的 ToolChoice 类型窄到 auto|none；"required"
+    // 走本仓 ResultStreamOptions 自宽面（运行时逐字转发，dist 对勘实证）。
+    const run = async (toolChoice?: 'auto' | 'none' | 'required' | { readonly type: string; readonly function?: { readonly name: string } }) => withExecutionEvidence((type,payload)=>{if(type==='model-request-prepared')preparedKeys.push(payload.parameterKeys);},async()=>{
       const options = { apiKey: 'fixture', maxTokens: 128, toolChoice, temperature: 0.7,
         onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), top_p: 0.8, top_k: 10 }) };
       const events = streaming ? guardedPiStream(client._piModel!, context, options) : guardedPiNonStreaming(client._piModel!, context, options);

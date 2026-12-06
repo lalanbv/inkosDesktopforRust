@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import type { Model } from "@mariozechner/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import { abortAgentSession, runAgentSession } from "../agent/agent-session.js";
 import { createWorkManifest, saveWorkManifest } from "../harness/work-store.js";
 import { readTranscriptEvents } from "../interaction/session-transcript.js";

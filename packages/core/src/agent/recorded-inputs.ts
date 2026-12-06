@@ -1,4 +1,4 @@
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Static, TSchema } from "@sinclair/typebox";
 
 /** Supporting tools stage values for one worker call. Only its final selection is consumed. */

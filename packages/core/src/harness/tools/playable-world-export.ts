@@ -1,5 +1,5 @@
 import {Type} from '@sinclair/typebox';
-import type {AgentTool} from '@mariozechner/pi-agent-core';
+import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {createHash} from 'node:crypto';
 import {posix} from 'node:path';
 import {pathToFileURL} from 'node:url';

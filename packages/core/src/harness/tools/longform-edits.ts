@@ -1,5 +1,5 @@
-import { Type, type Static } from "@mariozechner/pi-ai";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { Type, type Static } from "@sinclair/typebox";
+import type { AgentTool, AgentToolParams, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { executeEditTransaction, type EditRequest } from "../../interaction/edit-controller.js";
@@ -230,13 +230,17 @@ function editTool<TSchema extends typeof RenameEntityParams | typeof PatchChapte
     label: input.label,
     description: input.description,
     parameters: input.parameters,
-    async execute(_toolCallId, params: Static<TSchema>) {
-      const bookId = resolveBookId(input.name, params.bookId, input.activeBookId);
+    // 1792 号（R120 批二）：1.8.0 execute 参数面是 pi 的 AgentToolParams（与
+    // typebox 的 Static 同名不同型）；下沉到 request 调用面时按本仓 typebox
+    // Static 收敛（pi 侧类型含 unknown 分支，运行时形状由 parameters schema 保证）。
+    async execute(_toolCallId, params: AgentToolParams<TSchema>) {
+      const typed = params as Static<TSchema>;
+      const bookId = resolveBookId(input.name, typed.bookId, input.activeBookId);
       const state = new StateManager(input.projectRoot);
       const execution = await withBookLock(
         state,
         bookId,
-        () => executeEditTransaction(editDeps(state), input.request(bookId, params)),
+        () => executeEditTransaction(editDeps(state), input.request(bookId, typed)),
       );
       return textResult(execution.summary, {
         kind: "longform_edit_applied",

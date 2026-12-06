@@ -17,7 +17,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Model } from "@mariozechner/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import { runAgentSession, abortAgentSession } from "../agent/agent-session.js";
 import { loadUsageLedger } from "../utils/usage-ledger-store.js";
 import { budgetStatus, serviceHostOf, usageProjection } from "../utils/usage-budget.js";

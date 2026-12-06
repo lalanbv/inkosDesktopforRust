@@ -1,5 +1,7 @@
-import { getModel } from "@mariozechner/pi-ai";
-import type { Model, Api } from "@mariozechner/pi-ai";
+// 1792 号（R120 批二）：1.8.0 根入口已无 getModel（静态目录读已弃用），过渡期
+// 走 /compat 兼容入口；终态改用模型集合接口（v19 深化三 §3.3）。
+import { getModel } from "@earendil-works/pi-ai/compat";
+import type { Model, Api } from "@earendil-works/pi-ai";
 import { resolveServicePiProvider, resolveServicePreset } from "./service-presets.js";
 import { getServiceApiKey } from "./secrets.js";
 import { getEndpoint } from "./providers/index.js";
