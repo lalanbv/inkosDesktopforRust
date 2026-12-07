@@ -16,89 +16,201 @@
     "（parsePendingHooksMarkdown 已恢复六键，投影层洗掉）。1704 处置=消费端容错（TS schema 补六键",
     "optional+bootstrap 投影透传），产品引擎写入面不动；legacy-book-migration 的 strip() 同步保留六键。",
     "samples.rustShapedHook=产品引擎 serde 全键序列化形态活体样本（两腿读同一份）；",
-    "samples.upstreamShapedHook=上游原形（向后兼容锁：旧文件必须继续被接受）。"
+    "samples.upstreamShapedHook=上游原形（向后兼容锁：旧文件必须继续被接受）。",
+    " 1807 追记：R104 批二精确档——hookRecord/chapterSummaryRow/currentStateFact 各登记 sourceFingerprint（Rust Option+skip conditional/TS zod optional；写入面=reducer sourceFingerprint 注入，存量无键=落启发档）。"
   ],
   "files": {
     "manifest": {
       "rust": {
-        "always": ["schemaVersion", "language", "lastAppliedChapter", "projectionVersion", "migrationWarnings"],
+        "always": [
+          "schemaVersion",
+          "language",
+          "lastAppliedChapter",
+          "projectionVersion",
+          "migrationWarnings"
+        ],
         "conditional": [],
         "never": []
       },
       "ts": {
-        "required": ["schemaVersion", "language", "lastAppliedChapter", "projectionVersion"],
-        "optional": ["migrationWarnings"],
+        "required": [
+          "schemaVersion",
+          "language",
+          "lastAppliedChapter",
+          "projectionVersion"
+        ],
+        "optional": [
+          "migrationWarnings"
+        ],
         "absent": []
       }
     },
     "hookRecord": {
       "rust": {
-        "always": ["hookId", "startChapter", "type", "status", "lastAdvancedChapter", "expectedPayoff", "notes"],
-        "conditional": ["dependsOn", "paysOffInArc", "kind", "payoffTiming", "coreHook", "halfLifeChapters", "advancedCount", "promoted"],
-        "never": ["statusRaw"]
+        "always": [
+          "hookId",
+          "startChapter",
+          "type",
+          "status",
+          "lastAdvancedChapter",
+          "expectedPayoff",
+          "notes"
+        ],
+        "conditional": [
+          "dependsOn",
+          "paysOffInArc",
+          "kind",
+          "payoffTiming",
+          "coreHook",
+          "halfLifeChapters",
+          "advancedCount",
+          "promoted",
+          "sourceFingerprint"
+        ],
+        "never": [
+          "statusRaw"
+        ]
       },
       "ts": {
-        "required": ["hookId", "startChapter", "type", "status", "lastAdvancedChapter", "expectedPayoff", "notes"],
-        "optional": ["dependsOn", "paysOffInArc", "kind", "payoffTiming", "coreHook", "halfLifeChapters", "advancedCount", "promoted"],
-        "absent": ["statusRaw"]
+        "required": [
+          "hookId",
+          "startChapter",
+          "type",
+          "status",
+          "lastAdvancedChapter",
+          "expectedPayoff",
+          "notes"
+        ],
+        "optional": [
+          "dependsOn",
+          "paysOffInArc",
+          "kind",
+          "payoffTiming",
+          "coreHook",
+          "halfLifeChapters",
+          "advancedCount",
+          "promoted",
+          "sourceFingerprint"
+        ],
+        "absent": [
+          "statusRaw"
+        ]
       }
     },
     "hooksState": {
       "rust": {
-        "always": ["hooks"],
+        "always": [
+          "hooks"
+        ],
         "conditional": [],
         "never": []
       },
       "ts": {
-        "required": ["hooks"],
+        "required": [
+          "hooks"
+        ],
         "optional": [],
         "absent": []
       }
     },
     "chapterSummaryRow": {
       "rust": {
-        "always": ["chapter", "title", "characters", "events", "stateChanges", "hookActivity", "mood", "chapterType"],
-        "conditional": ["conflictLevel", "revealLevel"],
+        "always": [
+          "chapter",
+          "title",
+          "characters",
+          "events",
+          "stateChanges",
+          "hookActivity",
+          "mood",
+          "chapterType"
+        ],
+        "conditional": [
+          "conflictLevel",
+          "revealLevel",
+          "sourceFingerprint"
+        ],
         "never": []
       },
       "ts": {
-        "required": ["chapter", "title", "characters", "events", "stateChanges", "hookActivity", "mood", "chapterType"],
-        "optional": ["conflictLevel", "revealLevel"],
+        "required": [
+          "chapter",
+          "title",
+          "characters",
+          "events",
+          "stateChanges",
+          "hookActivity",
+          "mood",
+          "chapterType"
+        ],
+        "optional": [
+          "conflictLevel",
+          "revealLevel",
+          "sourceFingerprint"
+        ],
         "absent": []
       }
     },
     "chapterSummariesState": {
       "rust": {
-        "always": ["rows"],
+        "always": [
+          "rows"
+        ],
         "conditional": [],
         "never": []
       },
       "ts": {
-        "required": ["rows"],
+        "required": [
+          "rows"
+        ],
         "optional": [],
         "absent": []
       }
     },
     "currentStateFact": {
       "rust": {
-        "always": ["subject", "predicate", "object", "validFromChapter", "validUntilChapter", "sourceChapter"],
-        "conditional": [],
+        "always": [
+          "subject",
+          "predicate",
+          "object",
+          "validFromChapter",
+          "validUntilChapter",
+          "sourceChapter"
+        ],
+        "conditional": [
+          "sourceFingerprint"
+        ],
         "never": []
       },
       "ts": {
-        "required": ["subject", "predicate", "object", "validFromChapter", "validUntilChapter", "sourceChapter"],
-        "optional": [],
+        "required": [
+          "subject",
+          "predicate",
+          "object",
+          "validFromChapter",
+          "validUntilChapter",
+          "sourceChapter"
+        ],
+        "optional": [
+          "sourceFingerprint"
+        ],
         "absent": []
       }
     },
     "currentStateState": {
       "rust": {
-        "always": ["chapter", "facts"],
+        "always": [
+          "chapter",
+          "facts"
+        ],
         "conditional": [],
         "never": []
       },
       "ts": {
-        "required": ["chapter", "facts"],
+        "required": [
+          "chapter",
+          "facts"
+        ],
         "optional": [],
         "absent": []
       }

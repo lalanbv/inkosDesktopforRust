@@ -1464,6 +1464,7 @@ async fn build_runtime_state_artifacts_if_present(
     allow_reapply: Option<bool>,
     allow_new_hooks: Option<bool>,
     baseline_chapter: Option<u32>,
+    source_fingerprint: Option<&str>,
 ) -> crate::Result<Option<RuntimeStateArtifacts>> {
     let Some(delta) = delta else {
         return Ok(None);
@@ -1490,6 +1491,7 @@ async fn build_runtime_state_artifacts_if_present(
                 language,
                 allow_reapply,
                 allow_new_hooks,
+                source_fingerprint,
             )
             .await
             .map(Some)
@@ -1501,6 +1503,7 @@ async fn build_runtime_state_artifacts_if_present(
             language,
             allow_reapply,
             allow_new_hooks,
+            source_fingerprint,
         )
         .await
         .map(Some),
@@ -1514,6 +1517,7 @@ async fn resolve_runtime_state_artifacts_for_output(
     book_dir: &str,
     output: &WriteChapterOutput,
     language: WritingLanguage,
+    source_fingerprint: Option<&str>,
 ) -> crate::Result<Option<RuntimeStateArtifacts>> {
     let Some(delta) = &output.runtime_state_delta else {
         return Ok(None);
@@ -1537,9 +1541,17 @@ async fn resolve_runtime_state_artifacts_for_output(
         }));
     }
 
-    build_runtime_state_artifacts(state_store, book_dir, &safe_delta, language, None, None)
-        .await
-        .map(Some)
+    build_runtime_state_artifacts(
+        state_store,
+        book_dir,
+        &safe_delta,
+        language,
+        None,
+        None,
+        source_fingerprint,
+    )
+    .await
+    .map(Some)
 }
 
 /// 追加章节摘要行。对齐 TS `appendChapterSummary`：提取数据行 → 按章节号
@@ -1954,6 +1966,10 @@ pub async fn write_chapter(
     };
 
     let book_dir_str = book_dir.to_string_lossy().into_owned();
+    // R104 批二/1807 号：结算指纹底座（初稿 settle 时该章正文指纹）。
+    let settle_fingerprint =
+        crate::interaction::chapter_structure::content_fingerprint(&creative.content);
+    let settle_fingerprint = settle_fingerprint.as_str();
     let runtime_state_artifacts = build_runtime_state_artifacts_if_present(
         ctx.state_store,
         &book_dir_str,
@@ -1963,6 +1979,7 @@ pub async fn write_chapter(
         None,
         None,
         None,
+        Some(settle_fingerprint),
     )
     .await
     .map_err(WriteChapterError::Engine)?;
@@ -2223,6 +2240,9 @@ pub async fn settle_chapter_state(
     .await?;
 
     let book_dir_str = book_dir.to_string_lossy().into_owned();
+    // R104 批二/1807 号：结算指纹底座（修订 settle 时该章正文指纹）。
+    let settle_fingerprint =
+        crate::interaction::chapter_structure::content_fingerprint(input.content);
     let runtime_state_artifacts = build_runtime_state_artifacts_if_present(
         ctx.state_store,
         &book_dir_str,
@@ -2232,6 +2252,7 @@ pub async fn settle_chapter_state(
         input.allow_reapply,
         input.allow_new_hooks,
         input.baseline_chapter,
+        Some(settle_fingerprint.as_str()),
     )
     .await
     .map_err(WriteChapterError::Engine)?;
@@ -2337,11 +2358,16 @@ pub async fn save_chapter(
     let chapter_content = format!("{heading}\n\n{}", output.content);
 
     let book_dir_str = book_dir.to_string_lossy().into_owned();
+    // R104 批二/1807 号：落盘正文指纹（重建面注入同底座）。
+    let saved_fingerprint =
+        crate::interaction::chapter_structure::content_fingerprint(&chapter_content);
+    let saved_fingerprint = saved_fingerprint.as_str();
     let runtime_state_artifacts = resolve_runtime_state_artifacts_for_output(
         ctx.state_store,
         &book_dir_str,
         output,
         language,
+        Some(saved_fingerprint),
     )
     .await
     .map_err(WriteChapterError::Engine)?;
@@ -2592,6 +2618,7 @@ mod tests {
                 chapter_type: "推进章".to_string(),
                 conflict_level: None,
                 reveal_level: None,
+                source_fingerprint: None,
             }),
             ..RuntimeStateDelta::default()
         };
@@ -2654,6 +2681,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         }
     }
 
@@ -2669,6 +2697,7 @@ mod tests {
             chapter_type: String::new(),
             conflict_level: None,
             reveal_level: None,
+            source_fingerprint: None,
         }
     }
 

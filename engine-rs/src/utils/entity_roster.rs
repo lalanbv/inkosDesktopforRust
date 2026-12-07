@@ -20,6 +20,9 @@ pub struct RosterEntity {
     pub kind: String,
     #[serde(default)]
     pub registered_at: i64,
+    /// R104 批二/1807 号：登记确认时来源章 contentFingerprint（可选；缺=落启发档）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 const ENTITY_HEADING: &str = "## entity-";
@@ -64,6 +67,11 @@ pub fn parse_entity_roster(markdown: &str) -> Vec<RosterEntity> {
                         aliases,
                         kind,
                         registered_at,
+                        // R104 批二/1807 号：指纹字段行宽松读（缺=落启发档）。
+                        source_fingerprint: fields
+                            .get("sourceFingerprint")
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
                     });
                 }
             }
@@ -111,13 +119,20 @@ pub fn render_entity_roster(entries: &[RosterEntity]) -> String {
     let sections: Vec<String> = entries
         .iter()
         .map(|entry| {
+            // R104 批二/1807 号：来源指纹可选回写（缺省不落行=存量形态零变化）。
+            let fingerprint_line = entry
+                .source_fingerprint
+                .as_ref()
+                .map(|fp| format!("\n- sourceFingerprint: {fp}"))
+                .unwrap_or_default();
             format!(
-                "## {}\n- name: {}\n- aliases: {}\n- kind: {}\n- registeredAt: {}",
+                "## {}\n- name: {}\n- aliases: {}\n- kind: {}\n- registeredAt: {}{}",
                 entry.id,
                 entry.name,
                 entry.aliases.join(", "),
                 entry.kind,
                 entry.registered_at,
+                fingerprint_line,
             )
         })
         .collect();
@@ -397,6 +412,9 @@ pub fn apply_roster_confirmation(
             aliases: Vec::new(),
             kind: "person".into(),
             registered_at: confirmation.chapter.unwrap_or(0),
+            // 确认函数无章正文上下文（1807）——指纹由 roster/confirm 路由层
+            // 在写入前注入（读该章正文计算）。
+            source_fingerprint: None,
         };
         let id = entry.id.clone();
         let mut next = roster.to_vec();

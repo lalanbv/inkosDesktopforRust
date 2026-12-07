@@ -420,6 +420,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let hooks = vec![
             mk("open", HookStatus::Open),

@@ -302,7 +302,8 @@ fn probe_hook_record() -> (HookRecord, HookRecord) {
                 core_hook: Option<bool>,
                 half_life: Option<u32>,
                 advanced: Option<u32>,
-                promoted: Option<bool>| HookRecord {
+                promoted: Option<bool>,
+                source_fingerprint: Option<String>| HookRecord {
         hook_id: String::new(),
         start_chapter: 0,
         hook_type: String::new(),
@@ -319,8 +320,10 @@ fn probe_hook_record() -> (HookRecord, HookRecord) {
         half_life_chapters: half_life,
         advanced_count: advanced,
         promoted,
+        // 1807 批二：probe maximal 须携带新 optional 键（schema 键面守卫）。
+        source_fingerprint: source_fingerprint,
     };
-    let minimal = base(None, None, None, None, None, None, None, None);
+    let minimal = base(None, None, None, None, None, None, None, None, None);
     let maximal = base(
         Some(HookKind::Promise),
         Some(HookPayoffTiming::Immediate),
@@ -330,6 +333,7 @@ fn probe_hook_record() -> (HookRecord, HookRecord) {
         Some(0),
         Some(0),
         Some(true),
+        Some("0123456789abcdef".into()),
     );
     (minimal, maximal)
 }
@@ -345,6 +349,7 @@ fn probe_chapter_summary_row() -> (ChapterSummaryRow, ChapterSummaryRow) {
     let maximal = ChapterSummaryRow {
         conflict_level: Some(1),
         reveal_level: Some(1),
+        source_fingerprint: Some("0123456789abcdef".into()),
         ..ChapterSummaryRow::default()
     };
     (minimal, maximal)
@@ -357,15 +362,19 @@ fn probe_chapter_summaries_state() -> (ChapterSummariesState, ChapterSummariesSt
 }
 
 fn probe_current_state_fact() -> (CurrentStateFact, CurrentStateFact) {
-    let base = |until: Option<u32>| CurrentStateFact {
+    let base = |until: Option<u32>, source_fingerprint: Option<String>| CurrentStateFact {
         subject: String::new(),
         predicate: String::new(),
         object: String::new(),
         valid_from_chapter: 0,
         valid_until_chapter: until,
         source_chapter: 0,
+        source_fingerprint,
     };
-    (base(None), base(Some(0)))
+    (
+        base(None, None),
+        base(Some(0), Some("0123456789abcdef".into())),
+    )
 }
 
 fn probe_current_state_state() -> (CurrentStateState, CurrentStateState) {

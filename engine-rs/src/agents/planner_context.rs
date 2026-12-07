@@ -630,6 +630,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let zh = format_recyclable_hooks(&[hook.clone()], 9, WritingLanguage::Zh);
         assert!(zh.contains("规划时必须把以下每个 hook"));
@@ -683,6 +684,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let zh = format_recyclable_hooks(&[hook], 9, WritingLanguage::Zh);
         // kind 标签在核心标签之前（与 TS kindTag+core 拼接序一致）。

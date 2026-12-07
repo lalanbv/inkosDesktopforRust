@@ -25,6 +25,11 @@ export function applyRuntimeStateDelta(params: {
   readonly snapshot: RuntimeStateSnapshot;
   readonly delta: RuntimeStateDelta;
   readonly allowReapply?: boolean;
+  /** R104 批二/1807 号：结算应用当时来源章正文的 contentFingerprint——本
+   * delta 新写入/更新/推进的派生记录（hook/事实/章摘要）打上此指纹（精确档
+   * 过期判定的底座）。缺省=不打（存量形态零变化）。LLM delta 里自带的同名
+   * 字段一律覆盖（指纹是程序注入面，不可由模型供给）。 */
+  readonly sourceFingerprint?: string;
 }): RuntimeStateSnapshot {
   const snapshot = {
     manifest: StateManifestSchema.parse(params.snapshot.manifest),
@@ -57,9 +62,9 @@ export function applyRuntimeStateDelta(params: {
     throw new Error(`duplicate summary row for chapter ${delta.chapterSummary.chapter}`);
   }
 
-  const hooks = applyHookOps(snapshot.hooks, delta);
-  const currentState = applyFactOps(snapshot.currentState, delta);
-  const chapterSummaries = applySummaryDelta(snapshot.chapterSummaries, delta, allowReapply);
+  const hooks = applyHookOps(snapshot.hooks, delta, params.sourceFingerprint);
+  const currentState = applyFactOps(snapshot.currentState, delta, params.sourceFingerprint);
+  const chapterSummaries = applySummaryDelta(snapshot.chapterSummaries, delta, allowReapply, params.sourceFingerprint);
 
   const next: RuntimeStateSnapshot = {
     manifest: {
@@ -84,17 +89,18 @@ export function applyRuntimeStateDelta(params: {
   return next;
 }
 
-function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksState {
+function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta, sourceFingerprint?: string): HooksState {
   const hooksById = new Map(hooksState.hooks.map((hook) => [hook.hookId, { ...hook }]));
 
   for (const hook of delta.hookOps.upsert) {
     const sameHook = hooksById.get(hook.hookId);
     if (sameHook) {
-      hooksById.set(sameHook.hookId, mergeHookRecord(sameHook, hook));
+      hooksById.set(sameHook.hookId, { ...mergeHookRecord(sameHook, hook), sourceFingerprint });
       continue;
     }
 
-    hooksById.set(hook.hookId, { ...hook });
+    // 指纹是程序注入面：覆盖 delta（LLM 供给）里的同名键。
+    hooksById.set(hook.hookId, { ...hook, sourceFingerprint });
   }
 
   for (const hookId of delta.hookOps.resolve) {
@@ -107,6 +113,8 @@ function applyHookOps(hooksState: HooksState, delta: RuntimeStateDelta): HooksSt
       ...existing,
       status: "resolved",
       lastAdvancedChapter: Math.max(existing.lastAdvancedChapter, delta.chapter),
+      // 推进（resolve）发生在此章——精确档指纹随推进更新。
+      sourceFingerprint,
     });
   }
 
@@ -156,6 +164,7 @@ function mergeHookRecord(existing: HookRecord, incoming: HookRecord): HookRecord
 function applyFactOps(
   currentState: CurrentStateState,
   delta: RuntimeStateDelta,
+  sourceFingerprint?: string,
 ): CurrentStateState {
   const nextFacts = currentState.facts.map((fact) => ({ ...fact }));
   const sameKey = (
@@ -189,6 +198,7 @@ function applyFactOps(
       validFromChapter: delta.chapter,
       validUntilChapter: null,
       sourceChapter: delta.chapter,
+      sourceFingerprint,
     });
   }
 
@@ -205,6 +215,7 @@ function applySummaryDelta(
   state: ChapterSummariesState,
   delta: RuntimeStateDelta,
   allowReapply = false,
+  sourceFingerprint?: string,
 ): ChapterSummariesState {
   if (!delta.chapterSummary) {
     return {
@@ -215,7 +226,7 @@ function applySummaryDelta(
   return {
     rows: [
       ...(allowReapply ? state.rows.filter((row) => row.chapter !== delta.chapterSummary!.chapter) : state.rows),
-      delta.chapterSummary,
+      { ...delta.chapterSummary, sourceFingerprint },
     ].sort((left, right) => left.chapter - right.chapter),
   };
 }

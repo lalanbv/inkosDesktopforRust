@@ -127,6 +127,53 @@ pub struct ImpactAnalysisResult {
     pub high_impact: bool,
     pub entity_delta: ImpactEntityDelta,
     pub entries: Vec<ImpactEntry>,
+    /// R104 批二/1807 号：精确档过期派生物（独立于差集门；输入未供指纹时恒空表）。
+    #[serde(default)]
+    pub stale_derivatives: Vec<ImpactStaleDerivative>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImpactDerivativeKind {
+    #[serde(rename = "fact")]
+    Fact,
+    #[serde(rename = "hook")]
+    Hook,
+    #[serde(rename = "summary")]
+    Summary,
+    #[serde(rename = "info-gap")]
+    InfoGap,
+    #[serde(rename = "roster")]
+    Roster,
+}
+
+impl ImpactDerivativeKind {
+    fn order(self) -> u8 {
+        match self {
+            ImpactDerivativeKind::Fact => 0,
+            ImpactDerivativeKind::Hook => 1,
+            ImpactDerivativeKind::Summary => 2,
+            ImpactDerivativeKind::InfoGap => 3,
+            ImpactDerivativeKind::Roster => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactDerivativeRef {
+    pub kind: ImpactDerivativeKind,
+    pub source_chapter: i64,
+    #[serde(default)]
+    pub source_fingerprint: Option<String>,
+    pub identity: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactStaleDerivative {
+    pub kind: ImpactDerivativeKind,
+    pub identity: String,
+    pub source_chapter: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,6 +194,12 @@ pub struct ImpactAnalysisInput {
     pub summaries: Vec<ImpactSummaryRow>,
     #[serde(default)]
     pub search_hits: Vec<ImpactSearchHit>,
+    /// R104 批二/1807 号精确档：派生记录指纹表（调用方注入）。
+    #[serde(default)]
+    pub derivatives: Vec<ImpactDerivativeRef>,
+    /// 被改章新稿 contentFingerprint（精确档失配比对基准）。
+    #[serde(default)]
+    pub derivative_current_fingerprint: Option<String>,
 }
 
 /// 内容命中名册实体：规范名或任一别名子串命中即计该规范名；输出唯一、码点序
@@ -187,6 +240,34 @@ fn fact_covered_by_chapter(fact: &ImpactFact, chapter: i64) -> bool {
 
 /// 影响清单计算（确定性，无 LLM）。判定语义与 TS computeImpactAnalysis 逐字同构。
 pub fn compute_impact_analysis(input: &ImpactAnalysisInput) -> ImpactAnalysisResult {
+    // 精确档（独立于差集门，1807）：来源章=被改章且记录指纹≠新稿指纹 → 已过期。
+    // 纯润色一字之变同样使指纹失配——「派生物仍标新鲜」即漏报。
+    let mut stale_derivatives: Vec<ImpactStaleDerivative> = Vec::new();
+    if let Some(current_fp) = &input.derivative_current_fingerprint {
+        for derivative in &input.derivatives {
+            if derivative.source_chapter != input.chapter_number {
+                continue;
+            }
+            let Some(record_fp) = &derivative.source_fingerprint else {
+                continue;
+            };
+            if record_fp == current_fp {
+                continue;
+            }
+            stale_derivatives.push(ImpactStaleDerivative {
+                kind: derivative.kind,
+                identity: derivative.identity.clone(),
+                source_chapter: derivative.source_chapter,
+            });
+        }
+        stale_derivatives.sort_by(|a, b| {
+            a.kind
+                .order()
+                .cmp(&b.kind.order())
+                .then_with(|| a.identity.cmp(&b.identity))
+        });
+    }
+
     let old_hits = entity_hit_names(&input.old_content, &input.entities);
     let new_hits = entity_hit_names(&input.new_content, &input.entities);
     let added: Vec<String> = new_hits
@@ -203,6 +284,7 @@ pub fn compute_impact_analysis(input: &ImpactAnalysisInput) -> ImpactAnalysisRes
     if added.is_empty() && removed.is_empty() {
         return ImpactAnalysisResult {
             high_impact: false,
+            stale_derivatives,
             entity_delta: ImpactEntityDelta {
                 added: Vec::new(),
                 removed: Vec::new(),
@@ -336,6 +418,7 @@ pub fn compute_impact_analysis(input: &ImpactAnalysisInput) -> ImpactAnalysisRes
 
     ImpactAnalysisResult {
         high_impact: true,
+        stale_derivatives,
         entity_delta: ImpactEntityDelta { added, removed },
         entries,
     }
@@ -362,6 +445,9 @@ pub struct ImpactNotice {
     pub entity_delta: ImpactEntityDelta,
     #[serde(default)]
     pub entries: Vec<ImpactEntry>,
+    /// R104 批二/1807 号：精确档过期派生物（重审/重同步后自动消项依据）。
+    #[serde(default)]
+    pub stale_derivatives: Vec<ImpactStaleDerivative>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -438,6 +524,16 @@ pub fn parse_impact_notices_file(text: &str) -> ImpactNoticeFile {
                 .and_then(Value::as_array)
                 .and_then(|values| {
                     serde_json::from_value::<Vec<ImpactEntry>>(Value::Array(values.clone())).ok()
+                })
+                .unwrap_or_default(),
+            stale_derivatives: item
+                .get("staleDerivatives")
+                .and_then(Value::as_array)
+                .and_then(|values| {
+                    serde_json::from_value::<Vec<ImpactStaleDerivative>>(Value::Array(
+                        values.clone(),
+                    ))
+                    .ok()
                 })
                 .unwrap_or_default(),
         });
@@ -630,6 +726,8 @@ mod tests {
             info_gaps: Vec::new(),
             summaries: Vec::new(),
             search_hits: Vec::new(),
+            derivatives: Vec::new(),
+            derivative_current_fingerprint: None,
         };
         let got = compute_impact_analysis(&input);
         assert!(!got.high_impact);
@@ -648,6 +746,7 @@ mod tests {
                 removed: vec!["甲".to_string()],
             },
             entries: Vec::new(),
+            stale_derivatives: Vec::new(),
         };
         let file = upsert_impact_notice(&file, notice);
         assert_eq!(file.notices.len(), 1);
@@ -696,6 +795,8 @@ mod tests {
             info_gaps: Vec::new(),
             summaries: Vec::new(),
             search_hits: Vec::new(),
+            derivatives: Vec::new(),
+            derivative_current_fingerprint: None,
         };
         let got = compute_impact_analysis(&input);
         assert!(got.high_impact);

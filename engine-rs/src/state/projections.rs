@@ -353,6 +353,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         }
     }
 
@@ -443,6 +444,7 @@ mod tests {
                     valid_from_chapter: 1,
                     valid_until_chapter: None,
                     source_chapter: 1,
+                    source_fingerprint: None,
                 },
                 CurrentStateFact {
                     subject: "apple".into(),
@@ -451,6 +453,7 @@ mod tests {
                     valid_from_chapter: 1,
                     valid_until_chapter: None,
                     source_chapter: 1,
+                    source_fingerprint: None,
                 },
                 CurrentStateFact {
                     subject: "Zebra".into(),
@@ -459,6 +462,7 @@ mod tests {
                     valid_from_chapter: 1,
                     valid_until_chapter: None,
                     source_chapter: 1,
+                    source_fingerprint: None,
                 },
             ],
         };
@@ -485,6 +489,7 @@ mod tests {
                     valid_from_chapter: 1,
                     valid_until_chapter: Some(5), // 已失效（5 < 7）
                     source_chapter: 1,
+                    source_fingerprint: None,
                 },
                 CurrentStateFact {
                     subject: "protagonist".into(),
@@ -493,6 +498,7 @@ mod tests {
                     valid_from_chapter: 6,
                     valid_until_chapter: None,
                     source_chapter: 6,
+                    source_fingerprint: None,
                 },
             ],
         };
@@ -518,6 +524,7 @@ mod tests {
                 valid_from_chapter: 1,
                 valid_until_chapter: Some(5),
                 source_chapter: 1,
+                source_fingerprint: None,
             }],
         };
         let bd = render_current_state_projection(&boundary, WritingLanguage::Zh, false);

@@ -1,5 +1,5 @@
 {
- "_header": "定稿重开影响清单共享向量（R104 批一/1805 号，深化三 §3.2+深化四 §5.3 启发档）。唯一事实源本文件；TS 断言 core __tests__/impact-analysis.test.ts，Rust 差分 tests/golden_impact_diff.rs。判定：entityHitNames=规范名或别名字面命中（去重后规范名按码点序）；实体差集（old−new/new−old）为空=纯润色零条目放行（highImpact=false，即便下游有登记依据——第零道门）；差集非空=高影响，对每个下游章 c>chapterNumber 五类判定：fact=sourceChapter===c 或 validFrom<=c<=(validUntil??∞)〔章归属判定不筛实体——未失效事实覆盖全部下游章〕、hook=startChapter===c 或 lastAdvancedChapter===c（startChapter>0，不筛实体）、info-gap=registeredAt===c 且新稿命中任一关键词、summary=第 c 章 characters/hookActivity/events 列命中差集实体〔added 在前 removed 在后取首个命中〕、search-hit=调用方注入的 {chapter,matches}（路由层对差集实体逐章正文命中后注入）；reasons 固定序 fact→hook→info-gap→summary→search-hit，entries 按章升序；evidence：fact=`subject predicate object` 空格连、hook=hookId、info-gap=首个命中关键词、summary=首个命中实体名、search-hit=matches 连 ', '。确认框判定=highImpact（差集空时 entries 恒空）。排序向量用 ASCII 闭集（1684 口径：非 ASCII 码元/字节序边界已定性接受）。",
+ "_header": "定稿重开影响清单共享向量（R104 批一/1805 号，深化三 §3.2+深化四 §5.3 启发档）。唯一事实源本文件；TS 断言 core __tests__/impact-analysis.test.ts，Rust 差分 tests/golden_impact_diff.rs。判定：entityHitNames=规范名或别名字面命中（去重后规范名按码点序）；实体差集（old−new/new−old）为空=纯润色零条目放行（highImpact=false，即便下游有登记依据——第零道门）；差集非空=高影响，对每个下游章 c>chapterNumber 五类判定：fact=sourceChapter===c 或 validFrom<=c<=(validUntil??∞)〔章归属判定不筛实体——未失效事实覆盖全部下游章〕、hook=startChapter===c 或 lastAdvancedChapter===c（startChapter>0，不筛实体）、info-gap=registeredAt===c 且新稿命中任一关键词、summary=第 c 章 characters/hookActivity/events 列命中差集实体〔added 在前 removed 在后取首个命中〕、search-hit=调用方注入的 {chapter,matches}（路由层对差集实体逐章正文命中后注入）；reasons 固定序 fact→hook→info-gap→summary→search-hit，entries 按章升序；evidence：fact=`subject predicate object` 空格连、hook=hookId、info-gap=首个命中关键词、summary=首个命中实体名、search-hit=matches 连 ', '。确认框判定=highImpact（差集空时 entries 恒空）。排序向量用 ASCII 闭集（1684 口径：非 ASCII 码元/字节序边界已定性接受）。 1807 批二：expected 增 staleDerivatives 段（精确档——输入 derivatives/derivativeCurrentFingerprint 时，来源章=被改章且记录指纹≠新稿指纹的派生物〔kind→identity 固定序〕；判定独立于差集门=纯润色一字之变同样失配；golden 向量不供指纹=恒空表）。 1807 批二追记三向量：stale 判定独立于差集门（改一字指纹失配即过期〔五类 kind→identity 固定序〕）；指纹相同=新鲜恒空；存量无指纹/其它章派生物不参与。",
  "compute": [
   {
    "name": "sword-handoff-downstream-flagged",
@@ -73,7 +73,8 @@
        }
       ]
      }
-    ]
+    ],
+    "staleDerivatives": []
    }
   },
   {
@@ -113,7 +114,8 @@
      "added": [],
      "removed": []
     },
-    "entries": []
+    "entries": [],
+    "staleDerivatives": []
    }
   },
   {
@@ -165,7 +167,8 @@
        }
       ]
      }
-    ]
+    ],
+    "staleDerivatives": []
    }
   },
   {
@@ -217,7 +220,8 @@
        }
       ]
      }
-    ]
+    ],
+    "staleDerivatives": []
    }
   },
   {
@@ -287,7 +291,8 @@
        }
       ]
      }
-    ]
+    ],
+    "staleDerivatives": []
    }
   },
   {
@@ -325,7 +330,8 @@
      "added": [],
      "removed": []
     },
-    "entries": []
+    "entries": [],
+    "staleDerivatives": []
    }
   },
   {
@@ -376,7 +382,8 @@
        }
       ]
      }
-    ]
+    ],
+    "staleDerivatives": []
    }
   },
   {
@@ -482,7 +489,8 @@
        }
       ]
      }
-    ]
+    ],
+    "staleDerivatives": []
    }
   },
   {
@@ -517,7 +525,194 @@
       "青衫客"
      ]
     },
-    "entries": []
+    "entries": [],
+    "staleDerivatives": []
+   }
+  },
+  {
+   "name": "stale-derivative-one-char-change",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "甲握着佩剑，独自面对山门。",
+    "newContent": "甲缓缓握着佩剑，独自面对山门。",
+    "entities": [
+     {
+      "name": "甲",
+      "aliases": []
+     },
+     {
+      "name": "乙",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": [],
+    "derivatives": [
+     {
+      "kind": "fact",
+      "sourceChapter": 3,
+      "sourceFingerprint": "aaaa1111aaaa1111",
+      "identity": "甲 持有 佩剑"
+     },
+     {
+      "kind": "hook",
+      "sourceChapter": 3,
+      "sourceFingerprint": "aaaa1111aaaa1111",
+      "identity": "hook-1"
+     },
+     {
+      "kind": "summary",
+      "sourceChapter": 3,
+      "sourceFingerprint": "aaaa1111aaaa1111",
+      "identity": "3"
+     },
+     {
+      "kind": "info-gap",
+      "sourceChapter": 3,
+      "sourceFingerprint": "aaaa1111aaaa1111",
+      "identity": "gap-1"
+     },
+     {
+      "kind": "roster",
+      "sourceChapter": 3,
+      "sourceFingerprint": "aaaa1111aaaa1111",
+      "identity": "甲"
+     }
+    ],
+    "derivativeCurrentFingerprint": "bbbb2222bbbb2222"
+   },
+   "expected": {
+    "highImpact": false,
+    "entityDelta": {
+     "added": [],
+     "removed": []
+    },
+    "entries": [],
+    "staleDerivatives": [
+     {
+      "kind": "fact",
+      "identity": "甲 持有 佩剑",
+      "sourceChapter": 3
+     },
+     {
+      "kind": "hook",
+      "identity": "hook-1",
+      "sourceChapter": 3
+     },
+     {
+      "kind": "summary",
+      "identity": "3",
+      "sourceChapter": 3
+     },
+     {
+      "kind": "info-gap",
+      "identity": "gap-1",
+      "sourceChapter": 3
+     },
+     {
+      "kind": "roster",
+      "identity": "甲",
+      "sourceChapter": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "stale-derivative-fingerprint-matches-fresh",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "甲握着佩剑。",
+    "newContent": "乙握着佩剑。",
+    "entities": [
+     {
+      "name": "甲",
+      "aliases": []
+     },
+     {
+      "name": "乙",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": [],
+    "derivatives": [
+     {
+      "kind": "fact",
+      "sourceChapter": 3,
+      "sourceFingerprint": "cccc3333cccc3333",
+      "identity": "乙 持有 佩剑"
+     }
+    ],
+    "derivativeCurrentFingerprint": "cccc3333cccc3333"
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "乙"
+     ],
+     "removed": [
+      "甲"
+     ]
+    },
+    "entries": [],
+    "staleDerivatives": []
+   }
+  },
+  {
+   "name": "stale-derivative-skip-legacy-and-other-chapters",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "甲立于门前。",
+    "newContent": "乙立于门前。",
+    "entities": [
+     {
+      "name": "甲",
+      "aliases": []
+     },
+     {
+      "name": "乙",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": [],
+    "derivatives": [
+     {
+      "kind": "fact",
+      "sourceChapter": 3,
+      "identity": "存量无指纹行"
+     },
+     {
+      "kind": "hook",
+      "sourceChapter": 7,
+      "sourceFingerprint": "dddd4444dddd4444",
+      "identity": "hook-9"
+     }
+    ],
+    "derivativeCurrentFingerprint": "eeee5555eeee5555"
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "乙"
+     ],
+     "removed": [
+      "甲"
+     ]
+    },
+    "entries": [],
+    "staleDerivatives": []
    }
   }
  ]

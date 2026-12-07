@@ -1043,6 +1043,8 @@ pub fn normalize_pending_hooks_section(section: &str, volume_map_raw: &str) -> S
                 },
                 advanced_count: None,
                 promoted: None,
+                // 种子面无指纹（1807：落回启发档）。
+                source_fingerprint: None,
             }
         })
         .collect();

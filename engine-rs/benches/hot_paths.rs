@@ -14,8 +14,9 @@ use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Through
 use inkos_engine::agents::sensitive_words::analyze_sensitive_words;
 use inkos_engine::server::sse::BroadcastHub;
 use inkos_engine::utils::impact_analysis::{
-    compute_impact_analysis, ImpactAnalysisInput, ImpactEntityRef, ImpactFact, ImpactHookRecord,
-    ImpactInfoGapRef, ImpactSearchHit, ImpactSummaryRow,
+    compute_impact_analysis, ImpactAnalysisInput, ImpactDerivativeKind, ImpactDerivativeRef,
+    ImpactEntityRef, ImpactFact, ImpactHookRecord, ImpactInfoGapRef, ImpactSearchHit,
+    ImpactSummaryRow,
 };
 use inkos_engine::utils::language::WritingLanguage;
 use serde_json::json;
@@ -1516,6 +1517,23 @@ fn bench_impact_analysis(c: &mut Criterion) {
         info_gaps,
         summaries,
         search_hits,
+        // 精确档（1807）：差集 20 实体的派生物指纹表（30 条来源章=3 的记录，
+        // 指纹与新稿失配=stale 分支真走）。
+        derivatives: (0..30)
+            .map(|index| ImpactDerivativeRef {
+                kind: match index % 5 {
+                    0 => ImpactDerivativeKind::Fact,
+                    1 => ImpactDerivativeKind::Hook,
+                    2 => ImpactDerivativeKind::Summary,
+                    3 => ImpactDerivativeKind::InfoGap,
+                    _ => ImpactDerivativeKind::Roster,
+                },
+                source_chapter: 3,
+                source_fingerprint: Some("0000000000000000".to_string()),
+                identity: format!("实体{index:02}"),
+            })
+            .collect(),
+        derivative_current_fingerprint: Some("1111111111111111".to_string()),
     };
     // 夹具自检：差集非空（五类判定路径真走）。
     assert!(

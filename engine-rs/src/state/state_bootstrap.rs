@@ -767,6 +767,8 @@ pub fn parse_current_state_state_markdown(
                 valid_from_chapter: fact.valid_from_chapter.max(0) as u32,
                 valid_until_chapter: fact.valid_until_chapter.map(|until| until.max(0) as u32),
                 source_chapter: fact.source_chapter.max(0) as u32,
+                // md 重建面无指纹列（1807：存量/手改行落回启发档）。
+                source_fingerprint: None,
             })
             .collect();
         return CurrentStateState {
@@ -813,6 +815,7 @@ pub fn parse_current_state_state_markdown(
                     valid_from_chapter: state_chapter,
                     valid_until_chapter: None,
                     source_chapter: state_chapter,
+                    source_fingerprint: None,
                 })
             })
             .collect();
@@ -848,6 +851,7 @@ pub fn parse_current_state_state_markdown(
             valid_from_chapter: chapter,
             valid_until_chapter: None,
             source_chapter: chapter,
+            source_fingerprint: None,
         })
         .collect();
     CurrentStateState { chapter, facts }
@@ -880,6 +884,7 @@ pub async fn load_markdown_summaries_state(
             chapter_type: s.chapter_type,
             conflict_level: s.conflict_level.map(|v| v.max(0) as u32),
             reveal_level: s.reveal_level.map(|v| v.max(0) as u32),
+            source_fingerprint: None,
         })
         .collect();
     let rows = deduplicate_summary_rows(&rows, |r| r.chapter as i64);

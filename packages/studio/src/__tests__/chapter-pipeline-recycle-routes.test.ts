@@ -94,7 +94,8 @@ describe("chapter pipeline recycle routes (714)", () => {
 
     const put = await app.request("/api/v1/books/b1/chapters/1/approve", { method: "POST" });
     expect(put.status).toBe(200);
-    expect(await put.json()).toEqual({ ok: true, chapterNumber: 1, status: "approved" });
+    // R104 批二/1807 号：响应增 acknowledgedImpactNotices（自动消项计数）。
+    expect(await put.json()).toEqual({ ok: true, chapterNumber: 1, status: "approved", acknowledgedImpactNotices: 0 });
 
     // roundtrip：写入后索引仍可被加载（709 号教训——写入成功 ≠ 产物可再消费）。
     const detail = await app.request("/api/v1/books/b1");

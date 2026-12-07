@@ -216,6 +216,7 @@ mod promotion_tests {
             half_life_chapters: None,
             advanced_count: advanced,
             promoted,
+            source_fingerprint: None,
         }
     }
 

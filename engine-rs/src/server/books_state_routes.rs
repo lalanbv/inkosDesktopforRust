@@ -539,10 +539,45 @@ pub async fn approve_chapter(
                 }
             }
             match runtime.state.save_chapter_index(&book_id, &updated).await {
-                Ok(()) => (
-                    StatusCode::OK,
-                    Json(json!({ "ok": true, "chapterNumber": number, "status": "approved" })),
-                ),
+                Ok(()) => {
+                    // R104 批二/1807 号：重审通过=作者确认该章改动波及已复核——
+                    // 未处理清单对应条目自动消项（持久化；best-effort 不 fail 审批）。
+                    let book_dir = runtime.state.book_dir(&book_id);
+                    let notices_raw = tokio::fs::read_to_string(
+                        book_dir
+                            .join("story")
+                            .join("runtime")
+                            .join(crate::utils::impact_analysis::IMPACT_NOTICES_FILE_NAME),
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let file =
+                        crate::utils::impact_analysis::parse_impact_notices_file(&notices_raw);
+                    let (next, acknowledged) =
+                        crate::utils::impact_analysis::acknowledge_impact_notices(
+                            &file,
+                            Some(i64::from(number)),
+                        );
+                    let mut acknowledged_count = acknowledged;
+                    if acknowledged > 0 {
+                        match write_impact_notices_file(&book_dir, &next).await {
+                            Ok(()) => {}
+                            Err(_) => {
+                                // 持久化失败回退计数（响应不谎报）。
+                                acknowledged_count = 0;
+                            }
+                        }
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "chapterNumber": number,
+                            "status": "approved",
+                            "acknowledgedImpactNotices": acknowledged_count,
+                        })),
+                    )
+                }
                 Err(error) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({ "error": error.to_string() })),
@@ -2317,6 +2352,7 @@ pub async fn post_impact_preview(
     .await;
     let result = analysis.unwrap_or(crate::utils::impact_analysis::ImpactAnalysisResult {
         high_impact: false,
+        stale_derivatives: Vec::new(),
         entity_delta: crate::utils::impact_analysis::ImpactEntityDelta {
             added: Vec::new(),
             removed: Vec::new(),

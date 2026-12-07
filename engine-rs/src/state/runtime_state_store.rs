@@ -19,7 +19,7 @@ use crate::models::runtime_state::{
 use crate::state::projections::{
     render_chapter_summaries_projection, render_current_state_projection, render_hooks_projection,
 };
-use crate::state::reducer::{apply_runtime_state_delta, RuntimeStateSnapshot};
+use crate::state::reducer::{apply_runtime_state_delta_with_fingerprint, RuntimeStateSnapshot};
 use crate::state::state_bootstrap::bootstrap_structured_state_from_markdown;
 use crate::state::store::{join_path, StateStore};
 use crate::state::validator::{
@@ -88,12 +88,18 @@ pub async fn build_runtime_state_artifacts(
     language: WritingLanguage,
     allow_reapply: Option<bool>,
     allow_new_hooks: Option<bool>,
+    source_fingerprint: Option<&str>,
 ) -> crate::Result<RuntimeStateArtifacts> {
     let snapshot = load_runtime_state_snapshot(store, book_dir).await?;
     let (resolved_delta, _decisions) =
         arbitrate_runtime_state_delta_hooks(&snapshot.hooks.hooks, delta, allow_new_hooks);
-    let next = apply_runtime_state_delta(&snapshot, &resolved_delta, allow_reapply)
-        .map_err(|e| constraint(format!("reducer: {e}")))?;
+    let next = apply_runtime_state_delta_with_fingerprint(
+        &snapshot,
+        &resolved_delta,
+        allow_reapply,
+        source_fingerprint,
+    )
+    .map_err(|e| constraint(format!("reducer: {e}")))?;
 
     let resolved_chapter = resolved_delta.chapter;
     Ok(RuntimeStateArtifacts {
@@ -197,6 +203,7 @@ pub async fn load_runtime_state_snapshot_at_chapter(
                 valid_from_chapter: f.valid_from_chapter.max(0) as u32,
                 valid_until_chapter: f.valid_until_chapter.map(|v| v.max(0) as u32),
                 source_chapter: f.source_chapter.max(0) as u32,
+                source_fingerprint: None,
             })
             .collect();
     let rows = crate::utils::story_markdown::parse_chapter_summaries_markdown(&summaries_md)
@@ -212,6 +219,7 @@ pub async fn load_runtime_state_snapshot_at_chapter(
             chapter_type: row.chapter_type,
             conflict_level: row.conflict_level.map(|v| v.max(0) as u32),
             reveal_level: row.reveal_level.map(|v| v.max(0) as u32),
+            source_fingerprint: None,
         })
         .collect();
     Ok(RuntimeStateSnapshot {
@@ -240,11 +248,17 @@ pub async fn build_runtime_state_artifacts_from_snapshot(
     language: WritingLanguage,
     allow_reapply: Option<bool>,
     allow_new_hooks: Option<bool>,
+    source_fingerprint: Option<&str>,
 ) -> crate::Result<RuntimeStateArtifacts> {
     let (resolved_delta, _decisions) =
         arbitrate_runtime_state_delta_hooks(&snapshot.hooks.hooks, delta, allow_new_hooks);
-    let next = apply_runtime_state_delta(snapshot, &resolved_delta, allow_reapply)
-        .map_err(|e| constraint(format!("reducer: {e}")))?;
+    let next = apply_runtime_state_delta_with_fingerprint(
+        snapshot,
+        &resolved_delta,
+        allow_reapply,
+        source_fingerprint,
+    )
+    .map_err(|e| constraint(format!("reducer: {e}")))?;
     let resolved_chapter = resolved_delta.chapter;
     Ok(RuntimeStateArtifacts {
         snapshot: next.clone(),
@@ -449,10 +463,17 @@ mod tests {
             current_state_patch: None,
             notes: Vec::new(),
         };
-        let artifacts =
-            build_runtime_state_artifacts(&store, "book", &delta, WritingLanguage::Zh, None, None)
-                .await
-                .unwrap();
+        let artifacts = build_runtime_state_artifacts(
+            &store,
+            "book",
+            &delta,
+            WritingLanguage::Zh,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         // 第 2 章，reducer 推进；投影非空。
         assert_eq!(artifacts.snapshot.manifest.last_applied_chapter, 2);
         assert!(!artifacts.current_state_markdown.is_empty());
@@ -477,6 +498,7 @@ mod tests {
                 valid_from_chapter: 1,
                 valid_until_chapter: Some(3),
                 source_chapter: 1,
+                source_fingerprint: None,
             },
             crate::models::runtime_state::CurrentStateFact {
                 subject: "protagonist".into(),
@@ -485,6 +507,7 @@ mod tests {
                 valid_from_chapter: 4,
                 valid_until_chapter: None,
                 source_chapter: 4,
+                source_fingerprint: None,
             },
         ];
         save_runtime_state_snapshot(&store, "book", &snap)
@@ -502,6 +525,7 @@ mod tests {
             &snap,
             &delta,
             WritingLanguage::Zh,
+            None,
             None,
             None,
         )

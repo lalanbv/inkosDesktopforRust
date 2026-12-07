@@ -25,6 +25,8 @@ export interface RosterEntity {
   readonly aliases: ReadonlyArray<string>;
   readonly kind: "person" | "place" | "faction" | "item" | "other";
   readonly registeredAt: number;
+  /** R104 批二/1807 号：登记确认时来源章 contentFingerprint（可选；缺=落启发档）。 */
+  readonly sourceFingerprint?: string;
 }
 
 const ENTITY_HEADING = /^##\s+(entity-[\w-]+)\s*$/;
@@ -48,12 +50,14 @@ export function parseEntityRoster(markdown: string): RosterEntity[] {
     const kindRaw = (current.fields.get("kind") ?? "other").trim();
     const kind = (VALID_KINDS.has(kindRaw) ? kindRaw : "other") as RosterEntity["kind"];
     const registeredAt = Number.parseInt((current.fields.get("registeredAt") ?? "").trim(), 10);
+    const sourceFingerprint = current.fields.get("sourceFingerprint")?.trim() ?? "";
     entries.push({
       id: current.id,
       name,
       aliases,
       kind,
       registeredAt: Number.isFinite(registeredAt) ? registeredAt : 0,
+      ...(sourceFingerprint ? { sourceFingerprint } : {}),
     });
     current = undefined;
   };
@@ -90,6 +94,8 @@ export function renderEntityRoster(entries: ReadonlyArray<RosterEntity>): string
       `- aliases: ${entry.aliases.join(", ")}`,
       `- kind: ${entry.kind}`,
       `- registeredAt: ${entry.registeredAt}`,
+      // R104 批二/1807 号：来源指纹可选回写（缺省不落行=存量形态零变化）。
+      ...(entry.sourceFingerprint ? [`- sourceFingerprint: ${entry.sourceFingerprint}`] : []),
     ].join("\n"),
   );
   return ["# 实体名册（Entity Roster）", ...sections].join("\n\n");

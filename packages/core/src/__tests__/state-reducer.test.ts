@@ -64,6 +64,59 @@ describe("runtime state reducer contract", () => {
       },
     })).toThrow(/unknown hook/);
   });
+
+  // R104 批二/1807 号：结算指纹注入——带 sourceFingerprint 归约时，本 delta
+  // 新写入/更新/推进的 hook、事实与章摘要行都打上该指纹；缺省=不打（存量
+  // 形态零变化）。LLM delta 自带同名键被程序注入覆盖。
+  it("stamps source fingerprint onto new derivatives and stays absent when omitted", () => {
+    const base = snapshot();
+    const next = applyRuntimeStateDelta({
+      snapshot: base,
+      delta: {
+        chapter: 1,
+        factOps: { upsert: [{ subject: "Lin", predicate: "location", object: "archive" }], expire: [] },
+        hookOps: { upsert: [], mention: ["ledger"], resolve: ["ledger"], defer: [] },
+        newHookCandidates: [],
+        chapterSummary: {
+          chapter: 1,
+          title: "Archive",
+          characters: "Lin",
+          events: "Lin enters the archive.",
+          stateChanges: "location changed",
+          hookActivity: "ledger mentioned",
+          mood: "tense",
+          chapterType: "transition",
+        },
+      },
+      sourceFingerprint: "aaaa1111aaaa1111",
+    });
+    expect(next.hooks.hooks[0].sourceFingerprint).toBe("aaaa1111aaaa1111");
+    expect(next.currentState.facts[0]?.sourceFingerprint).toBe("aaaa1111aaaa1111");
+    expect(next.chapterSummaries.rows[0]?.sourceFingerprint).toBe("aaaa1111aaaa1111");
+
+    const unstamped = applyRuntimeStateDelta({
+      snapshot: base,
+      delta: {
+        chapter: 1,
+        factOps: { upsert: [{ subject: "Lin", predicate: "location", object: "archive" }], expire: [] },
+        hookOps: { upsert: [], mention: ["ledger"], resolve: ["ledger"], defer: [] },
+        newHookCandidates: [],
+        chapterSummary: {
+          chapter: 1,
+          title: "Archive",
+          characters: "Lin",
+          events: "Lin enters the archive.",
+          stateChanges: "location changed",
+          hookActivity: "ledger mentioned",
+          mood: "tense",
+          chapterType: "transition",
+        },
+      },
+    });
+    expect(unstamped.hooks.hooks[0].sourceFingerprint).toBeUndefined();
+    expect(unstamped.currentState.facts[0]?.sourceFingerprint).toBeUndefined();
+    expect(unstamped.chapterSummaries.rows[0]?.sourceFingerprint).toBeUndefined();
+  });
 });
 
 function snapshot(): RuntimeStateSnapshot {

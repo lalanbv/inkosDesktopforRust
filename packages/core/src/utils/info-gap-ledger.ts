@@ -30,6 +30,8 @@ export interface InfoGapEntry {
   /** 登记章（秘密埋设的章节号）。 */
   readonly registeredAt: number;
   readonly keywords: ReadonlyArray<string>;
+  /** R104 批二/1807 号：登记时来源章 contentFingerprint（作者手写可选；缺=落启发档）。 */
+  readonly sourceFingerprint?: string;
 }
 
 const GAP_HEADING = /^##\s+(gap-[\w-]+)\s*$/;
@@ -46,6 +48,7 @@ export function parseInfoGapsMarkdown(markdown: string): InfoGapEntry[] {
     const readerKnows = /^(true|是|yes|1)$/i.test((current.fields.get("readerKnows") ?? "").trim());
     const registeredAt = Number.parseInt((current.fields.get("registeredAt") ?? "").trim(), 10);
     const keywords = splitList(current.fields.get("keywords") ?? "");
+    const sourceFingerprint = current.fields.get("sourceFingerprint")?.trim() ?? "";
     if (secret || keywords.length > 0) {
       entries.push({
         id: current.id,
@@ -54,6 +57,7 @@ export function parseInfoGapsMarkdown(markdown: string): InfoGapEntry[] {
         readerKnows,
         registeredAt: Number.isFinite(registeredAt) ? registeredAt : 0,
         keywords,
+        ...(sourceFingerprint ? { sourceFingerprint } : {}),
       });
     }
     current = undefined;
@@ -92,6 +96,8 @@ export function renderInfoGapsMarkdown(entries: ReadonlyArray<InfoGapEntry>): st
       `- readerKnows: ${entry.readerKnows}`,
       `- registeredAt: ${entry.registeredAt}`,
       `- keywords: ${entry.keywords.join(", ")}`,
+      // R104 批二/1807 号：来源指纹可选回写（缺省不落行=存量形态零变化）。
+      ...(entry.sourceFingerprint ? [`- sourceFingerprint: ${entry.sourceFingerprint}`] : []),
     ].join("\n"),
   );
   return ["# 信息差账本（Info Gaps）", ...sections].join("\n\n");

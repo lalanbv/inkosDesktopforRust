@@ -21,6 +21,8 @@ import {
   runtimeProjectionWrites, type RuntimeStateArtifacts,
 } from "../state/runtime-state-store.js";
 import type { RuntimeStateSnapshot } from "../state/state-reducer.js";
+// R104 批二/1807 号：结算指纹底座——新写入派生记录打来源章 contentFingerprint。
+import { contentFingerprint } from "../state/chapter-structure.js";
 import { renderMemoAsNarrativeBlock, renderNarrativeSelectedContext } from "../utils/narrative-control.js";
 import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -236,6 +238,7 @@ export class WriterAgent extends BaseAgent {
     const runtimeStateArtifacts = buildRuntimeStateArtifactsFromSnapshot({
       snapshot: runtimeSnapshot, delta: this.normalizeRuntimeStateDeltaChapter(settlement.runtimeStateDelta, chapterNumber),
       language: resolvedLanguage,
+      sourceFingerprint: contentFingerprint(creative.content),
     });
 
     // ── Merge into WriteChapterOutput ──
@@ -292,6 +295,7 @@ export class WriterAgent extends BaseAgent {
     const runtimeStateArtifacts = buildRuntimeStateArtifactsFromSnapshot({
       snapshot: runtimeSnapshot, delta: this.normalizeRuntimeStateDeltaChapter(settlement.runtimeStateDelta, input.chapterNumber),
       language: resolvedLanguage, allowReapply: input.allowReapply, allowNewHooks: input.allowNewHooks,
+      sourceFingerprint: contentFingerprint(input.content),
     });
 
     return {
@@ -443,6 +447,7 @@ export class WriterAgent extends BaseAgent {
       bookDir,
       output,
       language,
+      contentFingerprint(chapterContent),
     );
     const writes: AtomicFileWrite[] = [
       {relativePath: join("chapters", filename), content: chapterContent},
@@ -642,6 +647,7 @@ ${selectedContext || "- none"}\n`;
     bookDir: string,
     output: WriteChapterOutput,
     language: "zh" | "en",
+    sourceFingerprint?: string,
   ): Promise<RuntimeStateArtifacts> {
     const safeDelta = this.normalizeRuntimeStateDeltaChapter(
       output.runtimeStateDelta,
@@ -667,6 +673,7 @@ ${selectedContext || "- none"}\n`;
       bookDir,
       delta: safeDelta,
       language,
+      sourceFingerprint,
     });
   }
 

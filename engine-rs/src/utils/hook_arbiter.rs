@@ -313,6 +313,8 @@ fn merge_candidate_into_existing_hook(
         half_life_chapters: existing.half_life_chapters,
         advanced_count: existing.advanced_count,
         promoted: existing.promoted,
+        // 候选吸收保持既有指纹（1807；吸收非写入面）。
+        source_fingerprint: existing.source_fingerprint.clone(),
     }
 }
 
@@ -344,6 +346,8 @@ fn create_canonical_hook(
         half_life_chapters: None,
         advanced_count: None,
         promoted: None,
+        // 建规范面无指纹（1807；结算写入时由 reducer 打）。
+        source_fingerprint: None,
     }
 }
 
@@ -617,6 +621,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         }
     }
 
@@ -662,6 +667,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let d = delta(
             12,
@@ -701,6 +707,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let d = delta(
             12,
@@ -818,6 +825,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let d = RuntimeStateDelta {
             chapter: 9,
@@ -867,6 +875,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         };
         let d = RuntimeStateDelta {
             chapter: 9,

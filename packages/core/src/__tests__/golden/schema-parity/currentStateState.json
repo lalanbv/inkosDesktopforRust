@@ -23,6 +23,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "sourceFingerprint": {
+            "description": "R104 批二/1807 号：精确档来源指纹（结算应用当时来源章指纹；存量无键兼容）。",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "subject": {
             "type": "string"
           },

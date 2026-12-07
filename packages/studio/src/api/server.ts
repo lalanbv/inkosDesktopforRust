@@ -270,6 +270,7 @@ import {
   acknowledgeImpactNotices,
   approvedSupersededRelativePath,
   computeChapterImpactPreview,
+  contentFingerprint,
   impactNoticesRelativePath,
   parseApprovedSupersededFile,
   parseImpactNoticesFile,
@@ -6895,8 +6896,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       ...(typeof body.targetName === "string" ? { targetName: body.targetName } : {}),
       ...(typeof body.chapter === "number" ? { chapter: body.chapter } : {}),
     });
+    // R104 批二/1807 号：新登记实体打来源章指纹（写入当时该章正文的
+    // contentFingerprint；alias/typo 触及既有实体不重生=不打）。
+    let rosterToWrite = result.roster;
+    if (typeof body.chapter === "number") {
+      const chapterContent = await readChapterDiskContent(id, body.chapter);
+      if (chapterContent !== null) {
+        const fingerprint = contentFingerprint(chapterContent);
+        rosterToWrite = result.roster.map((entity) => (
+          entity.registeredAt === body.chapter && !entity.sourceFingerprint
+            ? { ...entity, sourceFingerprint: fingerprint }
+            : entity
+        ));
+      }
+    }
     await mkdir(dirname(rosterPath), { recursive: true });
-    await writeTextAtomic(rosterPath, renderEntityRoster(result.roster));
+    await writeTextAtomic(rosterPath, renderEntityRoster(rosterToWrite));
     return c.json({ ok: true, applied: result.applied });
   });
 
@@ -7780,7 +7795,21 @@ function yamlScalar(value: unknown): string {
         ch.number === num ? { ...ch, status: "approved" as const } : ch,
       );
       await state.saveChapterIndex(id, updated);
-      return c.json({ ok: true, chapterNumber: num, status: "approved" });
+      // R104 批二/1807 号：重审通过=作者确认该章改动波及已复核——未处理清单
+      // 对应条目自动消项（持久化；best-effort 不 fail 审批）。
+      let acknowledged = 0;
+      try {
+        const noticePath = join(state.bookDir(id), impactNoticesRelativePath());
+        const raw = await readFile(noticePath, "utf-8").catch(() => "");
+        const pruned = acknowledgeImpactNotices(parseImpactNoticesFile(raw), num);
+        acknowledged = pruned.acknowledged;
+        if (acknowledged > 0) {
+          await writeTextAtomic(noticePath, `${JSON.stringify(pruned.file, null, 2)}\n`);
+        }
+      } catch {
+        // best-effort。
+      }
+      return c.json({ ok: true, chapterNumber: num, status: "approved", acknowledgedImpactNotices: acknowledged });
     } catch (e) {
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
     }
@@ -11120,7 +11149,22 @@ function yamlScalar(value: unknown): string {
         parameters: { bookId: id, chapterNumber: chapterNum },
         workId: id,
       });
-      return c.json(action.data ?? action);
+      // R104 批二/1807 号：状态重同步=作者确认下游派生已对齐——未处理清单
+      // 对应条目自动消项（持久化；best-effort 不 fail 重同步）。
+      let acknowledgedImpactNotices = 0;
+      try {
+        const noticePath = join(state.bookDir(id), impactNoticesRelativePath());
+        const raw = await readFile(noticePath, "utf-8").catch(() => "");
+        const pruned = acknowledgeImpactNotices(parseImpactNoticesFile(raw), chapterNum);
+        acknowledgedImpactNotices = pruned.acknowledged;
+        if (acknowledgedImpactNotices > 0) {
+          await writeTextAtomic(noticePath, `${JSON.stringify(pruned.file, null, 2)}\n`);
+        }
+      } catch {
+        // best-effort。
+      }
+      const payload = (action.data ?? action) as Record<string, unknown>;
+      return c.json({ ...payload, acknowledgedImpactNotices });
     } catch (e) {
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
     }

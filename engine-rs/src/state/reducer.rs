@@ -57,6 +57,18 @@ pub fn apply_runtime_state_delta(
     delta: &RuntimeStateDelta,
     allow_reapply: Option<bool>,
 ) -> Result<RuntimeStateSnapshot, StateReducerError> {
+    apply_runtime_state_delta_with_fingerprint(snapshot, delta, allow_reapply, None)
+}
+
+/// R104 批二/1807 号：带来源指纹的归约——本 delta 新写入/更新/推进的派生记录
+/// （hook/事实/章摘要）打上该指纹（精确档过期判定底座）。None=不打（存量形态
+/// 零变化）。LLM delta 里自带的同名键一律覆盖（指纹是程序注入面）。
+pub fn apply_runtime_state_delta_with_fingerprint(
+    snapshot: &RuntimeStateSnapshot,
+    delta: &RuntimeStateDelta,
+    allow_reapply: Option<bool>,
+    source_fingerprint: Option<&str>,
+) -> Result<RuntimeStateSnapshot, StateReducerError> {
     let allow_reapply = allow_reapply.unwrap_or(false);
 
     // 倒退章节守卫
@@ -87,10 +99,19 @@ pub fn apply_runtime_state_delta(
         }
     }
 
-    let hooks = apply_hook_ops(&snapshot.hooks, delta)?;
-    let current_state =
-        apply_current_state_patch(&snapshot.current_state, &snapshot.manifest.language, delta);
-    let chapter_summaries = apply_summary_delta(&snapshot.chapter_summaries, delta, allow_reapply);
+    let hooks = apply_hook_ops(&snapshot.hooks, delta, source_fingerprint)?;
+    let current_state = apply_current_state_patch(
+        &snapshot.current_state,
+        &snapshot.manifest.language,
+        delta,
+        source_fingerprint,
+    );
+    let chapter_summaries = apply_summary_delta(
+        &snapshot.chapter_summaries,
+        delta,
+        allow_reapply,
+        source_fingerprint,
+    );
 
     let next = RuntimeStateSnapshot {
         manifest: StateManifest {
@@ -125,14 +146,19 @@ pub fn apply_runtime_state_delta(
 fn apply_hook_ops(
     hooks_state: &HooksState,
     delta: &RuntimeStateDelta,
+    source_fingerprint: Option<&str>,
 ) -> Result<HooksState, StateReducerError> {
     // TS 用 Map(hookId → record)；这里用 Vec + 按 id 定位。最终排序保证输出稳定。
     let mut hooks: Vec<HookRecord> = hooks_state.hooks.to_vec();
 
     for incoming in &delta.hook_ops.upsert {
         if let Some(idx) = hooks.iter().position(|h| h.hook_id == incoming.hook_id) {
+            // 指纹是程序注入面：合并后覆盖（LLM delta 自带同名键不可信）。
             let merged = merge_hook_record(&hooks[idx], incoming)?;
-            hooks[idx] = merged;
+            hooks[idx] = HookRecord {
+                source_fingerprint: source_fingerprint.map(str::to_string),
+                ..merged
+            };
             continue;
         }
 
@@ -168,7 +194,10 @@ fn apply_hook_ops(
             ));
         }
 
-        hooks.push(incoming.clone());
+        hooks.push(HookRecord {
+            source_fingerprint: source_fingerprint.map(str::to_string),
+            ..incoming.clone()
+        });
     }
 
     for hook_id in &delta.hook_ops.resolve {
@@ -182,6 +211,8 @@ fn apply_hook_ops(
             let advanced = hooks[idx].last_advanced_chapter.max(delta.chapter);
             hooks[idx].status = HookStatus::Resolved;
             hooks[idx].last_advanced_chapter = advanced;
+            // 推进（resolve）发生在此章——精确档指纹随推进更新（TS 同语义）。
+            hooks[idx].source_fingerprint = source_fingerprint.map(str::to_string);
         }
         // 不存在则优雅跳过（TS 同行为）
     }
@@ -293,6 +324,8 @@ fn merge_hook_record(
         half_life_chapters: existing.half_life_chapters,
         advanced_count: existing.advanced_count,
         promoted: existing.promoted,
+        // 合并产物保持既有指纹；upsert 路径在合并后按程序注入值覆盖（1807）。
+        source_fingerprint: existing.source_fingerprint.clone(),
     })
 }
 
@@ -320,6 +353,7 @@ fn apply_current_state_patch(
     current_state: &CurrentStateState,
     language: &str,
     delta: &RuntimeStateDelta,
+    source_fingerprint: Option<&str>,
 ) -> CurrentStateState {
     let mut next_facts: Vec<CurrentStateFact> = current_state.facts.to_vec();
 
@@ -422,6 +456,7 @@ fn apply_current_state_patch(
             valid_from_chapter: delta.chapter,
             valid_until_chapter: None,
             source_chapter: delta.chapter,
+            source_fingerprint: source_fingerprint.map(str::to_string),
         });
     }
 
@@ -441,6 +476,7 @@ fn apply_summary_delta(
     state: &ChapterSummariesState,
     delta: &RuntimeStateDelta,
     allow_reapply: bool,
+    source_fingerprint: Option<&str>,
 ) -> ChapterSummariesState {
     let mut rows: Vec<ChapterSummaryRow> = state.rows.to_vec();
     match &delta.chapter_summary {
@@ -452,7 +488,10 @@ fn apply_summary_delta(
             if allow_reapply {
                 rows.retain(|r| r.chapter != summary.chapter);
             }
-            rows.push(summary.clone());
+            rows.push(ChapterSummaryRow {
+                source_fingerprint: source_fingerprint.map(str::to_string),
+                ..summary.clone()
+            });
             rows.sort_by_key(|a| a.chapter);
             ChapterSummariesState { rows }
         }
@@ -526,6 +565,7 @@ mod tests {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         }
     }
 
@@ -938,6 +978,7 @@ mod tests {
             valid_from_chapter: 3,
             valid_until_chapter: None,
             source_chapter: 3,
+            source_fingerprint: None,
         });
         let delta = RuntimeStateDelta {
             chapter: 6,
@@ -978,6 +1019,7 @@ mod tests {
                 valid_from_chapter: 3,
                 valid_until_chapter: None,
                 source_chapter: 3,
+                source_fingerprint: None,
             });
             snap
         };
@@ -1026,5 +1068,72 @@ mod tests {
             .collect();
         assert!(ids.contains(&"h1"));
         assert!(!ids.contains(&"h2"));
+    }
+
+    /// R104 批二/1807 号：结算指纹注入——带 source_fingerprint 归约时，本
+    /// delta 新写入/更新/推进的 hook、事实与章摘要行都打上该指纹；None=不打
+    /// （存量形态零变化）。
+    #[test]
+    fn source_fingerprint_stamps_new_derivatives() {
+        let snap = empty_snapshot(2);
+        let delta = RuntimeStateDelta {
+            chapter: 3,
+            hook_ops: crate::models::runtime_state::HookOps {
+                upsert: vec![hook("h-new", 3, 3)],
+                ..Default::default()
+            },
+            chapter_summary: Some(ChapterSummaryRow {
+                chapter: 3,
+                title: "三".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let stamped = apply_runtime_state_delta_with_fingerprint(
+            &snap,
+            &delta,
+            None,
+            Some("aaaa1111aaaa1111"),
+        )
+        .unwrap();
+        assert_eq!(
+            stamped.hooks.hooks[0].source_fingerprint.as_deref(),
+            Some("aaaa1111aaaa1111")
+        );
+        assert_eq!(
+            stamped.chapter_summaries.rows[0]
+                .source_fingerprint
+                .as_deref(),
+            Some("aaaa1111aaaa1111")
+        );
+
+        // 事实走 current_state_patch 面（protagonist 槽位）。
+        let patch_delta = RuntimeStateDelta {
+            chapter: 3,
+            current_state_patch: Some(crate::models::runtime_state::CurrentStatePatch {
+                current_location: Some("图书馆".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let stamped_fact = apply_runtime_state_delta_with_fingerprint(
+            &snap,
+            &patch_delta,
+            None,
+            Some("aaaa1111aaaa1111"),
+        )
+        .unwrap();
+        assert!(stamped_fact
+            .current_state
+            .facts
+            .iter()
+            .all(|fact| fact.source_fingerprint.as_deref() == Some("aaaa1111aaaa1111")));
+
+        // None=不打（存量形态零变化）。
+        let unstamped = apply_runtime_state_delta(&snap, &delta, None).unwrap();
+        assert!(unstamped.hooks.hooks[0].source_fingerprint.is_none());
+        assert!(unstamped.chapter_summaries.rows[0]
+            .source_fingerprint
+            .is_none());
     }
 }

@@ -138,6 +138,10 @@ pub struct HookRecord {
     pub advanced_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub promoted: Option<bool>,
+    /// R104 批二/1807 号：精确档来源指纹（写入/推进当时来源章 contentFingerprint；
+    /// 存量无键兼容=落回启发档）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for HookRecord {
@@ -176,6 +180,8 @@ impl<'de> Deserialize<'de> for HookRecord {
             advanced_count: Option<u32>,
             #[serde(default)]
             promoted: Option<bool>,
+            #[serde(default)]
+            source_fingerprint: Option<String>,
         }
 
         let raw = Raw::deserialize(deserializer)?;
@@ -206,6 +212,7 @@ impl<'de> Deserialize<'de> for HookRecord {
             half_life_chapters: raw.half_life_chapters,
             advanced_count: raw.advanced_count,
             promoted: raw.promoted,
+            source_fingerprint: raw.source_fingerprint,
         })
     }
 }
@@ -241,6 +248,9 @@ pub struct ChapterSummaryRow {
     pub conflict_level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reveal_level: Option<u32>,
+    /// R104 批二/1807 号：精确档来源指纹（结算落行当时来源章指纹；存量无键兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -265,6 +275,9 @@ pub struct CurrentStateFact {
     pub valid_from_chapter: u32,
     pub valid_until_chapter: Option<u32>, // nullable
     pub source_chapter: u32,
+    /// R104 批二/1807 号：精确档来源指纹（结算应用当时来源章指纹；存量无键兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 impl CurrentStateFact {

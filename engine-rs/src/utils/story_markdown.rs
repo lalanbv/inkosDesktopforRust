@@ -296,6 +296,7 @@ pub fn parse_pending_hooks_markdown(markdown: &str) -> Vec<HookRecord> {
             half_life_chapters: None,
             advanced_count: None,
             promoted: None,
+            source_fingerprint: None,
         })
         .collect()
 }
@@ -821,6 +822,7 @@ fn parse_pending_hook_row(row: &[String]) -> HookRecord {
         half_life_chapters: None,
         advanced_count: None,
         promoted: None,
+        source_fingerprint: None,
     };
 
     if !phase7 {

@@ -19,11 +19,15 @@ import {
   parseApprovedSupersededFile,
   parseImpactNoticesFile,
   upsertImpactNotice,
+  type ImpactDerivativeRef,
   type ImpactSearchHit,
 } from "../utils/impact-analysis.js";
 import { parseEntityRoster } from "../utils/entity-roster.js";
 import { parseChapterSummariesMarkdown, parseCurrentStateFacts, parsePendingHooksMarkdown } from "../utils/story-markdown.js";
 import { parseInfoGapsMarkdown } from "../utils/info-gap-ledger.js";
+// R104 批二/1807 号：精确档指纹表从结构化状态真源（story/state/*.json）读出。
+import { loadRuntimeStateSnapshot } from "../state/runtime-state-store.js";
+import { contentFingerprint } from "../state/chapter-structure.js";
 
 export type EditRequest =
   | {
@@ -539,6 +543,57 @@ export async function computeChapterImpactPreview(
   const infoGaps = parseInfoGapsMarkdown(await readText("story", "info_gaps.md"));
   const summaries = parseChapterSummariesMarkdown(await readText("story", "chapter_summaries.md"));
 
+  // 精确档（R104 批二/1807 号）：派生记录指纹表——结构化状态真源优先
+  // （story/state/*.json；缺失时落回 md 投影的解析面，存量记录无指纹=不参与
+  // 精确档）。指纹失配基准=新稿 contentFingerprint。
+  const derivatives: ImpactDerivativeRef[] = [];
+  try {
+    const snapshot = await loadRuntimeStateSnapshot(root);
+    for (const fact of snapshot.currentState.facts) {
+      derivatives.push({
+        kind: "fact",
+        sourceChapter: fact.sourceChapter,
+        sourceFingerprint: fact.sourceFingerprint,
+        identity: `${fact.subject} ${fact.predicate} ${fact.object}`,
+      });
+    }
+    for (const hook of snapshot.hooks.hooks) {
+      derivatives.push({
+        kind: "hook",
+        sourceChapter: hook.lastAdvancedChapter > 0 ? hook.lastAdvancedChapter : hook.startChapter,
+        sourceFingerprint: hook.sourceFingerprint,
+        identity: hook.hookId,
+      });
+    }
+    for (const row of snapshot.chapterSummaries.rows) {
+      derivatives.push({
+        kind: "summary",
+        sourceChapter: row.chapter,
+        sourceFingerprint: row.sourceFingerprint,
+        identity: String(row.chapter),
+      });
+    }
+  } catch {
+    // 结构化状态缺失（旧书/未投影）——落回启发档（精确档不参与）。
+  }
+  for (const gap of infoGaps) {
+    derivatives.push({
+      kind: "info-gap",
+      sourceChapter: gap.registeredAt,
+      sourceFingerprint: gap.sourceFingerprint,
+      identity: gap.id,
+    });
+  }
+  for (const entity of entities) {
+    // parseEntityRoster 的 RosterEntity 已带可选指纹（author 手写字段行）。
+    derivatives.push({
+      kind: "roster",
+      sourceChapter: entity.registeredAt,
+      sourceFingerprint: entity.sourceFingerprint,
+      identity: entity.name,
+    });
+  }
+
   return computeImpactAnalysis({
     chapterNumber,
     oldContent,
@@ -549,6 +604,8 @@ export async function computeChapterImpactPreview(
     infoGaps,
     summaries,
     searchHits,
+    derivatives,
+    derivativeCurrentFingerprint: contentFingerprint(newContent),
   });
 }
 
@@ -583,6 +640,7 @@ export async function recordChapterImpact(
       highImpact: analysis.highImpact,
       entityDelta: analysis.entityDelta,
       entries: analysis.entries,
+      staleDerivatives: analysis.staleDerivatives,
     });
     await mkdir(join(root, "story", "runtime"), { recursive: true });
     await writeTextAtomic(join(root, impactNoticesRelativePath()), `${JSON.stringify(next, null, 2)}\n`);

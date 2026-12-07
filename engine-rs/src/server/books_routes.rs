@@ -2074,10 +2074,44 @@ pub async fn resync(
             // 交互编辑工具（book_edit_tools）复用的 run_resync_chain 链内不加——
             // TS 对偶 _resyncChapterArtifactsLocked 本就不审计。
             match record_resync_audit(&runtime, &book_id, chapter_number).await {
-                Ok(()) => (
-                    StatusCode::OK,
-                    Json(serde_json::to_value(&result).unwrap_or_default()),
-                ),
+                Ok(()) => {
+                    // R104 批二/1807 号：状态重同步=作者确认下游派生已对齐——
+                    // 未处理清单对应条目自动消项（持久化；best-effort 不谎报）。
+                    let book_dir = runtime.state.book_dir(&book_id);
+                    let notices_raw = tokio::fs::read_to_string(
+                        book_dir
+                            .join("story")
+                            .join("runtime")
+                            .join(crate::utils::impact_analysis::IMPACT_NOTICES_FILE_NAME),
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let file =
+                        crate::utils::impact_analysis::parse_impact_notices_file(&notices_raw);
+                    let (next, acknowledged) =
+                        crate::utils::impact_analysis::acknowledge_impact_notices(
+                            &file,
+                            Some(i64::from(chapter_number)),
+                        );
+                    let mut acknowledged_count = acknowledged;
+                    if acknowledged > 0 {
+                        let path = book_dir
+                            .join("story")
+                            .join("runtime")
+                            .join(crate::utils::impact_analysis::IMPACT_NOTICES_FILE_NAME);
+                        let serialized = format!(
+                            "{}\n",
+                            serde_json::to_string_pretty(&next)
+                                .unwrap_or_else(|_| "{}".to_string())
+                        );
+                        if tokio::fs::write(&path, serialized).await.is_err() {
+                            acknowledged_count = 0;
+                        }
+                    }
+                    let mut payload = serde_json::to_value(&result).unwrap_or_default();
+                    payload["acknowledgedImpactNotices"] = serde_json::json!(acknowledged_count);
+                    (StatusCode::OK, Json(payload))
+                }
                 Err(message) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({ "error": message })),

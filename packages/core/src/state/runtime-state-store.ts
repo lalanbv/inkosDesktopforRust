@@ -124,6 +124,9 @@ export async function buildRuntimeStateArtifacts(params: {
   readonly language: "zh" | "en";
   readonly allowReapply?: boolean;
   readonly allowNewHooks?: boolean;
+  /** R104 批二/1807 号：结算应用当时来源章 contentFingerprint（透传 reducer
+   * 打进新写入/更新/推进的派生记录）。 */
+  readonly sourceFingerprint?: string;
 }): Promise<RuntimeStateArtifacts> {
   const snapshot = await loadRuntimeStateSnapshot(params.bookDir);
   return buildRuntimeStateArtifactsFromSnapshot({
@@ -132,6 +135,7 @@ export async function buildRuntimeStateArtifacts(params: {
     language: params.language,
     allowReapply: params.allowReapply,
     allowNewHooks: params.allowNewHooks,
+    sourceFingerprint: params.sourceFingerprint,
   });
 }
 
@@ -141,6 +145,8 @@ export function buildRuntimeStateArtifactsFromSnapshot(params: {
   readonly language: "zh" | "en";
   readonly allowReapply?: boolean;
   readonly allowNewHooks?: boolean;
+  /** R104 批二/1807 号：结算应用当时来源章 contentFingerprint（透传 reducer）。 */
+  readonly sourceFingerprint?: string;
 }): RuntimeStateArtifacts {
   const { resolvedDelta } = arbitrateRuntimeStateDeltaHooks({
     hooks: params.snapshot.hooks.hooks,
@@ -151,6 +157,7 @@ export function buildRuntimeStateArtifactsFromSnapshot(params: {
     snapshot: params.snapshot,
     delta: resolvedDelta,
     allowReapply: params.allowReapply,
+    sourceFingerprint: params.sourceFingerprint,
   });
 
   return {

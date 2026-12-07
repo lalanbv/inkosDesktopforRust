@@ -26,6 +26,9 @@ pub struct InfoGapEntry {
     pub registered_at: i64,
     #[serde(default)]
     pub keywords: Vec<String>,
+    /// R104 批二/1807 号：登记时来源章 contentFingerprint（作者手写可选；缺=落启发档）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 const GAP_HEADING: &str = "## gap-";
@@ -63,6 +66,10 @@ pub fn parse_info_gaps_markdown(markdown: &str) -> Vec<InfoGapEntry> {
                     .parse::<i64>()
                     .unwrap_or(0);
                 let keywords = split_list(fields.get("keywords").map(String::as_str).unwrap_or(""));
+                let source_fingerprint = fields
+                    .get("sourceFingerprint")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 if !secret.is_empty() || !keywords.is_empty() {
                     entries.push(InfoGapEntry {
                         id: current_id.clone().unwrap_or_default(),
@@ -71,6 +78,7 @@ pub fn parse_info_gaps_markdown(markdown: &str) -> Vec<InfoGapEntry> {
                         reader_knows,
                         registered_at,
                         keywords,
+                        source_fingerprint,
                     });
                 }
             }
@@ -117,14 +125,21 @@ pub fn render_info_gaps_markdown(entries: &[InfoGapEntry]) -> String {
     let sections: Vec<String> = entries
         .iter()
         .map(|entry| {
+            // R104 批二/1807 号：来源指纹可选回写（缺省不落行=存量形态零变化）。
+            let fingerprint_line = entry
+                .source_fingerprint
+                .as_ref()
+                .map(|fp| format!("\n- sourceFingerprint: {fp}"))
+                .unwrap_or_default();
             format!(
-                "## {}\n- secret: {}\n- knows: {}\n- readerKnows: {}\n- registeredAt: {}\n- keywords: {}",
+                "## {}\n- secret: {}\n- knows: {}\n- readerKnows: {}\n- registeredAt: {}\n- keywords: {}{}",
                 entry.id,
                 entry.secret,
                 entry.knows.join(", "),
                 entry.reader_knows,
                 entry.registered_at,
                 entry.keywords.join(", "),
+                fingerprint_line,
             )
         })
         .collect();

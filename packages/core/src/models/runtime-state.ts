@@ -56,6 +56,8 @@ export const HookRecordSchema = z.object({
   // 枚举约束兜底 LLM 越权值。键面 parity 守卫：golden/runtime-state-key-parity.json。
   kind: HookKindSchema.optional(),
   payoffTiming: HookPayoffTimingSchema.optional(),
+  // R104 批二/1807 号：精确档来源指纹（写入/推进当时来源章 contentFingerprint）。
+  sourceFingerprint: z.string().min(1).optional(),
   coreHook: z.boolean().optional(),
   halfLifeChapters: z.number().int().min(0).optional(),
   advancedCount: z.number().int().min(0).optional(),
@@ -84,6 +86,8 @@ export const ChapterSummaryRowSchema = z.object({
   // 渲染 10 列张力行（tension-curve 派生面；旧摘要无此键完全兼容）。
   conflictLevel: z.number().int().min(1).max(10).optional(),
   revealLevel: z.number().int().min(1).max(10).optional(),
+  // R104 批二/1807 号：精确档来源指纹（结算落行当时来源章 contentFingerprint）。
+  sourceFingerprint: z.string().min(1).optional(),
 }).strict();
 
 export type ChapterSummaryRow = z.infer<typeof ChapterSummaryRowSchema>;
@@ -101,6 +105,9 @@ export const CurrentStateFactSchema = z.object({
   validFromChapter: z.number().int().min(0),
   validUntilChapter: z.number().int().min(0).nullable(),
   sourceChapter: z.number().int().min(0),
+  // R104 批二/1807 号：精确档来源指纹——写入（结算应用）当时来源章正文的
+  // contentFingerprint（sha256 前 16 hex）。存量行无此键=落回启发档。
+  sourceFingerprint: z.string().min(1).optional(),
 }).strict();
 
 export type CurrentStateFact = z.infer<typeof CurrentStateFactSchema>;

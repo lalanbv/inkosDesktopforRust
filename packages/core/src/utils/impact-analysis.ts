@@ -77,6 +77,27 @@ export interface ImpactAnalysisResult {
   readonly entityDelta: ImpactEntityDelta;
   /** 按章升序；差集为空时恒空表。 */
   readonly entries: ReadonlyArray<ImpactEntry>;
+  /** R104 批二/1807 号：精确档——来源章=被改章且记录指纹≠新稿指纹的派生物
+   * （已过期，待重审/重同步）。独立于差集门（纯润色一字之变同样使指纹失配）；
+   * 输入未提供 derivatives/新稿指纹时恒空表。按 kind→identity 固定序。 */
+  readonly staleDerivatives: ReadonlyArray<ImpactStaleDerivative>;
+}
+
+export type ImpactDerivativeKind = "fact" | "hook" | "summary" | "info-gap" | "roster";
+
+export interface ImpactDerivativeRef {
+  readonly kind: ImpactDerivativeKind;
+  readonly sourceChapter: number;
+  /** 写入当时来源章 contentFingerprint（存量记录缺=落启发档，不参与精确档）。 */
+  readonly sourceFingerprint?: string;
+  /** 身份标识（hookId/gap id/实体规范名/事实 SPO 空格连/摘要章号串）。 */
+  readonly identity: string;
+}
+
+export interface ImpactStaleDerivative {
+  readonly kind: ImpactDerivativeKind;
+  readonly identity: string;
+  readonly sourceChapter: number;
 }
 
 export interface ImpactAnalysisInput {
@@ -89,6 +110,10 @@ export interface ImpactAnalysisInput {
   readonly infoGaps: ReadonlyArray<ImpactInfoGapRef>;
   readonly summaries: ReadonlyArray<ImpactSummaryRow>;
   readonly searchHits?: ReadonlyArray<ImpactSearchHit>;
+  /** R104 批二/1807 号精确档：派生记录指纹表（调用方从结构化状态/md 读出注入）。 */
+  readonly derivatives?: ReadonlyArray<ImpactDerivativeRef>;
+  /** 被改章新稿的 contentFingerprint（精确档失配比对基准）。 */
+  readonly derivativeCurrentFingerprint?: string;
 }
 
 /** 内容命中名册实体：规范名或任一别名子串命中即计该规范名；输出唯一、码点序。 */
@@ -119,6 +144,9 @@ function factCoveredByChapter(fact: ImpactFact, chapter: number): boolean {
 
 const REASON_ORDER: ReadonlyArray<ImpactReasonCode> = ["fact", "hook", "info-gap", "summary", "search-hit"];
 
+// 精确档 staleDerivatives 的固定类别序（1807 号）。
+const REASON_KIND_ORDER: ReadonlyArray<ImpactDerivativeKind> = ["fact", "hook", "summary", "info-gap", "roster"];
+
 /**
  * 事实生效区间的下游展开枚举上限（1806 审查轮 D1）：作者手改/损坏的
  * current_state.md 可写入任意大 validUntil（parseInteger 只回纯数字串的
@@ -135,6 +163,26 @@ export const IMPACT_FACT_SPAN_LIMIT = 512;
  * 下游章按五类依据判定；命中章聚合为 entry，reasons 按固定类别序。
  */
 export function computeImpactAnalysis(input: ImpactAnalysisInput): ImpactAnalysisResult {
+  // 精确档（独立于差集门）：来源章=被改章且记录指纹≠新稿指纹 → 已过期。
+  // 纯润色一字之变同样使指纹失配——「派生物仍标新鲜」即漏报。
+  const staleDerivatives: ImpactStaleDerivative[] = [];
+  if (input.derivativeCurrentFingerprint) {
+    for (const derivative of input.derivatives ?? []) {
+      if (derivative.sourceChapter !== input.chapterNumber) continue;
+      if (!derivative.sourceFingerprint) continue;
+      if (derivative.sourceFingerprint === input.derivativeCurrentFingerprint) continue;
+      staleDerivatives.push({
+        kind: derivative.kind,
+        identity: derivative.identity,
+        sourceChapter: derivative.sourceChapter,
+      });
+    }
+    staleDerivatives.sort((left, right) =>
+      REASON_KIND_ORDER.indexOf(left.kind) - REASON_KIND_ORDER.indexOf(right.kind)
+      || (left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0),
+    );
+  }
+
   const oldHits = entityHitNames(input.oldContent, input.entities);
   const newHits = entityHitNames(input.newContent, input.entities);
   const added = newHits.filter((name) => !oldHits.includes(name));
@@ -142,7 +190,7 @@ export function computeImpactAnalysis(input: ImpactAnalysisInput): ImpactAnalysi
   const deltaNames = [...added, ...removed];
 
   if (deltaNames.length === 0) {
-    return { highImpact: false, entityDelta: { added: [], removed: [] }, entries: [] };
+    return { highImpact: false, entityDelta: { added: [], removed: [] }, entries: [], staleDerivatives };
   }
 
   const entries: ImpactEntry[] = [];
@@ -225,7 +273,7 @@ export function computeImpactAnalysis(input: ImpactAnalysisInput): ImpactAnalysi
     entries.push({ chapter, reasons });
   }
 
-  return { highImpact: true, entityDelta: { added, removed }, entries };
+  return { highImpact: true, entityDelta: { added, removed }, entries, staleDerivatives };
 }
 
 // ── 未处理清单边车（书级，无章前缀——结构操作不跟走） ──────────────────
@@ -236,6 +284,8 @@ export interface ImpactNotice {
   readonly highImpact: boolean;
   readonly entityDelta: ImpactEntityDelta;
   readonly entries: ReadonlyArray<ImpactEntry>;
+  /** R104 批二/1807 号：精确档过期派生物（重审/重同步后自动消项的依据）。 */
+  readonly staleDerivatives: ReadonlyArray<ImpactStaleDerivative>;
 }
 
 export interface ImpactNoticeFile {
@@ -275,6 +325,7 @@ export function parseImpactNoticesFile(text: string): ImpactNoticeFile {
             : [],
         },
         entries: Array.isArray(record.entries) ? record.entries : [],
+        staleDerivatives: Array.isArray(record.staleDerivatives) ? record.staleDerivatives : [],
       });
     }
     return { version: 1, notices };

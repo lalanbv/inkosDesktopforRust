@@ -17,7 +17,8 @@
       "kind",
       "payoffTiming",
       "paysOffInArc",
-      "promoted"
+      "promoted",
+      "sourceFingerprint"
     ],
     "never": [
       "statusRaw"
@@ -156,6 +157,13 @@
           "null"
         ]
       },
+      "sourceFingerprint": {
+        "description": "R104 批二/1807 号：精确档来源指纹（写入/推进当时来源章 contentFingerprint；\n存量无键兼容=落回启发档）。",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "startChapter": {
         "format": "uint32",
         "minimum": 0,
@@ -192,7 +200,8 @@
     "kind",
     "payoffTiming",
     "paysOffInArc",
-    "promoted"
+    "promoted",
+    "sourceFingerprint"
   ],
   "probeMaximalKeys": [
     "advancedCount",
@@ -207,6 +216,7 @@
     "payoffTiming",
     "paysOffInArc",
     "promoted",
+    "sourceFingerprint",
     "startChapter",
     "status",
     "type"
