@@ -642,6 +642,17 @@ pub fn try_acquire_app_lock(lock_path: &std::path::Path) -> std::io::Result<std:
         .open(lock_path)
 }
 
+/// 锁获取失败是否为「他实例持锁」的真冲突（1804 号复审拆分）。
+///
+/// flock(LOCK_EX|LOCK_NB) 被占返回 EWOULDBLOCK/EAGAIN——Rust 映射
+/// [`std::io::ErrorKind::WouldBlock`]，这是**唯一**的冲突信号；其余
+/// （NotFound/PermissionDenied/磁盘满等 open 面失败）都是「守卫自身不可用」，
+/// 调用方必须降级继续而非当作双实例拒启——否则 app_data 不可写会把启动
+/// 静默打死在误导性的「已有实例在运行」上。
+pub fn is_lock_conflict(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::WouldBlock
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,7 +705,13 @@ mod tests {
 
         let first = try_acquire_app_lock(&lock_path).expect("首个获取应成功");
         let second = try_acquire_app_lock(&lock_path);
-        assert!(second.is_err(), "持锁期间第二次获取必须被拒（独占语义）");
+        let second_err = second.expect_err("持锁期间第二次获取必须被拒（独占语义）");
+        // 1804 号：拒绝面必须被分类为「真冲突」（WouldBlock）——调用方按此
+        // 分支决定退出；误分类会让 open 面失败同样打死启动。
+        assert!(
+            is_lock_conflict(&second_err),
+            "被占拒绝面应是冲突（WouldBlock），实际 {second_err}"
+        );
         // 拒绝面是「被占」而非打开失败：文件必须已存在（首获即建）。
         assert!(lock_path.is_file(), "锁文件应由首次获取创建");
 
@@ -712,6 +729,30 @@ mod tests {
         assert!(
             reacquired.is_some(),
             "释放后应可再次获取（fork→exec 窗口 1s 内必散）"
+        );
+    }
+
+    /// 1804 号：open 面失败（父目录不存在→NotFound）**不是**冲突——调用方
+    /// 对非 WouldBlock 错误必须降级继续而非当作双实例拒启。钉分类语义防
+    /// 「守卫不可用=启动被静默打死」回归。
+    #[test]
+    fn lock_open_failure_is_not_a_conflict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir
+            .path()
+            .join("no-such-subdir")
+            .join("single-instance.lock");
+        let err =
+            try_acquire_app_lock(&missing).expect_err("父目录不存在时获取必须失败（NotFound）");
+        assert!(
+            !is_lock_conflict(&err),
+            "open 面失败不是冲突（不应触发退出分支），实际 {err}"
+        );
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::NotFound,
+            "失败面应是 NotFound（open 面），实际 {:?}",
+            err.kind()
         );
     }
 

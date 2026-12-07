@@ -456,4 +456,41 @@ mod tests {
             120
         );
     }
+
+    /// 1804 号：`build_app_window` 全 builder 链活体（mock 运行时）——三类
+    /// 处理器挂载 + Overlay/hiddenTitle 新字段经 `WindowSpec` 真实流过建窗
+    /// 路径产出可用窗口（1803 起声明式窗口已删，这是主窗唯一的创建路径）。
+    /// mock 运行时无 wry 面，验证的是 builder 链不 panic、窗口注册与规格面
+    /// 透传；平台视觉字段由 wry 在真壳消费（1803 已由真壳 stderr 消除
+    /// already-exists 报错佐证走通）。
+    #[test]
+    fn build_app_window_on_mock_runtime_applies_main_spec() {
+        use tauri::Manager;
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock app");
+        let handle = app.handle().clone();
+        let window = build_app_window(
+            &handle,
+            WindowSpec {
+                label: "main",
+                url: WebviewUrl::App("index.html".into()),
+                title: "inkosDesktop".into(),
+                width: 1280.0,
+                height: 800.0,
+                min_size: None,
+                policy: WindowPolicy::Main,
+                title_bar_style: tauri::TitleBarStyle::Overlay,
+                hidden_title: true,
+            },
+        )
+        .expect("主窗规格经全 builder 链应建窗成功");
+        assert_eq!(window.label(), "main");
+        // mock 运行时不实现标题查询（title() 返回 Err）——标题透传由
+        // builder API 编译期强制（title(spec.title)），此处不重复断言。
+        assert!(
+            handle.get_webview_window("main").is_some(),
+            "窗口须已注册进 app（后续 get_webview_window(\"main\") 消费面可达）"
+        );
+    }
 }

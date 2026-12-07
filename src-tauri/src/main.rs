@@ -475,13 +475,23 @@ fn main() {
                     Ok(lock_file) => {
                         app.manage(InstanceLockState(lock_file));
                     }
-                    Err(e) => {
+                    // 1804 号复审拆分：真冲突（WouldBlock=他实例持锁）才退出；
+                    // 其余（权限/路径/磁盘等 open 面失败）=守卫自身不可用——
+                    // 降级继续（single-instance 插件路径仍在），不得把
+                    // app_data 不可写误判成「已有实例在运行」而静默拒启。
+                    Err(e) if inkos_desktop::lifecycle::is_lock_conflict(&e) => {
                         tracing::warn!(
                             "已有 inkosDesktop 实例在运行（锁 {} 被占: {e}），本实例退出",
                             lock_path.display()
                         );
                         eprintln!("[main] 已有 inkosDesktop 实例在运行（锁被占: {e}），本实例退出");
                         std::process::exit(0);
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            "单实例 flock 守卫不可用（{e:#}），降级继续启动（后备=single-instance 插件）"
+                        );
+                        eprintln!("[main] 单实例 flock 守卫不可用（{e:#}），降级继续启动");
                     }
                 }
             }
