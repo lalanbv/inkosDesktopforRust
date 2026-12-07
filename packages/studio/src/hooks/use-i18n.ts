@@ -618,6 +618,11 @@ const strings = {
   "impact.acknowledge": { zh: "已知悉", en: "Acknowledge" },
   "impact.acknowledgeAll": { zh: "全部已知悉", en: "Acknowledge all" },
   "impact.supersededApproved": { zh: "已被替换的定稿", en: "Superseded final" },
+  // R104 批三/1808 号：确认卡标题分场景（保存/仅过期/恢复）+ 过期派生物段。
+  "impact.previewTitleRestore": { zh: "恢复此版本将影响以下内容，确认恢复？", en: "Restoring this version affects the following. Restore anyway?" },
+  "impact.staleOnlyTitle": { zh: "正文已改动，以下派生记录已过期", en: "The text changed; these derived records are now stale" },
+  "impact.staleTitle": { zh: "以下派生记录基于旧稿，已过期（重审通过或状态重同步后自动消除）", en: "These derived records are based on the old text and are stale (cleared after re-approval or resync)" },
+  "impact.kindRoster": { zh: "名册", en: "Roster" },
 
   // Daemon Control
   "daemon.title": { zh: "守护进程控制", en: "Daemon Control" },

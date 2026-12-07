@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import {
   acknowledgeImpactNotices,
   computeImpactAnalysis,
@@ -10,6 +11,8 @@ import {
   parseImpactNoticesFile,
   type ImpactAnalysisInput,
 } from "../utils/impact-analysis.js";
+import { computeChapterImpactPreview, recordChapterImpact } from "../interaction/edit-controller.js";
+import { contentFingerprint } from "../state/chapter-structure.js";
 
 const goldenRoot = join(fileURLToPath(new URL(".", import.meta.url)), "golden");
 const vectors = JSON.parse(readFileSync(join(goldenRoot, "impact-vectors.json"), "utf-8")) as {
@@ -131,5 +134,109 @@ describe("impact review-round fixes（1806 审查轮）", () => {
     const { file: next, acknowledged } = acknowledgeImpactNotices(file, 3);
     expect(acknowledged).toBe(1);
     expect(next.notices.map((item) => item.sourceChapter)).toEqual([8]);
+  });
+});
+
+// ── R104 批三/1808 号：preview 组装面（差集空不吞 stale）───────────────
+// 批二时 computeChapterImpactPreview 在差集空时早退返回 null——纯润色一字
+// 之变的过期派生物被吞（只活在纯函数 golden 向量里）；变异（恢复差集空
+// 早退）由「纯润色不再吞过期派生物」恰目标咬住。
+describe("computeChapterImpactPreview 组装面（R104 批三/1808）", () => {
+  function writeBook(root: string, fingerprint: string): void {
+    mkdirSync(join(root, "chapters"), { recursive: true });
+    mkdirSync(join(root, "story", "state"), { recursive: true });
+    writeFileSync(join(root, "chapters", "0002_云涌.md"), "# 第2章 云涌\n\n少年握紧了拳。");
+    writeFileSync(
+      join(root, "story", "entity_roster.md"),
+      "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 少年\n- aliases:\n- kind: character\n- registeredAt: 1\n\n## entity-2\n- name: 少女\n- aliases:\n- kind: character\n- registeredAt: 2\n",
+    );
+    writeFileSync(
+      join(root, "story", "state", "manifest.json"),
+      // manifest/current 双 0：Rust 读取面 bootstrap 快路径要求 lastApplied ==
+      // 章文件连续前缀（夹具只有章 2 → 0），两腿夹具保持同形（同 json 串）。
+      JSON.stringify({ schemaVersion: 2, language: "zh", lastAppliedChapter: 0, projectionVersion: 1, migrationWarnings: [] }),
+    );
+    writeFileSync(
+      join(root, "story", "state", "current_state.json"),
+      JSON.stringify({
+        chapter: 0,
+        facts: [{
+          subject: "少年", predicate: "持有", object: "玉佩",
+          validFromChapter: 1, validUntilChapter: null, sourceChapter: 2,
+          sourceFingerprint: fingerprint,
+        }],
+      }),
+    );
+    writeFileSync(join(root, "story", "state", "hooks.json"), JSON.stringify({ hooks: [] }));
+    writeFileSync(join(root, "story", "state", "chapter_summaries.json"), JSON.stringify({ rows: [] }));
+  }
+
+  it("纯润色一字之变不再吞过期派生物", async () => {
+    const root = mkdtempSync(join(tmpdir(), "inkos-impact-preview-stale-"));
+    try {
+      writeBook(root, "aaaaaaaaaaaaaaaa");
+      const newContent = "# 第2章 云涌\n\n少年攥紧了拳。";
+      const result = await computeChapterImpactPreview(root, 2, "# 第2章 云涌\n\n少年握紧了拳。", newContent, []);
+      // 期望硬编码（1806 断言自证陷阱纪律）：差集空但精确档非空——组装面
+      // 必须把 stale 送出（返回非 null）。
+      expect(result).not.toBeNull();
+      expect(result?.highImpact).toBe(false);
+      expect(result?.entries).toEqual([]);
+      expect(result?.entityDelta).toEqual({ added: [], removed: [] });
+      expect(result?.staleDerivatives).toEqual([
+        { kind: "fact", identity: "少年 持有 玉佩", sourceChapter: 2 },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("指纹相同（已重结算）维持零条目放行", async () => {
+    const root = mkdtempSync(join(tmpdir(), "inkos-impact-preview-fresh-"));
+    try {
+      const newContent = "# 第2章 云涌\n\n少年攥紧了拳。";
+      writeBook(root, contentFingerprint(newContent));
+      const result = await computeChapterImpactPreview(root, 2, "# 第2章 云涌\n\n少年握紧了拳。", newContent, []);
+      expect(result).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("差集非空路径不回归（高影响照常带 stale）", async () => {
+    const root = mkdtempSync(join(tmpdir(), "inkos-impact-preview-delta-"));
+    try {
+      writeBook(root, "aaaaaaaaaaaaaaaa");
+      const result = await computeChapterImpactPreview(
+        root, 2, "# 第2章 云涌\n\n少年握紧了拳。", "# 第2章 云涌\n\n少女握紧了拳。", [],
+      );
+      expect(result?.highImpact).toBe(true);
+      expect(result?.entityDelta).toEqual({ added: ["少女"], removed: ["少年"] });
+      // 来源章=被改章的过期事实照常随高影响结果携带。
+      expect(result?.staleDerivatives).toEqual([
+        { kind: "fact", identity: "少年 持有 玉佩", sourceChapter: 2 },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("recordChapterImpact 差集空+stale 非空同样落未处理清单", async () => {
+    const root = mkdtempSync(join(tmpdir(), "inkos-impact-record-stale-"));
+    try {
+      writeBook(root, "aaaaaaaaaaaaaaaa");
+      await recordChapterImpact(root, 2, "# 第2章 云涌\n\n少年握紧了拳。", "# 第2章 云涌\n\n少年攥紧了拳。", []);
+      const raw = readFileSync(join(root, "story", "runtime", "impact-notices.json"), "utf-8");
+      const file = parseImpactNoticesFile(raw);
+      expect(file.notices).toHaveLength(1);
+      expect(file.notices[0]?.sourceChapter).toBe(2);
+      // 纯润色落账条目 highImpact=false（批二形态早退根本不落账——变异面）。
+      expect(file.notices[0]?.highImpact).toBe(false);
+      expect(file.notices[0]?.staleDerivatives).toEqual([
+        { kind: "fact", identity: "少年 持有 玉佩", sourceChapter: 2 },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

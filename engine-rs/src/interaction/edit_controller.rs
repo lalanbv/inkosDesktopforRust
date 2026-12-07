@@ -646,8 +646,11 @@ async fn read_book_text(root: &Path, relative: &str) -> String {
 }
 
 /// 读盘上五类依据 + 对差集实体逐下游章正文命中注入检索面 → 影响清单计算
-/// （预览端点与入口拦截共用；差集空=纯润色时只读名册一个文件即返回 None，
-/// 零 I/O 快路径）。对齐 TS `computeChapterImpactPreview`。
+/// （预览端点与入口拦截共用）。R104 批三/1808 号：精确档指纹表组装提到
+/// 差集判定之前——批二时差集空早退返回 None，纯润色一字之变的过期派生物
+/// 被吞（只活在纯函数 golden 向量里，到不了 UI/拦截面）；差集空时只读
+/// 名册+信息差+结构化状态指纹面（不扫下游章正文——那是差集驱动的面），
+/// 无过期派生物才维持零条目放行。对齐 TS `computeChapterImpactPreview`。
 pub async fn compute_chapter_impact_preview(
     root: &Path,
     chapter_number: i64,
@@ -677,8 +680,99 @@ pub async fn compute_chapter_impact_preview(
         .filter(|n| !new_hits.contains(n))
         .cloned()
         .collect();
+    // 原始 InfoGapEntry（含 sourceFingerprint）保留到 info_gaps_raw 供精确档指纹表。
+    let info_gaps_raw: Vec<crate::utils::info_gap_ledger::InfoGapEntry> =
+        crate::utils::info_gap_ledger::parse_info_gaps_markdown(
+            &read_book_text(root, "story/info_gaps.md").await,
+        );
+    let info_gaps: Vec<crate::utils::impact_analysis::ImpactInfoGapRef> = info_gaps_raw
+        .iter()
+        .map(|gap| crate::utils::impact_analysis::ImpactInfoGapRef {
+            id: gap.id.clone(),
+            registered_at: gap.registered_at,
+            keywords: gap.keywords.clone(),
+        })
+        .collect();
+
+    // 精确档（R104 批二/1807 号）：派生记录指纹表——结构化状态真源优先
+    // （story/state/*.json；缺失时落回启发档）。指纹失配基准=新稿指纹。
+    let mut derivatives: Vec<crate::utils::impact_analysis::ImpactDerivativeRef> = Vec::new();
+    if let Ok(snapshot) = crate::state::runtime_state_store::load_runtime_state_snapshot(
+        &crate::state::store::FsStateStore,
+        &root.to_string_lossy(),
+    )
+    .await
+    {
+        for fact in &snapshot.current_state.facts {
+            derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
+                kind: crate::utils::impact_analysis::ImpactDerivativeKind::Fact,
+                source_chapter: i64::from(fact.source_chapter),
+                source_fingerprint: fact.source_fingerprint.clone(),
+                identity: format!("{} {} {}", fact.subject, fact.predicate, fact.object),
+            });
+        }
+        for hook in &snapshot.hooks.hooks {
+            derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
+                kind: crate::utils::impact_analysis::ImpactDerivativeKind::Hook,
+                source_chapter: if hook.last_advanced_chapter > 0 {
+                    i64::from(hook.last_advanced_chapter)
+                } else {
+                    i64::from(hook.start_chapter)
+                },
+                source_fingerprint: hook.source_fingerprint.clone(),
+                identity: hook.hook_id.clone(),
+            });
+        }
+        for row in &snapshot.chapter_summaries.rows {
+            derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
+                kind: crate::utils::impact_analysis::ImpactDerivativeKind::Summary,
+                source_chapter: i64::from(row.chapter),
+                source_fingerprint: row.source_fingerprint.clone(),
+                identity: row.chapter.to_string(),
+            });
+        }
+    }
+    for gap in &info_gaps_raw {
+        derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
+            kind: crate::utils::impact_analysis::ImpactDerivativeKind::InfoGap,
+            source_chapter: gap.registered_at,
+            source_fingerprint: gap.source_fingerprint.clone(),
+            identity: gap.id.clone(),
+        });
+    }
+    for entity in &roster_entities {
+        derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
+            kind: crate::utils::impact_analysis::ImpactDerivativeKind::Roster,
+            source_chapter: entity.registered_at,
+            source_fingerprint: entity.source_fingerprint.clone(),
+            identity: entity.name.clone(),
+        });
+    }
+
     if added.is_empty() && removed.is_empty() {
-        return None;
+        // 纯润色路径：差集门输入面留空（不读 current_state/pending_hooks/
+        // chapter_summaries、不扫下游章正文），只算精确档。
+        let input = crate::utils::impact_analysis::ImpactAnalysisInput {
+            chapter_number,
+            old_content: old_content.to_string(),
+            new_content: new_content.to_string(),
+            entities,
+            facts: Vec::new(),
+            hooks: Vec::new(),
+            info_gaps: Vec::new(),
+            summaries: Vec::new(),
+            search_hits: Vec::new(),
+            derivatives,
+            derivative_current_fingerprint: Some(
+                crate::interaction::chapter_structure::content_fingerprint(new_content),
+            ),
+        };
+        let stale_only = crate::utils::impact_analysis::compute_impact_analysis(&input);
+        return if stale_only.stale_derivatives.is_empty() {
+            None
+        } else {
+            Some(stale_only)
+        };
     }
 
     // 检索命中注入（施工图「检索命中由调用方注入」）：对差集实体逐下游章
@@ -738,19 +832,6 @@ pub async fn compute_chapter_impact_preview(
             last_advanced_chapter: i64::from(hook.last_advanced_chapter),
         })
         .collect();
-    // 原始 InfoGapEntry（含 sourceFingerprint）保留到 info_gaps_raw 供精确档指纹表。
-    let info_gaps_raw: Vec<crate::utils::info_gap_ledger::InfoGapEntry> =
-        crate::utils::info_gap_ledger::parse_info_gaps_markdown(
-            &read_book_text(root, "story/info_gaps.md").await,
-        );
-    let info_gaps: Vec<crate::utils::impact_analysis::ImpactInfoGapRef> = info_gaps_raw
-        .iter()
-        .map(|gap| crate::utils::impact_analysis::ImpactInfoGapRef {
-            id: gap.id.clone(),
-            registered_at: gap.registered_at,
-            keywords: gap.keywords.clone(),
-        })
-        .collect();
     let summaries: Vec<crate::utils::impact_analysis::ImpactSummaryRow> =
         crate::utils::story_markdown::parse_chapter_summaries_markdown(
             &read_book_text(root, "story/chapter_summaries.md").await,
@@ -763,61 +844,6 @@ pub async fn compute_chapter_impact_preview(
             events: summary.events,
         })
         .collect();
-
-    // 精确档（R104 批二/1807 号）：派生记录指纹表——结构化状态真源优先
-    // （story/state/*.json；缺失时落回启发档）。指纹失配基准=新稿指纹。
-    let mut derivatives: Vec<crate::utils::impact_analysis::ImpactDerivativeRef> = Vec::new();
-    if let Ok(snapshot) = crate::state::runtime_state_store::load_runtime_state_snapshot(
-        &crate::state::store::FsStateStore,
-        &root.to_string_lossy(),
-    )
-    .await
-    {
-        for fact in &snapshot.current_state.facts {
-            derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
-                kind: crate::utils::impact_analysis::ImpactDerivativeKind::Fact,
-                source_chapter: i64::from(fact.source_chapter),
-                source_fingerprint: fact.source_fingerprint.clone(),
-                identity: format!("{} {} {}", fact.subject, fact.predicate, fact.object),
-            });
-        }
-        for hook in &snapshot.hooks.hooks {
-            derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
-                kind: crate::utils::impact_analysis::ImpactDerivativeKind::Hook,
-                source_chapter: if hook.last_advanced_chapter > 0 {
-                    i64::from(hook.last_advanced_chapter)
-                } else {
-                    i64::from(hook.start_chapter)
-                },
-                source_fingerprint: hook.source_fingerprint.clone(),
-                identity: hook.hook_id.clone(),
-            });
-        }
-        for row in &snapshot.chapter_summaries.rows {
-            derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
-                kind: crate::utils::impact_analysis::ImpactDerivativeKind::Summary,
-                source_chapter: i64::from(row.chapter),
-                source_fingerprint: row.source_fingerprint.clone(),
-                identity: row.chapter.to_string(),
-            });
-        }
-    }
-    for gap in &info_gaps_raw {
-        derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
-            kind: crate::utils::impact_analysis::ImpactDerivativeKind::InfoGap,
-            source_chapter: gap.registered_at,
-            source_fingerprint: gap.source_fingerprint.clone(),
-            identity: gap.id.clone(),
-        });
-    }
-    for entity in &roster_entities {
-        derivatives.push(crate::utils::impact_analysis::ImpactDerivativeRef {
-            kind: crate::utils::impact_analysis::ImpactDerivativeKind::Roster,
-            source_chapter: entity.registered_at,
-            source_fingerprint: entity.source_fingerprint.clone(),
-            identity: entity.name.clone(),
-        });
-    }
 
     let input = crate::utils::impact_analysis::ImpactAnalysisInput {
         chapter_number,
@@ -839,11 +865,13 @@ pub async fn compute_chapter_impact_preview(
     ))
 }
 
-/// 入口拦截：差集非空（高影响）时把影响清单 upsert 进未处理清单边车
-/// `story/runtime/impact-notices.json`（按被改章覆盖）。chapter-replace
-/// 事务统一拦截 → 人工保存/版本恢复/代理整章替换三入口自动全覆盖；修订/
-/// 重写链在各自回写段另挂。纯润色只读名册一个文件即返回（零 I/O 快路径）。
-/// 审计面 best-effort：清单落盘失败不 fail 保存事务（writing_log 同族）。
+/// 入口拦截：差集非空（高影响）或精确档过期派生物非空时把影响清单 upsert
+/// 进未处理清单边车 `story/runtime/impact-notices.json`（按被改章覆盖）。
+/// chapter-replace 事务统一拦截 → 人工保存/版本恢复/代理整章替换三入口自动
+/// 全覆盖；修订/重写链在各自回写段另挂。R104 批三/1808 号：纯润色一字之变
+/// 的过期派生物（差集空+stale 非空）同样落账——approve/resync 自动消项才有
+/// 对象，UI 折叠区可见。审计面 best-effort：清单落盘失败不 fail 保存事务
+/// （writing_log 同族）。对齐 TS `recordChapterImpact`。
 pub(crate) async fn record_chapter_impact(
     root: &Path,
     chapter_number: i64,
@@ -859,7 +887,7 @@ pub(crate) async fn record_chapter_impact(
         else {
             return Ok(());
         };
-        if !analysis.high_impact {
+        if !analysis.high_impact && analysis.stale_derivatives.is_empty() {
             return Ok(());
         }
         let notices_raw = read_book_text(root, "story/runtime/impact-notices.json").await;

@@ -4043,8 +4043,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({
         ok: true,
         chapterNumber: num,
-        // 差集空（纯润色）时派生零条目形态（第零道门：确认框不出现）。
-        result: analysis ?? { highImpact: false, entityDelta: { added: [], removed: [] }, entries: [] },
+        // 差集空且无过期派生物时派生零条目形态（第零道门：确认框不出现）。
+        // R104 批三/1808 号：兜底补 staleDerivatives 空表——正常结果恒带此键
+        // （computeImpactAnalysis 全量返回），Rust 腿 serde 默认对象同带空表，
+        // 两腿纯润色响应键面一致。
+        result: analysis ?? { highImpact: false, entityDelta: { added: [], removed: [] }, entries: [], staleDerivatives: [] },
       });
     } catch (e) {
       return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);

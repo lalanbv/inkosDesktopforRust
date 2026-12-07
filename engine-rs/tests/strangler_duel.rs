@@ -8696,7 +8696,136 @@ async fn impact_preview_duel() {
         );
     }
 
+    // ── R104 批三/1808 号：精确档端到端（组装面差集空不吞 stale）──────
+    // 夹具结构化状态（两树 story/state/ 四件；sourceChapter=2 的三类派生
+    // 记录，指纹为占位 16-hex=失配侧；名册/信息差的 md 行无指纹=不参与）。
+    // manifest/current 双 0：Rust 读取面 bootstrap 的快路径要求 manifest
+    // lastApplied == 章文件连续前缀（夹具章集 {2,4,5} 缺 1 → 前缀 0），不满足
+    // 会走慢路径以 md 重算 manifest 压回 0 → current.chapter 超前校验红
+    // （788/790 既有语义；TS 腿四件齐直接读不重算=两腿在此口径分叉）。双 0
+    // 让快慢路径都收敛到 Ok，且 facts.sourceChapter=2 的精确档参与不受影响。
+    let manifest = r#"{"schemaVersion":2,"language":"zh","lastAppliedChapter":0,"projectionVersion":1,"migrationWarnings":[]}"#;
+    let state_current = r#"{"chapter":0,"facts":[{"subject":"少女","predicate":"持有","object":"玉佩","validFromChapter":4,"validUntilChapter":null,"sourceChapter":2,"sourceFingerprint":"aaaaaaaaaaaaaaaa"}]}"#;
+    let state_hooks = r#"{"hooks":[{"hookId":"hook-stale","startChapter":2,"type":"promise","status":"open","lastAdvancedChapter":2,"expectedPayoff":"玉佩来历","notes":"","sourceFingerprint":"bbbbbbbbbbbbbbbb"}]}"#;
+    let state_summaries = r#"{"rows":[{"chapter":2,"title":"云涌","characters":"少年","events":"握紧了拳","stateChanges":"","hookActivity":"","mood":"","chapterType":"","sourceFingerprint":"cccccccccccccccc"}]}"#;
+    let stale_chapter = "# 第2章 云涌\n\n云海翻涌不息，少女攥紧了拳。";
+    for tree in [
+        root.join("books").join("b1"),
+        root.join("works").join("b1").join("source"),
+    ] {
+        let state_dir = tree.join("story").join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(state_dir.join("current_state.json"), state_current).unwrap();
+        std::fs::write(state_dir.join("hooks.json"), state_hooks).unwrap();
+        std::fs::write(state_dir.join("chapter_summaries.json"), state_summaries).unwrap();
+    }
+
+    // 场景一（改一字失配）：入口拦截 PUT 后盘上章 2 已是「少女握紧了拳」
+    // 版，新稿取其改一字（握→攥），实体差集空（少女仍在、少年未入）但三类
+    // 指纹失配 → result 非 null、highImpact=false、差集门零条目、stale 三条
+    // 按 kind 固定序（fact→hook→summary）两腿全等。批二时组装面差集空早退
+    // 返回 null——此断言在旧形态必红。
+    let stale_body = serde_json::json!({ "content": stale_chapter }).to_string();
+    let mut stale_results = std::collections::BTreeMap::new();
+    let mut fresh_results = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/impact-preview",
+            Some(stale_body.as_str()),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 纯润色预览失败：{body}");
+        let result = body["result"]
+            .as_object()
+            .expect("{leg} 纯润色有过期派生物时 result 非 null（组装面不吞 stale）");
+        assert_eq!(result["highImpact"], false, "{leg} 纯润色非高影响");
+        assert_eq!(
+            result["entityDelta"]["added"].as_array().map(Vec::len),
+            Some(0),
+            "{leg} 差集空"
+        );
+        assert_eq!(
+            result["entries"].as_array().map(Vec::len),
+            Some(0),
+            "{leg} 差集门零条目"
+        );
+        let stale = result["staleDerivatives"]
+            .as_array()
+            .expect("{leg} stale 数组在场");
+        assert_eq!(stale.len(), 3, "{leg} 过期派生物三类：{stale:?}");
+        assert_eq!(stale[0]["kind"], "fact", "{leg} kind 序 fact 先");
+        assert_eq!(stale[0]["identity"], "少女 持有 玉佩", "{leg} fact 身份");
+        assert_eq!(stale[0]["sourceChapter"], 2, "{leg} fact 来源章");
+        assert_eq!(stale[1]["kind"], "hook", "{leg} kind 序 hook 次");
+        assert_eq!(stale[1]["identity"], "hook-stale", "{leg} hook 身份");
+        assert_eq!(stale[2]["kind"], "summary", "{leg} kind 序 summary 后");
+        assert_eq!(stale[2]["identity"], "2", "{leg} summary 身份");
+        stale_results.insert(leg.to_string(), body["result"].clone());
+    }
+    assert_eq!(
+        stale_results["rust"], stale_results["ts"],
+        "两腿精确档 result 全等"
+    );
+
+    // 场景二（指纹相同恒空）：三类指纹重写为新稿真实指纹（contentFingerprint
+    // =sha256 前 16 hex，两腿同算法）→ 差集空+stale 空 → result=null 两腿同
+    // （已重结算的派生物不参与；纯保存维持零条目放行不弹卡）。
+    let fresh_fp: String = {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(stale_chapter.as_bytes()))[..16].to_string()
+    };
+    let state_current_fresh = format!(
+        r#"{{"chapter":0,"facts":[{{"subject":"少女","predicate":"持有","object":"玉佩","validFromChapter":4,"validUntilChapter":null,"sourceChapter":2,"sourceFingerprint":"{fresh_fp}"}}]}}"#
+    );
+    let state_hooks_fresh = format!(
+        r#"{{"hooks":[{{"hookId":"hook-stale","startChapter":2,"type":"promise","status":"open","lastAdvancedChapter":2,"expectedPayoff":"玉佩来历","notes":"","sourceFingerprint":"{fresh_fp}"}}]}}"#
+    );
+    let state_summaries_fresh = format!(
+        r#"{{"rows":[{{"chapter":2,"title":"云涌","characters":"少年","events":"握紧了拳","stateChanges":"","hookActivity":"","mood":"","chapterType":"","sourceFingerprint":"{fresh_fp}"}}]}}"#
+    );
+    for tree in [
+        root.join("books").join("b1"),
+        root.join("works").join("b1").join("source"),
+    ] {
+        let state_dir = tree.join("story").join("state");
+        std::fs::write(state_dir.join("current_state.json"), &state_current_fresh).unwrap();
+        std::fs::write(state_dir.join("hooks.json"), &state_hooks_fresh).unwrap();
+        std::fs::write(
+            state_dir.join("chapter_summaries.json"),
+            &state_summaries_fresh,
+        )
+        .unwrap();
+    }
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/impact-preview",
+            Some(stale_body.as_str()),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 同指纹预览失败：{body}");
+        // 两腿路由层对零条目放行都派生空对象形态（非 null）；键面一致（含
+        // staleDerivatives 空表）且恒零过期——纯保存不弹卡。
+        assert_eq!(body["result"]["highImpact"], false, "{leg} 同指纹非高影响");
+        assert_eq!(
+            body["result"]["staleDerivatives"].as_array().map(Vec::len),
+            Some(0),
+            "{leg} 指纹相同时零过期派生物: {body}"
+        );
+        fresh_results.insert(leg.to_string(), body["result"].clone());
+    }
+    assert_eq!(
+        fresh_results["rust"], fresh_results["ts"],
+        "两腿零条目放行形态全等（含 staleDerivatives 空表键面）"
+    );
+
     eprintln!(
-        "1805 影响清单对跑：预览五类两腿 result 全等；保存落未处理清单同构；已知悉消项两腿同构"
+        "1805 影响清单对跑：预览五类两腿 result 全等；保存落未处理清单同构；已知悉消项两腿同构；1808 精确档端到端：改一字失配 stale 三条两腿全等、指纹相同恒空 result=null"
     );
 }

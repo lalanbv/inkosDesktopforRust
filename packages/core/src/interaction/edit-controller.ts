@@ -496,8 +496,11 @@ function replaceChapterTargetText(content: string, targetText: string, replaceme
 
 /**
  * 读盘上五类依据 + 对差集实体逐下游章正文命中注入检索面 → 影响清单计算
- * （预览端点与入口拦截共用；差集空=纯润色时只读名册一个文件即返回 null，
- * 零 I/O 快路径）。
+ * （预览端点与入口拦截共用）。R104 批三/1808 号：精确档指纹表组装提到
+ * 差集判定之前——批二时差集空早退返回 null，纯润色一字之变的过期派生物
+ * 被吞（只活在纯函数 golden 向量里，到不了 UI/拦截面）；差集空时只读
+ * 名册+信息差+结构化状态指纹面（不扫下游章正文——那是差集驱动的面），
+ * 无过期派生物才维持零条目放行。
  */
 export async function computeChapterImpactPreview(
   root: string,
@@ -518,30 +521,7 @@ export async function computeChapterImpactPreview(
   const newHits = entityHitNames(newContent, entities);
   const added = newHits.filter((name) => !oldHits.includes(name));
   const removed = oldHits.filter((name) => !newHits.includes(name));
-  if (added.length === 0 && removed.length === 0) return null;
-
-  // 检索命中注入（施工图「检索命中由调用方注入」）：对差集实体逐下游章
-  // 正文做字面命中。
-  const searchHits: ImpactSearchHit[] = [];
-  const chapterFiles = await readdir(join(root, "chapters")).catch(() => [] as string[]);
-  for (const row of index) {
-    if (row.number <= chapterNumber) continue;
-    const match = findChapterFileByNumber(chapterFiles, row.number);
-    if (!match) continue;
-    let text: string;
-    try {
-      text = await readFile(join(root, "chapters", match), "utf-8");
-    } catch {
-      continue;
-    }
-    const matches = [...added, ...removed].filter((name) => text.includes(name));
-    if (matches.length > 0) searchHits.push({ chapter: row.number, matches });
-  }
-
-  const facts = parseCurrentStateFacts(await readText("story", "current_state.md"), chapterNumber);
-  const hooks = parsePendingHooksMarkdown(await readText("story", "pending_hooks.md"));
   const infoGaps = parseInfoGapsMarkdown(await readText("story", "info_gaps.md"));
-  const summaries = parseChapterSummariesMarkdown(await readText("story", "chapter_summaries.md"));
 
   // 精确档（R104 批二/1807 号）：派生记录指纹表——结构化状态真源优先
   // （story/state/*.json；缺失时落回 md 投影的解析面，存量记录无指纹=不参与
@@ -594,6 +574,47 @@ export async function computeChapterImpactPreview(
     });
   }
 
+  if (added.length === 0 && removed.length === 0) {
+    // 纯润色路径：差集门输入面留空（不读 current_state/pending_hooks/
+    // chapter_summaries 四件、不扫下游章正文），只算精确档。
+    const staleOnly = computeImpactAnalysis({
+      chapterNumber,
+      oldContent,
+      newContent,
+      entities,
+      facts: [],
+      hooks: [],
+      infoGaps: [],
+      summaries: [],
+      searchHits: [],
+      derivatives,
+      derivativeCurrentFingerprint: contentFingerprint(newContent),
+    });
+    return staleOnly.staleDerivatives.length > 0 ? staleOnly : null;
+  }
+
+  // 检索命中注入（施工图「检索命中由调用方注入」）：对差集实体逐下游章
+  // 正文做字面命中。
+  const searchHits: ImpactSearchHit[] = [];
+  const chapterFiles = await readdir(join(root, "chapters")).catch(() => [] as string[]);
+  for (const row of index) {
+    if (row.number <= chapterNumber) continue;
+    const match = findChapterFileByNumber(chapterFiles, row.number);
+    if (!match) continue;
+    let text: string;
+    try {
+      text = await readFile(join(root, "chapters", match), "utf-8");
+    } catch {
+      continue;
+    }
+    const matches = [...added, ...removed].filter((name) => text.includes(name));
+    if (matches.length > 0) searchHits.push({ chapter: row.number, matches });
+  }
+
+  const facts = parseCurrentStateFacts(await readText("story", "current_state.md"), chapterNumber);
+  const hooks = parsePendingHooksMarkdown(await readText("story", "pending_hooks.md"));
+  const summaries = parseChapterSummariesMarkdown(await readText("story", "chapter_summaries.md"));
+
   return computeImpactAnalysis({
     chapterNumber,
     oldContent,
@@ -610,11 +631,13 @@ export async function computeChapterImpactPreview(
 }
 
 /**
- * 入口拦截：差集非空（高影响）时把影响清单 upsert 进未处理清单边车
- * `story/runtime/impact-notices.json`（按被改章覆盖）。chapter-replace
- * 事务统一拦截 → 人工保存/版本恢复/代理整章替换三入口自动全覆盖；
- * 修订/重写链在各自回写段另挂。审计面 best-effort：清单落盘失败不 fail
- * 保存事务（appendWritingLog 同族先例）。
+ * 入口拦截：差集非空（高影响）或精确档过期派生物非空时把影响清单 upsert
+ * 进未处理清单边车 `story/runtime/impact-notices.json`（按被改章覆盖）。
+ * chapter-replace 事务统一拦截 → 人工保存/版本恢复/代理整章替换三入口自动
+ * 全覆盖；修订/重写链在各自回写段另挂。R104 批三/1808 号：纯润色一字之变
+ * 的过期派生物（差集空+stale 非空）同样落账——approve/resync 自动消项才有
+ * 对象，UI 折叠区可见。审计面 best-effort：清单落盘失败不 fail 保存事务
+ * （appendWritingLog 同族先例）。
  */
 export async function recordChapterImpact(
   root: string,
@@ -625,7 +648,8 @@ export async function recordChapterImpact(
 ): Promise<void> {
   try {
     const analysis = await computeChapterImpactPreview(root, chapterNumber, oldContent, newContent, index);
-    if (!analysis?.highImpact) return;
+    if (!analysis) return;
+    if (!analysis.highImpact && analysis.staleDerivatives.length === 0) return;
     const readText = async (...segments: ReadonlyArray<string>): Promise<string> => {
       try {
         return await readFile(join(root, ...segments), "utf-8");

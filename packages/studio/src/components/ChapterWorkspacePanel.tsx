@@ -53,6 +53,15 @@ const IMPACT_REASON_KEYS: Record<string, StringKey> = {
   "search-hit": "impact.reasonSearchHit",
 };
 
+// R104 批三/1808 号：过期派生物 kind → i18n 键（与 ChapterReader 同表）。
+const IMPACT_KIND_KEYS: Record<string, StringKey> = {
+  fact: "impact.reasonFact",
+  hook: "impact.reasonHook",
+  summary: "impact.reasonSummary",
+  "info-gap": "impact.reasonInfoGap",
+  roster: "impact.kindRoster",
+};
+
 interface ImpactNoticeItem {
   readonly sourceChapter: number;
   readonly createdAt?: string;
@@ -61,6 +70,12 @@ interface ImpactNoticeItem {
     readonly chapter: number;
     readonly reasons?: ReadonlyArray<{ readonly code?: string; readonly evidence?: string }>;
   }>;
+  // R104 批三/1808 号：精确档过期派生物。
+  readonly staleDerivatives?: ReadonlyArray<{
+    readonly kind?: string;
+    readonly identity?: string;
+    readonly sourceChapter?: number;
+  }>;
 }
 
 interface ImpactPreviewShape {
@@ -68,6 +83,11 @@ interface ImpactPreviewShape {
   readonly entries?: ReadonlyArray<{
     readonly chapter: number;
     readonly reasons?: ReadonlyArray<{ readonly code?: string; readonly evidence?: string }>;
+  }>;
+  readonly staleDerivatives?: ReadonlyArray<{
+    readonly kind?: string;
+    readonly identity?: string;
+    readonly sourceChapter?: number;
   }>;
 }
 
@@ -289,7 +309,10 @@ export function ChapterWorkspacePanel({
         const candidate = (res as { result?: unknown } | null)?.result;
         if (candidate && typeof candidate === "object") {
           const result = candidate as ImpactPreviewShape & { highImpact?: unknown };
-          if (result.highImpact === true) setRestoreImpact(result);
+          // R104 批三/1808 号：高影响或有过期派生物（恢复旧稿同样使来源章
+          // 指纹失配）都在确认框上方展示清单——与保存入口同语义。
+          const staleCount = Array.isArray(result.staleDerivatives) ? result.staleDerivatives.length : 0;
+          if (result.highImpact === true || staleCount > 0) setRestoreImpact(result);
         }
       } catch {
         // best-effort。
@@ -550,13 +573,15 @@ export function ChapterWorkspacePanel({
         </div>
       )}
 
-      {/* R104 批一/1805 号：恢复前影响清单（确认框展示期可见）。 */}
+      {/* R104 批一/1805 号：恢复前影响清单（确认框展示期可见）。R104 批三/
+       * 1808 号：标题分场景词条——复用保存词条「确认保存？」对恢复动作语义
+       * 略歪（1806 走查备案）。 */}
       {pendingRestore !== null && restoreImpact && (
         <div
           data-testid="restore-impact-card"
           className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs space-y-2"
         >
-          <div className="font-medium text-amber-600 dark:text-amber-400">{t("impact.previewTitle")}</div>
+          <div className="font-medium text-amber-600 dark:text-amber-400">{t("impact.previewTitleRestore")}</div>
           <ul className="space-y-1">
             {(restoreImpact.entries ?? []).map((entry) => (
               <li key={entry.chapter} className="text-muted-foreground">
@@ -569,6 +594,24 @@ export function ChapterWorkspacePanel({
               </li>
             ))}
           </ul>
+          {(restoreImpact.staleDerivatives?.length ?? 0) > 0 && (
+            <div className="space-y-1" data-testid="restore-impact-stale-list">
+              <div className="font-medium text-amber-600 dark:text-amber-400">
+                {t("impact.staleTitle")}
+              </div>
+              <ul className="space-y-1">
+                {(restoreImpact.staleDerivatives ?? []).map((derivative, index) => (
+                  <li
+                    key={`${derivative.kind ?? "unknown"}-${derivative.identity ?? index}`}
+                    className="text-muted-foreground"
+                  >
+                    {t(IMPACT_KIND_KEYS[derivative.kind ?? ""] ?? "impact.kindRoster")}
+                    {derivative.identity ? `：${derivative.identity}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 
@@ -592,6 +635,19 @@ export function ChapterWorkspacePanel({
                       }).join("；")}
                     </div>
                   ))}
+                  {/* R104 批三/1808 号：过期派生物呈现（纯润色一字之变也会
+                   * 落此类条目；重审通过/状态重同步自动消项）。 */}
+                  {(item.staleDerivatives?.length ?? 0) > 0 && (
+                    <div data-testid="notice-stale-list">
+                      {t("impact.staleTitle")}
+                      {(item.staleDerivatives ?? []).map((derivative, index) => (
+                        <div key={`${derivative.kind ?? "unknown"}-${derivative.identity ?? index}`}>
+                          {t(IMPACT_KIND_KEYS[derivative.kind ?? ""] ?? "impact.kindRoster")}
+                          {derivative.identity ? `：${derivative.identity}` : ""}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"

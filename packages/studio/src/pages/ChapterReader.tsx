@@ -22,6 +22,16 @@ const IMPACT_REASON_KEYS: Record<string, StringKey> = {
   summary: "impact.reasonSummary",
   "search-hit": "impact.reasonSearchHit",
 };
+
+// R104 批三/1808 号：过期派生物 kind → i18n 键（与原因码同命名空间；
+// roster 是名册独有类，复用 reason 家族词条 + 新增 kindRoster）。
+const IMPACT_KIND_KEYS: Record<string, StringKey> = {
+  fact: "impact.reasonFact",
+  hook: "impact.reasonHook",
+  summary: "impact.reasonSummary",
+  "info-gap": "impact.reasonInfoGap",
+  roster: "impact.kindRoster",
+};
 import { useColors } from "../hooks/use-colors";
 import { Skeleton } from "../components/ui/skeleton";
 import { EntityHighlightOverlay, EDITOR_TYPOGRAPHY_CLASS } from "../components/EntityHighlightOverlay";
@@ -123,15 +133,21 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
   const [editContent, setEditContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [splitting, setSplitting] = useState(false);
-  // R104 批一/1805 号：保存前影响预览确认（差集非空=高影响时弹卡；纯润色
-  // 直接保存不出噪声）。响应形态守卫（1802/1803 定律）：任意响应形态派生
-  // 零条目，mock 兜底 {} 不再咬穿渲染面。
+  // R104 批一/1805 号：保存前影响预览确认（差集非空=高影响、或精确档过期
+  // 派生物非空时弹卡；纯润色且无过期派生物直接保存不出噪声）。响应形态守卫
+  // （1802/1803 定律）：任意响应形态派生零条目，mock 兜底 {} 不再咬穿渲染面。
   interface ImpactPreviewResult {
     readonly highImpact: boolean;
     readonly entityDelta?: { readonly added?: ReadonlyArray<string>; readonly removed?: ReadonlyArray<string> };
     readonly entries?: ReadonlyArray<{
       readonly chapter: number;
       readonly reasons?: ReadonlyArray<{ readonly code?: string; readonly evidence?: string }>;
+    }>;
+    // R104 批三/1808 号：精确档过期派生物（来源章=被改章且指纹失配）。
+    readonly staleDerivatives?: ReadonlyArray<{
+      readonly kind?: string;
+      readonly identity?: string;
+      readonly sourceChapter?: number;
     }>;
   }
   const [impactPreview, setImpactPreview] = useState<ImpactPreviewResult | null>(null);
@@ -435,7 +451,10 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
       const candidate = (res as { result?: unknown } | null)?.result;
       if (candidate && typeof candidate === "object") {
         const result = candidate as ImpactPreviewResult;
-        if (result.highImpact === true) {
+        // R104 批三/1808 号：高影响（差集非空）或有过期派生物（纯润色一字
+        // 之变同样使指纹失配）都弹卡确认。
+        const staleCount = Array.isArray(result.staleDerivatives) ? result.staleDerivatives.length : 0;
+        if (result.highImpact === true || staleCount > 0) {
           setImpactPreview(result);
           return;
         }
@@ -747,8 +766,14 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
                 data-testid="impact-preview-card"
                 className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs space-y-2"
               >
+                {/* R104 批三/1808 号：标题分场景——差集空且零条目=纯过期档
+                 * （不涉实体增删与下游波及），标题不再说「影响以下内容」。 */}
                 <div className="font-medium text-amber-600 dark:text-amber-400">
-                  {t("impact.previewTitle")}
+                  {((impactPreview.entityDelta?.added?.length ?? 0) === 0
+                    && (impactPreview.entityDelta?.removed?.length ?? 0) === 0
+                    && (impactPreview.entries?.length ?? 0) === 0)
+                    ? t("impact.staleOnlyTitle")
+                    : t("impact.previewTitle")}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {(impactPreview.entityDelta?.added ?? []).map((name) => (
@@ -774,6 +799,24 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
                     </li>
                   ))}
                 </ul>
+                {(impactPreview.staleDerivatives?.length ?? 0) > 0 && (
+                  <div className="space-y-1" data-testid="impact-stale-list">
+                    <div className="font-medium text-amber-600 dark:text-amber-400">
+                      {t("impact.staleTitle")}
+                    </div>
+                    <ul className="space-y-1">
+                      {(impactPreview.staleDerivatives ?? []).map((derivative, index) => (
+                        <li
+                          key={`${derivative.kind ?? "unknown"}-${derivative.identity ?? index}`}
+                          className="text-muted-foreground"
+                        >
+                          {t(IMPACT_KIND_KEYS[derivative.kind ?? ""] ?? "impact.kindRoster")}
+                          {derivative.identity ? `：${derivative.identity}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 <div className="flex gap-2 justify-end">
                   <button
                     type="button"
