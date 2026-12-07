@@ -299,13 +299,20 @@ function isWellFormedResolution(raw: unknown): boolean {
 function isWellFormedAnchor(raw: unknown): boolean {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
   const anchor = raw as Record<string, unknown>;
+  // start/end 与 Rust u32 同严格度：负数/浮点/非安全整数整文件兜默认
+  // （1801 审查轮 E——此前只查 typeof number，负值锚过守卫后与 Rust
+  // 「解析失败兜默认」行为分叉）。
   return (
     typeof anchor.quote === "string"
     && typeof anchor.prefix === "string"
     && typeof anchor.suffix === "string"
-    && typeof anchor.start === "number"
-    && typeof anchor.end === "number"
+    && isU32Like(anchor.start)
+    && isU32Like(anchor.end)
   );
+}
+
+function isU32Like(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
 // ── 写入校验（POST/PATCH 共用；错误消息双端同文）─────────────

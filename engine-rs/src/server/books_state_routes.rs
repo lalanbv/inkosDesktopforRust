@@ -3836,6 +3836,21 @@ mod tests {
         assert_eq!(body["removedId"], "a-000001");
         assert_eq!(body["revision"], 3);
 
+        // ⑧b DELETE query 形态对齐（1801 审查轮 G）：超大数字串=合法数字即
+        // 比较 → 409；负数/非数字=跳过校验 → 200（与 TS ^\d+$ 门 + parseInt
+        // 同语义）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000002?expectedRevision=4294967296",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "ANNOTATION_REVISION_CONFLICT");
+
         // ⑨ 缺失批注 → 404 同文。
         let response = app(runtime_for(dir.path()))
             .oneshot(request(
@@ -3861,6 +3876,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// 1801 审查轮 F：并发互斥行为级验证（C 修复的自证）——同一 router 两
+    /// 并发 POST 同时打（tokio::join），批注域书锁串行化 read-modify-write：
+    /// 两响应都 201、id 互异（a-000001/a-000002）、revision 连续 1/2、落盘
+    /// 两条都在。无锁形态下并发双方读到同一 revision=0 → id 重复且一条丢失。
+    #[tokio::test]
+    async fn annotations_concurrent_posts_serialize_via_book_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let app = app(runtime_for(dir.path()));
+        let create = r#"{"content":"并发批注","quote":"林动睁开双眼"}"#;
+        let build = || {
+            request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations",
+                Some(create),
+            )
+        };
+        let (a, b) = tokio::join!(app.clone().oneshot(build()), app.oneshot(build()));
+        assert_eq!(a.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(b.unwrap().status(), StatusCode::CREATED);
+        let book = dir.path().join("books").join("b1");
+        let file: AnnotationFile = serde_json::from_str(
+            &tokio::fs::read_to_string(
+                book.join("story")
+                    .join("runtime")
+                    .join(annotations_file_name(1)),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file.items.len(), 2, "并发两写都落盘（无丢失）");
+        assert_ne!(file.items[0].id, file.items[1].id, "id 互异（无重复分配）");
+        assert_eq!(file.revision, 2, "revision 连续递增（串行化）");
+        let ids: std::collections::BTreeSet<&str> =
+            file.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids.len(), 2);
+    }
+
+    /// 1801 审查轮 F 补强：锁语义确定性测试（竞态行为测试受调度支配不稳定
+    /// 咬——变异三连绿即证；锁本身互斥面在此用 try_lock 确定性锁定：同书
+    /// 互斥、异书并行）。
+    #[tokio::test]
+    async fn annotation_book_lock_is_per_book_exclusive() {
+        let held = acquire_annotation_lock("bx").await;
+        let guard = held.lock().await;
+        // 同书：try_lock 必失败（已被 g1 持有）。
+        let same = acquire_annotation_lock("bx").await;
+        assert!(same.try_lock().is_err(), "同书锁应互斥");
+        // 异书：try_lock 必成功（不同文件域不互斥）。
+        let other = acquire_annotation_lock("by").await;
+        let _other_guard = other.try_lock().expect("异书锁应可并行持有");
+        drop(guard);
+        // 释放后同书可再持有。
+        let _re = same.try_lock().expect("释放后同书应可持有");
     }
 
     async fn json_body(response: axum::http::Response<axum::body::Body>) -> Value {

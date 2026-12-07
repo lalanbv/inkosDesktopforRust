@@ -129,6 +129,9 @@ describe("parseAnnotationsFile 宽松读（1799 审查轮 A）", () => {
     ["missing-revision", JSON.stringify({ version: 1, chapter: 3, items: [] })],
     ["item-missing-anchor", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: undefined }] })],
     ["item-anchor-quote-not-string", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: { ...goodFile.items[0]!.anchor, quote: 7 } }] })],
+    ["item-anchor-start-negative", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: { ...goodFile.items[0]!.anchor, start: -5 } }] })],
+    ["item-anchor-end-float", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: { ...goodFile.items[0]!.anchor, end: 7.5 } }] })],
+    ["item-anchor-start-over-u32", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: { ...goodFile.items[0]!.anchor, start: 4294967296 } }] })],
     ["item-bad-status", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], status: "nope" }] })],
     ["item-resolution-mode-not-string", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], resolution: { mode: 9 } }] })],
   ])("形态不符兜默认空表（%s）", (_name, text) => {

@@ -208,4 +208,30 @@ describe("chapter annotations CRUD（R103 批一/1799 号）", () => {
       });
     }
   });
+
+  it("DELETE query expectedRevision 形态对齐（1801 审查轮 G）", async () => {
+    await req("POST", "/api/v1/books/b1/chapters/1/annotations", {
+      content: "节奏",
+      quote: "林动睁开双眼",
+    });
+    // 超大数字串：合法数字即比较 → 409（与 Rust parse::<u64> 对齐）。
+    const overflow = await req(
+      "DELETE",
+      "/api/v1/books/b1/chapters/1/annotations/a-000001?expectedRevision=4294967296",
+    );
+    expect(overflow.status).toBe(409);
+    expect((await overflow.json()) as { code: string }).toMatchObject({
+      code: "ANNOTATION_REVISION_CONFLICT",
+    });
+    // 负数/非数字：两腿同为「跳过校验」→ 200 正常删除。
+    const negative = await req(
+      "DELETE",
+      "/api/v1/books/b1/chapters/1/annotations/a-000001?expectedRevision=-1",
+    );
+    expect(negative.status).toBe(200);
+    expect((await negative.json()) as Record<string, unknown>).toMatchObject({
+      ok: true,
+      removedId: "a-000001",
+    });
+  });
 });
