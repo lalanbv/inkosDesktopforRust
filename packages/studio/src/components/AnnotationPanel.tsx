@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, MessageSquare, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, MessageSquare, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
 import type { TFunction } from "../hooks/use-i18n";
 import { fetchJson } from "../hooks/use-api";
 
@@ -8,7 +8,7 @@ import { fetchJson } from "../hooks/use-api";
  *
  * 数据源 GET /books/:id/chapters/:num/annotations（读取面对盘上正文逐条
  * 派生锚定位四级与 stale——location.status=missing 即「已失锚」呈现态，
- * 失锚不清除仍可读可复制）。创建由 ChapterReader 工具条划选发起
+ * 失锚不清除仍可看可复制）。创建由 ChapterReader 工具条划选发起
  * （selectionAnchor 截取引文与前后文，位置锚 UTF-16 传 start/end），
  * 本面板负责创建表单、列表与解决/重开/删除/定位。
  *
@@ -16,6 +16,11 @@ import { fetchJson } from "../hooks/use-api";
  * POST …/annotations/revise（LLM 修改报告，回链校验失败不落盘），候选
  * 逐块采纳/忽略（R83 逐块采纳语义：每块可独立采纳，采纳即正文替换 +
  * 对应批注转 adopted）。正文已变（contentStale）时提示重新生成。
+ *
+ * R103 批三/1803 号：批注回复（r-NNNNNN 批注内递增）、模糊重定位可选
+ * （严格定位开关 → GET ?fuzzy=0，fuzzy 级视为失锚）与批注回收站
+ * （删除迁入 chapter-NNNN.annotation-trash.json 边车；恢复不覆盖撞 id
+ * 409；列表/单项清除/清空）。
  */
 
 export interface AnnotationAnchorView {
@@ -37,6 +42,7 @@ export interface AnnotationItemView {
   readonly resolution: { readonly mode: string } | null;
   readonly location: { readonly status: string; readonly start: number; readonly end: number };
   readonly stale: boolean;
+  readonly replies?: ReadonlyArray<{ id: string; content: string; createdAt: string }>;
 }
 
 /** 候选块视图（批二/1802）。 */
@@ -61,6 +67,14 @@ interface CandidatesResponse {
   readonly basedOnHash: string;
   readonly blocks: ReadonlyArray<AnnotationCandidateBlockView>;
   readonly contentStale: boolean;
+}
+
+interface TrashResponse {
+  readonly revision: number;
+  readonly items: ReadonlyArray<{
+    item: AnnotationItemView;
+    trashedAt: string;
+  }>;
 }
 
 /** 划选 → 锚点截取（引文 + 前后文各 200 码点 + UTF-16 位置）。空选区 null。 */
@@ -111,21 +125,29 @@ export function AnnotationPanel({
 }: AnnotationPanelProps) {
   const [data, setData] = useState<AnnotationsResponse | null>(null);
   const [candidates, setCandidates] = useState<CandidatesResponse | null>(null);
+  const [trash, setTrash] = useState<TrashResponse | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [strictAnchors, setStrictAnchors] = useState(false);
   const [draftContent, setDraftContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [revising, setRevising] = useState(false);
   const [actingBlock, setActingBlock] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [replyBusy, setReplyBusy] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const payload = await fetchJson<AnnotationsResponse>(
-        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations`,
-      );
-      setData(payload);
-    } catch {
-      setData({ revision: 0, items: [], staleCount: 0 });
-    }
-  }, [bookId, chapterNumber]);
+  const load = useCallback(
+    async (strict: boolean) => {
+      try {
+        const payload = await fetchJson<AnnotationsResponse>(
+          `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations${strict ? "?fuzzy=0" : ""}`,
+        );
+        setData(payload);
+      } catch {
+        setData({ revision: 0, items: [], staleCount: 0 });
+      }
+    },
+    [bookId, chapterNumber],
+  );
 
   const loadCandidates = useCallback(async () => {
     try {
@@ -138,10 +160,22 @@ export function AnnotationPanel({
     }
   }, [bookId, chapterNumber]);
 
+  const loadTrash = useCallback(async () => {
+    try {
+      const payload = await fetchJson<TrashResponse>(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/trash`,
+      );
+      setTrash(payload);
+    } catch {
+      setTrash(null);
+    }
+  }, [bookId, chapterNumber]);
+
   useEffect(() => {
-    void load();
+    void load(strictAnchors);
     void loadCandidates();
-  }, [load, loadCandidates]);
+    void loadTrash();
+  }, [load, loadCandidates, loadTrash, strictAnchors]);
 
   const handleCreate = async () => {
     if (!selection || draftContent.trim().length === 0 || submitting) return;
@@ -161,7 +195,7 @@ export function AnnotationPanel({
       });
       setDraftContent("");
       onSelectionConsumed();
-      await load();
+      await load(strictAnchors);
     } catch (e) {
       onNotice(e instanceof Error ? e.message : t("annotations.createFailed"));
     } finally {
@@ -179,7 +213,7 @@ export function AnnotationPanel({
         { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
       );
       onNotice(t("annotations.reviseComplete"));
-      await Promise.all([load(), loadCandidates()]);
+      await Promise.all([load(strictAnchors), loadCandidates()]);
     } catch (e) {
       onNotice(e instanceof Error ? e.message : t("annotations.reviseFailed"));
     } finally {
@@ -197,7 +231,7 @@ export function AnnotationPanel({
       );
       onContentReplaced(result.content);
       onNotice(t("annotations.adoptComplete"));
-      await Promise.all([load(), loadCandidates()]);
+      await Promise.all([load(strictAnchors), loadCandidates()]);
     } catch (e) {
       onNotice(e instanceof Error ? e.message : t("annotations.adoptFailed"));
     } finally {
@@ -231,7 +265,7 @@ export function AnnotationPanel({
           body: JSON.stringify(body),
         },
       );
-      await load();
+      await load(strictAnchors);
     } catch (e) {
       onNotice(e instanceof Error ? e.message : t("annotations.failed"));
     }
@@ -244,15 +278,103 @@ export function AnnotationPanel({
         { method: "DELETE" },
       );
       onNotice(t("annotations.deleted"));
-      await load();
+      await load(strictAnchors);
+      await loadTrash();
     } catch (e) {
       onNotice(e instanceof Error ? e.message : t("annotations.failed"));
     }
   };
 
+  /** 批注回复（批三/1803；r-NNNNNN 批注内递增由服务端分配）。 */
+  const addReply = async (annotationId: string) => {
+    const draft = (replyDrafts[annotationId] ?? "").trim();
+    if (draft.length === 0 || replyBusy !== null) return;
+    setReplyBusy(annotationId);
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/${annotationId}/replies`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: draft }) },
+      );
+      setReplyDrafts((prev) => ({ ...prev, [annotationId]: "" }));
+      await load(strictAnchors);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.failed"));
+    } finally {
+      setReplyBusy(null);
+    }
+  };
+
+  const deleteReply = async (annotationId: string, replyId: string) => {
+    if (replyBusy !== null) return;
+    setReplyBusy(replyId);
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/${annotationId}/replies/${replyId}`,
+        { method: "DELETE" },
+      );
+      await load(strictAnchors);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.failed"));
+    } finally {
+      setReplyBusy(null);
+    }
+  };
+
+  /** 回收站（批三/1803；R60 惯用形：恢复不覆盖撞 id 409）。 */
+  const restoreTrashed = async (annotationId: string) => {
+    if (actingBlock !== null) return;
+    setActingBlock(annotationId);
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/trash/${annotationId}/restore`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      await Promise.all([load(strictAnchors), loadTrash()]);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.failed"));
+    } finally {
+      setActingBlock(null);
+    }
+  };
+
+  const deleteTrashed = async (annotationId: string) => {
+    if (actingBlock !== null) return;
+    setActingBlock(annotationId);
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/trash/${annotationId}`,
+        { method: "DELETE" },
+      );
+      await loadTrash();
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.failed"));
+    } finally {
+      setActingBlock(null);
+    }
+  };
+
+  const purgeTrash = async () => {
+    if (actingBlock !== null) return;
+    setActingBlock("purge");
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/trash/purge`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      await loadTrash();
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.failed"));
+    } finally {
+      setActingBlock(null);
+    }
+  };
+
   // 形态守卫：响应缺 items/非数组（如 mock 兜底 {} 或损坏响应）不崩——
-  // 列表与未决计数统一从守卫后的数组派生。
-  const items = Array.isArray(data?.items) ? data.items : [];
+  // 列表与未决计数统一从守卫后的数组派生（Array.isArray 窄化丢元素类型，
+  // 显式恢复——批三/1803）。
+  const items: ReadonlyArray<AnnotationItemView> = Array.isArray(data?.items)
+    ? (data.items as ReadonlyArray<AnnotationItemView>)
+    : [];
 
   return (
     <section
@@ -278,6 +400,19 @@ export function AnnotationPanel({
             {revising ? t("annotations.revising") : t("annotations.revise")}
           </button>
         ) : null}
+        {/* R103 批三/1803 模糊重定位可选：严格定位 → GET ?fuzzy=0（fuzzy 级视为失锚）。 */}
+        <label
+          data-testid="annotation-strict-toggle"
+          className="flex items-center gap-1 text-[10px] text-muted-foreground cursor-pointer select-none"
+        >
+          <input
+            type="checkbox"
+            checked={strictAnchors}
+            onChange={(event) => setStrictAnchors(event.target.checked)}
+            className="accent-primary cursor-pointer"
+          />
+          {t("annotations.strictAnchors")}
+        </label>
       </div>
 
       {selection ? (
@@ -362,6 +497,50 @@ export function AnnotationPanel({
                   「{item.anchor.quote.length > 80 ? `${item.anchor.quote.slice(0, 80)}…` : item.anchor.quote}」
                 </p>
                 <p className="text-foreground/90 whitespace-pre-wrap">{item.content}</p>
+                {/* R103 批三/1803：回复列表 + 添加（r-NNNNNN 由服务端分配）。 */}
+                {item.replies && item.replies.length > 0 ? (
+                  <ul className="mt-2 flex flex-col gap-1 border-l-2 border-border/40 pl-2">
+                    {item.replies.map((reply) => (
+                      <li key={reply.id} className="flex items-start gap-1 text-[11px]">
+                        <span className="text-muted-foreground/70 shrink-0">{reply.id}</span>
+                        <span className="text-foreground/80 whitespace-pre-wrap flex-1">{reply.content}</span>
+                        <button
+                          onClick={() => void deleteReply(item.id, reply.id)}
+                          disabled={replyBusy !== null}
+                          data-testid={`annotation-reply-delete-${reply.id}`}
+                          className="text-muted-foreground/60 hover:text-destructive cursor-pointer disabled:opacity-50"
+                          aria-label={t("annotations.replyDelete")}
+                        >
+                          <X size={10} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                <div className="flex items-center gap-1 mt-2">
+                  <input
+                    value={replyDrafts[item.id] ?? ""}
+                    onChange={(event) =>
+                      setReplyDrafts((prev) => ({ ...prev, [item.id]: event.target.value }))
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                        void addReply(item.id);
+                      }
+                    }}
+                    placeholder={t("annotations.replyPlaceholder")}
+                    data-testid={`annotation-reply-input-${item.id}`}
+                    className="flex-1 min-w-0 rounded border border-border/40 bg-background px-2 py-1 text-[11px] focus:outline-none focus:border-primary/50"
+                  />
+                  <button
+                    onClick={() => void addReply(item.id)}
+                    disabled={replyBusy !== null || (replyDrafts[item.id] ?? "").trim().length === 0}
+                    data-testid={`annotation-reply-add-${item.id}`}
+                    className="px-2 py-1 rounded bg-secondary hover:bg-secondary/70 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {t("annotations.replyAdd")}
+                  </button>
+                </div>
                 <div className="flex gap-2 mt-2">
                   {item.status === "pending" ? (
                     <button
@@ -464,6 +643,70 @@ export function AnnotationPanel({
               </li>
             ))}
           </ul>
+        </div>
+      ) : null}
+      {/* R103 批三/1803：批注回收站（删除迁入，恢复不覆盖撞 id 409；形态守卫同候选区——mock 兜底/损坏响应不崩）。 */}
+      {trash && Array.isArray(trash.items) && trash.items.length > 0 ? (
+        <div data-testid="annotation-trash" className="mt-4 pt-3 border-t border-border/40">
+          <button
+            onClick={() => setTrashOpen((open) => !open)}
+            className="flex items-center gap-1 text-[11px] font-bold text-muted-foreground cursor-pointer"
+          >
+            {trashOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <Trash2 size={12} className="text-muted-foreground/70" />
+            <span>
+              {t("annotations.trashTitle")} · {trash.items.length}
+            </span>
+          </button>
+          {trashOpen ? (
+            <>
+              <button
+                onClick={() => void purgeTrash()}
+                disabled={actingBlock !== null}
+                data-testid="annotation-trash-purge"
+                className="mt-2 px-2 py-0.5 rounded bg-secondary hover:bg-destructive/15 hover:text-destructive text-[10px] font-medium cursor-pointer disabled:opacity-50"
+              >
+                {t("annotations.trashPurge")}
+              </button>
+              <ul className="mt-2 flex flex-col gap-1.5">
+                {trash.items.map((entry) => (
+                  <li
+                    key={entry.item.id}
+                    data-testid={`annotation-trash-item-${entry.item.id}`}
+                    className="rounded border border-border/30 bg-secondary/20 p-2 text-[11px]"
+                  >
+                    <div className="flex items-center gap-1.5 mb-1">
+                      <span className="px-1 py-0.5 rounded text-[10px] font-bold bg-secondary text-muted-foreground">
+                        {entry.item.id}
+                      </span>
+                      <span className="text-muted-foreground/60 text-[10px]">{entry.trashedAt.slice(0, 10)}</span>
+                    </div>
+                    <p className="text-muted-foreground line-clamp-2">{entry.item.content}</p>
+                    <div className="flex gap-2 mt-1.5">
+                      <button
+                        onClick={() => void restoreTrashed(entry.item.id)}
+                        disabled={actingBlock !== null}
+                        data-testid={`annotation-trash-restore-${entry.item.id}`}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-secondary hover:bg-secondary/70 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCcw size={10} />
+                        {t("annotations.trashRestore")}
+                      </button>
+                      <button
+                        onClick={() => void deleteTrashed(entry.item.id)}
+                        disabled={actingBlock !== null}
+                        data-testid={`annotation-trash-delete-${entry.item.id}`}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-secondary hover:bg-destructive/15 hover:text-destructive text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 size={10} />
+                        {t("annotations.trashDelete")}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
         </div>
       ) : null}
     </section>

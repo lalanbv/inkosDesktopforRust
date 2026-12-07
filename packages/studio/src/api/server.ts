@@ -180,11 +180,16 @@ import {
   type TokenMeterSnapshot,
   findChapterFileByNumber,
   annotateView,
+  annotationTrashFileName,
+  annotationTrashRelativePath,
   annotationsFileName,
   annotationsRelativePath,
   nextAnnotationId,
+  nextReplyId,
   parseAnnotationsFile,
+  parseAnnotationTrashFile,
   validateAnnotationInput,
+  validateAnnotationReplyInput,
   MAX_ANNOTATIONS_PER_CHAPTER,
   // R103 批二/1802 号：统一修改候选（报告解析/候选留存/采纳应用）。
   MAX_ANNOTATIONS_PER_REVISE,
@@ -197,6 +202,7 @@ import {
   type AnnotationCandidateStatus,
   type AnnotationFile,
   type AnnotationItem,
+  type AnnotationTrashFile,
   addTrustedSource,
   readTrustedSources,
   removeTrustedSource,
@@ -4005,7 +4011,14 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ error: `Chapter ${num} not found.` }, 404);
     }
     const file = await readAnnotationsFile(id, num);
-    const { items, staleCount } = annotateView(content, file);
+    // R103 批三/1803 模糊重定位可选：?fuzzy=0 → 严格呈现面（fuzzy 级视为
+    // 失锚；stale 派生不受影响）。缺省行为与批一完全一致。
+    const strictAnchors = c.req.query("fuzzy") === "0";
+    const { items, staleCount } = annotateView(
+      content,
+      file,
+      strictAnchors ? { allowFuzzy: false } : undefined,
+    );
     return c.json({
       version: file.version,
       revision: file.revision,
@@ -4063,6 +4076,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         createdAt: new Date().toISOString(),
         resolvedAt: null,
         resolution: null,
+        replies: [],
       };
       const nextFile: AnnotationFile = {
         version: 1,
@@ -4152,10 +4166,257 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       if (index < 0) {
         return c.json({ error: `Annotation ${annotationId} not found` }, 404);
       }
+      // R103 批三/1803 回收站（R60 惯用形）：删除迁入批注回收站边车
+      // （chapter-NNNN.annotation-trash.json，同族前缀整族跟走），可恢复
+      // 不真删；trash 同 id 互斥由「现存与 trash 无交集」保证（restore
+      // 时才可能撞 id，撞则 409 不覆盖）。
+      const removed = file.items[index]!;
       const items = file.items.filter((_, at) => at !== index);
       const nextFile: AnnotationFile = { ...file, revision: file.revision + 1, items };
+      const trash = await readTrashFile(id, num);
+      const nextTrash: AnnotationTrashFile = {
+        ...trash,
+        revision: trash.revision + 1,
+        items: [...trash.items, { item: removed, trashedAt: new Date().toISOString() }],
+      };
       await writeAnnotationsFile(id, nextFile);
+      await writeTrashFile(id, nextTrash);
       return c.json({ ok: true, revision: nextFile.revision, removedId: annotationId });
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  // ── R103 批三/1803：批注回复 + 回收站（R60 惯用形；Rust 同契约）────
+  //
+  // POST   …/annotations/:annotationId/replies                加回复（201）
+  // DELETE …/annotations/:annotationId/replies/:replyId       删回复
+  // GET    …/annotations/trash                                回收站列表
+  // POST   …/annotations/trash/:annotationId/restore          恢复（id 冲突 409 不覆盖）
+  // DELETE …/annotations/trash/:annotationId                  清除单项
+  // POST   …/annotations/trash/purge                          清空（只清现存条目）
+  //
+  // 回复存批注条目 replies（r-NNNNNN 批注内递增；批一落盘文件缺键容忍默认
+  // 空表）。DELETE 批注=迁入回收站；恢复保留原 id 与状态，撞现存 id 409。
+
+  const readTrashFile = async (id: string, num: number): Promise<AnnotationTrashFile> => {
+    const path = join(state.bookDir(id), annotationTrashRelativePath(num));
+    try {
+      return parseAnnotationTrashFile(await readFile(path, "utf-8"), num);
+    } catch {
+      return { version: 1, revision: 0, chapter: num, items: [] };
+    }
+  };
+
+  const writeTrashFile = async (id: string, file: AnnotationTrashFile): Promise<void> => {
+    await commitAtomicFileSet({
+      rootDir: state.bookDir(id),
+      writes: [
+        {
+          relativePath: annotationTrashRelativePath(file.chapter),
+          content: `${JSON.stringify(file, null, 2)}\n`,
+        },
+      ],
+    });
+  };
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations/:annotationId/replies", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const body = await c.req
+      .json<{ content?: string; expectedRevision?: number }>()
+      .catch(() => ({}) as Record<string, never>);
+    const content = typeof body.content === "string" ? body.content : "";
+    const invalid = validateAnnotationReplyInput(content);
+    if (invalid) return c.json({ error: invalid }, 400);
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const file = await readAnnotationsFile(id, num);
+      const conflict = annotationRevisionConflict(file, body.expectedRevision);
+      if (conflict) return c.json(conflict, 409);
+      const index = file.items.findIndex((item) => item.id === annotationId);
+      if (index < 0) {
+        return c.json({ error: `Annotation ${annotationId} not found` }, 404);
+      }
+      const current = file.items[index]!;
+      const reply = {
+        id: nextReplyId(current.replies),
+        content,
+        createdAt: new Date().toISOString(),
+      };
+      const item: AnnotationItem = { ...current, replies: [...current.replies, reply] };
+      const items = file.items.map((entry, at) => (at === index ? item : entry));
+      const nextFile: AnnotationFile = { ...file, revision: file.revision + 1, items };
+      await writeAnnotationsFile(id, nextFile);
+      return c.json({ item, reply, revision: nextFile.revision }, 201);
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.delete(
+    "/api/v1/books/:id/chapters/:num/annotations/:annotationId/replies/:replyId",
+    async (c) => {
+      const id = c.req.param("id");
+      const num = chapterParam(c.req.param("num"));
+      const annotationId = c.req.param("annotationId");
+      const replyId = c.req.param("replyId");
+      if (num === null) {
+        return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+      }
+      const expectedRaw = c.req.query("expectedRevision");
+      const expectedRevision =
+        typeof expectedRaw === "string" && /^\d+$/u.test(expectedRaw)
+          ? Number.parseInt(expectedRaw, 10)
+          : undefined;
+      const releaseLock = await state.acquireBookLock(id);
+      try {
+        const file = await readAnnotationsFile(id, num);
+        const conflict = annotationRevisionConflict(file, expectedRevision);
+        if (conflict) return c.json(conflict, 409);
+        const index = file.items.findIndex((item) => item.id === annotationId);
+        if (index < 0) {
+          return c.json({ error: `Annotation ${annotationId} not found` }, 404);
+        }
+        const current = file.items[index]!;
+        const replyIndex = current.replies.findIndex((reply) => reply.id === replyId);
+        if (replyIndex < 0) {
+          return c.json({ error: `Reply ${replyId} not found` }, 404);
+        }
+        const item: AnnotationItem = {
+          ...current,
+          replies: current.replies.filter((_, at) => at !== replyIndex),
+        };
+        const items = file.items.map((entry, at) => (at === index ? item : entry));
+        const nextFile: AnnotationFile = { ...file, revision: file.revision + 1, items };
+        await writeAnnotationsFile(id, nextFile);
+        return c.json({ ok: true, revision: nextFile.revision, removedId: replyId });
+      } finally {
+        await releaseLock();
+      }
+    },
+  );
+
+  app.get("/api/v1/books/:id/chapters/:num/annotations/trash", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const diskContent = await readChapterDiskContent(id, num);
+    if (diskContent === null) {
+      return c.json({ error: `Chapter ${num} not found.` }, 404);
+    }
+    const file = await readTrashFile(id, num);
+    return c.json({
+      version: file.version,
+      revision: file.revision,
+      chapter: file.chapter,
+      items: file.items,
+    });
+  });
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations/trash/purge", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const diskContent = await readChapterDiskContent(id, num);
+    if (diskContent === null) {
+      return c.json({ error: `Chapter ${num} not found.` }, 404);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const trash = await readTrashFile(id, num);
+      // R60 惯用形：清空只清现存条目（重置空表；不做快照外删除）。
+      const purgedCount = trash.items.length;
+      const nextTrash: AnnotationTrashFile = {
+        ...trash,
+        revision: trash.revision + 1,
+        items: [],
+      };
+      await writeTrashFile(id, nextTrash);
+      return c.json({ ok: true, revision: nextTrash.revision, purgedCount });
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations/trash/:annotationId/restore", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const trash = await readTrashFile(id, num);
+      const entryIndex = trash.items.findIndex((entry) => entry.item.id === annotationId);
+      if (entryIndex < 0) {
+        return c.json({ error: `Trashed annotation ${annotationId} not found` }, 404);
+      }
+      const restored = trash.items[entryIndex]!.item;
+      const file = await readAnnotationsFile(id, num);
+      // 恢复不覆盖：撞现存 id → 409（一个不移，R60 惯用形）。
+      if (file.items.some((item) => item.id === annotationId)) {
+        return c.json(
+          {
+            error: `Annotation ${annotationId} already exists`,
+            code: "ANNOTATION_TRASH_RESTORE_CONFLICT",
+          },
+          409,
+        );
+      }
+      const nextFile: AnnotationFile = {
+        ...file,
+        revision: file.revision + 1,
+        items: [...file.items, restored],
+      };
+      const nextTrash: AnnotationTrashFile = {
+        ...trash,
+        revision: trash.revision + 1,
+        items: trash.items.filter((_, at) => at !== entryIndex),
+      };
+      await writeAnnotationsFile(id, nextFile);
+      await writeTrashFile(id, nextTrash);
+      return c.json({
+        ok: true,
+        revision: nextFile.revision,
+        restoredId: annotationId,
+        item: restored,
+      });
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.delete("/api/v1/books/:id/chapters/:num/annotations/trash/:annotationId", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const trash = await readTrashFile(id, num);
+      const entryIndex = trash.items.findIndex((entry) => entry.item.id === annotationId);
+      if (entryIndex < 0) {
+        return c.json({ error: `Trashed annotation ${annotationId} not found` }, 404);
+      }
+      const nextTrash: AnnotationTrashFile = {
+        ...trash,
+        revision: trash.revision + 1,
+        items: trash.items.filter((_, at) => at !== entryIndex),
+      };
+      await writeTrashFile(id, nextTrash);
+      return c.json({ ok: true, revision: nextTrash.revision, removedId: annotationId });
     } finally {
       await releaseLock();
     }

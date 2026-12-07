@@ -614,6 +614,31 @@ fn books_domain_router(
                 .delete(books_state_routes::delete_annotation)
                 .with_state(books.clone()),
         )
+        // R103 批三/1803：批注回复 + 回收站（R60 惯用形；TS 同契约）。
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}/replies",
+            post(books_state_routes::create_annotation_reply).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}/replies/{replyId}",
+            delete(books_state_routes::delete_annotation_reply).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/trash",
+            get(books_state_routes::get_annotation_trash).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/trash/purge",
+            post(books_state_routes::purge_annotation_trash).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/trash/{annotationId}/restore",
+            post(books_state_routes::restore_annotation_from_trash).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/trash/{annotationId}",
+            delete(books_state_routes::delete_trashed_annotation).with_state(books.clone()),
+        )
         // R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳；TS 同契约）。
         .route(
             "/api/v1/books/{id}/chapters/{num}/annotations/revise",

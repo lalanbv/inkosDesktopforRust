@@ -299,6 +299,9 @@ async function clearChapterRuntimeFiles(root: string, chapterNumber: number): Pr
       && file !== `chapter-${paddedChapter}.user-brief.md`
       && file !== `chapter-${paddedChapter}.annotations.json`
       && file !== `chapter-${paddedChapter}.annotation-candidates.json`
+      // R103 批三/1803：回收站边车同族幸存（删除的批注可恢复——静默删除
+      // 与 1800「保存删光批注」同类）。
+      && file !== `chapter-${paddedChapter}.annotation-trash.json`
     ));
   await Promise.all(runtimeFiles.map(async (file) => {
     try {

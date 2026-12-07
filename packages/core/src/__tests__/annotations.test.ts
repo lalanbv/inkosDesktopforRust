@@ -5,18 +5,25 @@ import {
   ANCHOR_PREFIX_TAIL,
   ANCHOR_SUFFIX_HEAD,
   annotateView,
+  annotationTrashFileName,
+  annotationTrashRelativePath,
   annotationsFileName,
   annotationsRelativePath,
   locateAnchor,
   nextAnnotationId,
+  nextReplyId,
+  parseAnnotationTrashFile,
   parseAnnotationsFile,
   validateAnnotationInput,
+  validateAnnotationReplyInput,
   type AnnotationAnchor,
+  type AnnotationTrashFile,
 } from "../utils/annotations.js";
 
 /**
  * R103 批一（1799 号）：锚定四级重定位共享向量（与 Rust
- * engine-rs/src/utils/annotations.rs 同读同一份 golden）。
+ * engine-rs/src/utils/annotations.rs 同读同一份 golden）。批三/1803 扩展：
+ * allowFuzzy 严格用例、trash 文件名、replies/trash 形态、nextReplyId。
  */
 const VECTORS = JSON.parse(
   readFileSync(
@@ -29,6 +36,7 @@ const VECTORS = JSON.parse(
     name: string;
     content: string;
     anchor: AnnotationAnchor;
+    allowFuzzy?: boolean;
     expect: { status: string; start: number; end: number };
   }>;
   annotateView: {
@@ -47,6 +55,16 @@ const VECTORS = JSON.parse(
     input: { content: string; quote: string; prefix: string; suffix: string };
     expect: string | null;
   }>;
+  repliesForm: Array<{
+    name: string;
+    text: string;
+    chapter: number;
+    expectRevision?: number;
+    expectReplyCount?: number;
+    expectFallback?: boolean;
+  }>;
+  trashFile: Array<{ name: string; text: string; chapter: number; expect?: AnnotationTrashFile; expectFallback?: boolean }>;
+  nextReplyId: Array<{ name: string; replies: Array<{ id: string }>; expect: string }>;
 };
 
 describe("annotation anchor 共享向量（R103 批一/1799 号）", () => {
@@ -59,7 +77,8 @@ describe("annotation anchor 共享向量（R103 批一/1799 号）", () => {
   it.each(VECTORS.locate.map((v) => [v.name, v] as const))(
     "locate %s",
     (_name, vector) => {
-      expect(locateAnchor(vector.content, vector.anchor)).toEqual(vector.expect);
+      const options = vector.allowFuzzy === undefined ? undefined : { allowFuzzy: vector.allowFuzzy };
+      expect(locateAnchor(vector.content, vector.anchor, options)).toEqual(vector.expect);
     },
   );
 
@@ -78,7 +97,7 @@ describe("annotation anchor 共享向量（R103 批一/1799 号）", () => {
     expect(nextAnnotationId(vector.items)).toBe(vector.expect);
   });
 
-  it.each(VECTORS.fileName.map((v) => [String(v.chapter), v] as const))(
+  it.each(VECTORS.fileName.filter((v) => !v.expectName?.includes("annotation-trash")).map((v) => [String(v.chapter), v] as const))(
     "fileName chapter %s",
     (_chapter, vector) => {
       if (vector.expectName) expect(annotationsFileName(vector.chapter)).toBe(vector.expectName);
@@ -90,6 +109,54 @@ describe("annotation anchor 共享向量（R103 批一/1799 号）", () => {
 
   it.each(VECTORS.validate.map((v) => [v.name, v] as const))("validate %s", (_name, vector) => {
     expect(validateAnnotationInput(vector.input)).toBe(vector.expect);
+  });
+
+  // ── R103 批三/1803：回复 / 回收站 / 模糊重定位可选 ──────────────
+
+  it("validateAnnotationReplyInput 空与超限（双端同文）", () => {
+    expect(validateAnnotationReplyInput("")).toBe("annotation reply must not be empty");
+    expect(validateAnnotationReplyInput("改".repeat(2001))).toBe(
+      "annotation reply exceeds 2000 code units",
+    );
+    expect(validateAnnotationReplyInput("合理的回复")).toBeNull();
+  });
+
+  it.each(VECTORS.nextReplyId.map((v) => [v.name, v] as const))("nextReplyId %s", (_name, vector) => {
+    expect(nextReplyId(vector.replies)).toBe(vector.expect);
+  });
+
+  it.each(VECTORS.repliesForm.map((v) => [v.name, v] as const))(
+    "parseAnnotationsFile repliesForm %s",
+    (_name, vector) => {
+      const file = parseAnnotationsFile(vector.text, vector.chapter);
+      if (vector.expectFallback) {
+        expect(file).toEqual({ version: 1, revision: 0, chapter: vector.chapter, items: [] });
+      } else {
+        expect(file.revision).toBe(vector.expectRevision);
+        expect(file.items[0]!.replies.length).toBe(vector.expectReplyCount);
+      }
+    },
+  );
+
+  it.each(VECTORS.trashFile.map((v) => [v.name, v] as const))(
+    "parseAnnotationTrashFile %s",
+    (_name, vector) => {
+      const file = parseAnnotationTrashFile(vector.text, vector.chapter);
+      if (vector.expectFallback) {
+        expect(file).toEqual({ version: 1, revision: 0, chapter: vector.chapter, items: [] });
+      } else {
+        expect(file).toEqual(vector.expect);
+      }
+    },
+  );
+
+  it.each(
+    VECTORS.fileName.filter((v) => v.expectName?.includes("annotation-trash")).map((v) => [String(v.chapter), v] as const),
+  )("trash fileName chapter %s", (_chapter, vector) => {
+    if (vector.expectName) expect(annotationTrashFileName(vector.chapter)).toBe(vector.expectName);
+    if (vector.expectRelative) {
+      expect(annotationTrashRelativePath(vector.chapter)).toBe(vector.expectRelative);
+    }
   });
 });
 

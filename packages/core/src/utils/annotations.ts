@@ -38,6 +38,13 @@ export interface AnnotationAnchor {
   readonly end: number;
 }
 
+/** 批注回复（R103 批三/1803 号：批注内递增编号 r-NNNNNN；作者追加讨论）。 */
+export interface AnnotationReply {
+  readonly id: string;
+  readonly content: string;
+  readonly createdAt: string;
+}
+
 /** 单条批注（按章边车 items 的存储形态）。 */
 export interface AnnotationItem {
   readonly id: string;
@@ -50,6 +57,8 @@ export interface AnnotationItem {
   readonly resolvedAt: string | null;
   /** 解决方式（manual=人工；adopted=批二统一修改候选块被采纳）。 */
   readonly resolution: { readonly mode: "manual" | "adopted" } | null;
+  /** 回复列表（批三/1803；批一落盘文件无此键——解析层补默认空表）。 */
+  readonly replies: ReadonlyArray<AnnotationReply>;
 }
 
 /** 按章边车文件形态。 */
@@ -100,6 +109,18 @@ export function annotationsRelativePath(chapterNumber: number): string {
   return parts.join("/");
 }
 
+/** 批注回收站边车文件名（R103 批三/1803；同族前缀 chapter-NNNN.，重编号整族跟走）。 */
+export function annotationTrashFileName(chapterNumber: number): string {
+  const padded = String(chapterNumber).padStart(4, "0");
+  return "chapter-" + padded + ".annotation-trash.json";
+}
+
+/** 相对 bookDir 的批注回收站边车路径。 */
+export function annotationTrashRelativePath(chapterNumber: number): string {
+  const parts = ["story", "runtime", annotationTrashFileName(chapterNumber)];
+  return parts.join("/");
+}
+
 /** 下一个批注编号：现有 a-NNNNNN 的最大数字 +1（空表/无合法编号则 a-000001）。 */
 export function nextAnnotationId(items: ReadonlyArray<{ readonly id: string }>): string {
   let max = 0;
@@ -111,6 +132,19 @@ export function nextAnnotationId(items: ReadonlyArray<{ readonly id: string }>):
   }
   const padded = String(max + 1).padStart(6, "0");
   return "a-" + padded;
+}
+
+/** 下一个回复编号：该批注现有 r-NNNNNN 的最大数字 +1（批注内递增）。 */
+export function nextReplyId(replies: ReadonlyArray<{ readonly id: string }>): string {
+  let max = 0;
+  for (const reply of replies) {
+    const match = reply.id.match(/^r-(\d{1,})$/u);
+    if (!match) continue;
+    const value = Number.parseInt(match[1]!, 10);
+    if (Number.isSafeInteger(value) && value > max) max = value;
+  }
+  const padded = String(max + 1).padStart(6, "0");
+  return "r-" + padded;
 }
 
 // ── 逐码元公共前后缀（UTF-16 逐码元比较，双端同构）──────────
@@ -155,10 +189,16 @@ function allIndexOf(haystack: string, needle: string): number[] {
  *    quote 的公共前后缀之和达到引文长度（两端还在、中段被改/被插的位移
  *    形态）即命中，区间取整窗。
  * 3. fuzzy：前后文也失败时，quote 头部 FUZZY_HEAD 码元在正文中恰一次
- *    命中才命中（模糊是最后防线，宁缺勿错）。
+ *    命中才命中（模糊是最后防线，宁缺勿错）。**allowFuzzy=false（批三
+ *    /1803 模糊重定位可选）时跳过本级直接失锚**——严格呈现面用。
  * 4. missing：全部失败——回传原区间，呈现「已失锚」（批注不清除）。
  */
-export function locateAnchor(content: string, anchor: AnnotationAnchor): AnchorLocation {
+export function locateAnchor(
+  content: string,
+  anchor: AnnotationAnchor,
+  options?: { readonly allowFuzzy?: boolean },
+): AnchorLocation {
+  const allowFuzzy = options?.allowFuzzy ?? true;
   const quote = anchor.quote;
   if (quote.length === 0 || quote.length > content.length) {
     return { status: "missing", start: anchor.start, end: anchor.end };
@@ -216,7 +256,10 @@ export function locateAnchor(content: string, anchor: AnnotationAnchor): AnchorL
     }
   }
 
-  // 3. fuzzy：引文头部恰一次命中（最后防线，宁缺勿错）。
+  // 3. fuzzy：引文头部恰一次命中（最后防线，宁缺勿错；严格面 allowFuzzy=false 跳过）。
+  if (!allowFuzzy) {
+    return { status: "missing", start: anchor.start, end: anchor.end };
+  }
   const fuzzyHead = quote.slice(0, ANCHOR_FUZZY_HEAD);
   const fuzzyHits = allIndexOf(content, fuzzyHead);
   if (fuzzyHits.length === 1) {
@@ -236,17 +279,18 @@ export interface AnnotationView extends AnnotationItem {
   readonly stale: boolean;
 }
 
-/** 批注清单视图：逐条重定位 + stale 派生 + stale 计数。 */
+/** 批注清单视图：逐条重定位 + stale 派生 + stale 计数（options 透传 locateAnchor——批三 strictAnchors 面）。 */
 export function annotateView(
   content: string,
   file: AnnotationFile,
+  options?: { readonly allowFuzzy?: boolean },
 ): { readonly items: ReadonlyArray<AnnotationView>; readonly staleCount: number } {
   const currentHash = editorBaselineHash(content);
   let staleCount = 0;
   const items = file.items.map((item) => {
     const stale = item.basedOnHash !== currentHash;
     if (stale) staleCount += 1;
-    return { ...item, location: locateAnchor(content, item.anchor), stale };
+    return { ...item, location: locateAnchor(content, item.anchor, options), stale };
   });
   return { items, staleCount };
 }
@@ -276,10 +320,17 @@ export function parseAnnotationsFile(text: string, chapter: number): AnnotationF
   for (const raw of file.items) {
     if (!isWellFormedAnnotationItem(raw)) return fallback();
   }
+  // 批三/1803：批一落盘文件无 replies 键——条目守卫通过后补默认空表（与
+  // Rust serde(default) 同语义；对象是本次 JSON.parse 新产，原地补全安全）。
+  for (const raw of file.items) {
+    const item = raw as Record<string, unknown>;
+    if (!Array.isArray(item.replies)) item.replies = [];
+  }
   return parsed as AnnotationFile;
 }
 
-/** 条目形态守卫（与 Rust AnnotationItem serde 必需键同集；多余键容忍）。 */
+/** 条目形态守卫（与 Rust AnnotationItem serde 必需键同集；多余键容忍；
+ * replies 键缺省容忍——补默认在 parseAnnotationsFile 统一做）。 */
 function isWellFormedAnnotationItem(raw: unknown): boolean {
   if (typeof raw !== "object" || raw === null) return false;
   const item = raw as Record<string, unknown>;
@@ -288,7 +339,20 @@ function isWellFormedAnnotationItem(raw: unknown): boolean {
   if (typeof item.basedOnHash !== "string" || typeof item.createdAt !== "string") return false;
   if (item.resolvedAt !== null && typeof item.resolvedAt !== "string") return false;
   if (item.resolution !== null && !isWellFormedResolution(item.resolution)) return false;
+  if (item.replies !== undefined && !isWellFormedReplies(item.replies)) return false;
   return isWellFormedAnchor(item.anchor);
+}
+
+/** 回复列表形态守卫（批三/1803；replies 键存在时必须全条目合格）。 */
+function isWellFormedReplies(raw: unknown): boolean {
+  if (!Array.isArray(raw)) return false;
+  for (const reply of raw) {
+    if (typeof reply !== "object" || reply === null || Array.isArray(reply)) return false;
+    const entry = reply as Record<string, unknown>;
+    if (typeof entry.id !== "string" || typeof entry.content !== "string") return false;
+    if (typeof entry.createdAt !== "string") return false;
+  }
+  return true;
 }
 
 function isWellFormedResolution(raw: unknown): boolean {
@@ -344,4 +408,60 @@ export function validateAnnotationInput(input: {
     return "annotation suffix exceeds " + limit + " code units";
   }
   return null;
+}
+
+/** 回复写入校验（批三/1803；错误消息双端同文；上限同批注内容 2000）。 */
+export function validateAnnotationReplyInput(content: string): string | null {
+  if (content.length === 0) return "annotation reply must not be empty";
+  if (content.length > MAX_ANNOTATION_CONTENT) {
+    const limit = String(MAX_ANNOTATION_CONTENT);
+    return "annotation reply exceeds " + limit + " code units";
+  }
+  return null;
+}
+
+// ── 批注回收站（R103 批三/1803；R60 惯用形：删除迁入，恢复不覆盖）────
+
+/** 回收站条目：完整批注 + 删除时刻。 */
+export interface AnnotationTrashEntry {
+  readonly item: AnnotationItem;
+  readonly trashedAt: string;
+}
+
+/** 批注回收站边车文件形态。 */
+export interface AnnotationTrashFile {
+  readonly version: 1;
+  readonly revision: number;
+  readonly chapter: number;
+  readonly items: ReadonlyArray<AnnotationTrashEntry>;
+}
+
+/**
+ * 批注回收站边车宽松读：JSON 解析失败或任何必需键形态不符统一兜默认空表
+ * （与 parseAnnotationsFile 同族语义；缺 replies 的条目补默认空表）。
+ */
+export function parseAnnotationTrashFile(text: string, chapter: number): AnnotationTrashFile {
+  const fallback = (): AnnotationTrashFile => ({ version: 1, revision: 0, chapter, items: [] });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return fallback();
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return fallback();
+  const file = parsed as Record<string, unknown>;
+  if (typeof file.version !== "number" || typeof file.revision !== "number") return fallback();
+  if (typeof file.chapter !== "number") return fallback();
+  if (!Array.isArray(file.items)) return fallback();
+  for (const raw of file.items) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fallback();
+    const entry = raw as Record<string, unknown>;
+    if (typeof entry.trashedAt !== "string") return fallback();
+    if (!isWellFormedAnnotationItem(entry.item)) return fallback();
+  }
+  for (const raw of file.items) {
+    const item = (raw as Record<string, unknown>).item as Record<string, unknown>;
+    if (!Array.isArray(item.replies)) item.replies = [];
+  }
+  return parsed as AnnotationTrashFile;
 }

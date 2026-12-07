@@ -7948,12 +7948,13 @@ async fn annotations_crud_duel() {
                 "createdAt",
                 "id",
                 "location",
+                "replies",
                 "resolution",
                 "resolvedAt",
                 "stale",
                 "status"
             ],
-            "{leg} 读取面条目键集（location+stale 为读取面派生）"
+            "{leg} 读取面条目键集（location+stale 读取面派生；replies 批三新增）"
         );
 
         // PATCH 非法 status → 400 同文。
@@ -8298,5 +8299,245 @@ async fn annotation_candidates_duel() {
 
     eprintln!(
         "1802 统一修改候选对跑：三批注一次调用产出三块两腿全等（basedOnHash 跨腿同值）；逐块 adopt×3 两腿同响应、批注全 adopted、盘上同稿；回链缺失与 find 不匹配两腿 500 同文不落盘"
+    );
+}
+
+/// R103 批三/1803 号：批注回复 + 回收站对跑——回复增删（r-NNNNNN 批注内
+/// 递增两腿同构）、删除批注迁入回收站边车（GET trash 列表两腿同构）、恢复
+/// 成功（id/状态保留）、恢复撞现存 id（备份回写夹具）→ 409 同码同文一个
+/// 不移、trash 单项清除与清空（purgedCount 同值）。模糊重定位可选的确定性
+/// 面由两腿路由测试自有覆盖。
+#[tokio::test]
+async fn annotation_replies_trash_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_with_chapters(
+        &root,
+        &llm,
+        &[(
+            "0002_云涌",
+            "云涌",
+            "云海翻涌不息，山雨欲来风满楼。少年握紧了拳。",
+        )],
+    );
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    let create_body = r##"{"content":"节奏可以再紧一点","quote":"云海翻涌不息","prefix":"","suffix":"，山雨欲来风满楼。","start":10,"end":16}"##;
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/annotations",
+            Some(create_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{leg} 建批注失败：{body}");
+
+        // ── 回复：两条递增 + 删除一条 ──────────────────────────
+        for (index, expect_reply) in [(1u64, "r-000001"), (2, "r-000002")] {
+            let payload = format!(r#"{{"content":"回复{index}"}}"#);
+            let (status, body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::POST,
+                "/api/v1/books/b1/chapters/2/annotations/a-000001/replies",
+                Some(payload.as_str()),
+            )
+            .await;
+            assert_eq!(status, 201, "{leg} 回复{index} 失败：{body}");
+            assert_eq!(body["reply"]["id"], expect_reply, "{leg} 回复编号");
+            assert_eq!(body["revision"], index + 1, "{leg} 回复后 revision");
+            assert_eq!(
+                body["item"]["replies"].as_array().map(Vec::len),
+                Some(index as usize),
+                "{leg} 回复列表"
+            );
+        }
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::DELETE,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001/replies/r-000002",
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 删回复失败：{body}");
+        assert_eq!(body["removedId"], "r-000002", "{leg} 删回复");
+        let (status, listed) = get_json(base, "/api/v1/books/b1/chapters/2/annotations").await;
+        assert_eq!(status, 200, "{leg} 尾读失败：{listed}");
+        let replies = listed["items"][0]["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 1, "{leg} 回复列表尾态");
+        assert_eq!(replies[0]["id"], "r-000001", "{leg} 尾态回复编号");
+
+        // ── 回收站：解决 → 删除迁入 → 列表 → 恢复成功 ───────────
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PATCH,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001",
+            Some(r#"{"status":"resolved"}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 解决失败：{body}");
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::DELETE,
+            "/api/v1/books/b1/chapters/2/annotations/a-000001",
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 删除失败：{body}");
+        assert_eq!(body["removedId"], "a-000001", "{leg} 删除迁站");
+        let (status, trash) = get_json(base, "/api/v1/books/b1/chapters/2/annotations/trash").await;
+        assert_eq!(status, 200, "{leg} trash 读失败：{trash}");
+        assert_eq!(trash["revision"], 1, "{leg} trash revision 起步");
+        assert_eq!(
+            trash["items"].as_array().map(Vec::len),
+            Some(1),
+            "{leg} trash 条目"
+        );
+        assert_eq!(
+            trash["items"][0]["item"]["id"], "a-000001",
+            "{leg} trash 条目 id"
+        );
+        assert_eq!(
+            trash["items"][0]["item"]["status"], "resolved",
+            "{leg} trash 状态保留"
+        );
+        assert!(
+            trash["items"][0]["trashedAt"].is_string(),
+            "{leg} trashedAt 在场"
+        );
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/annotations/trash/a-000001/restore",
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 恢复失败：{body}");
+        assert_eq!(body["restoredId"], "a-000001", "{leg} 恢复 id");
+        assert_eq!(body["item"]["status"], "resolved", "{leg} 恢复状态保留");
+        let (_, trash) = get_json(base, "/api/v1/books/b1/chapters/2/annotations/trash").await;
+        assert_eq!(trash["revision"], 2, "{leg} 恢复后 trash revision");
+        assert_eq!(
+            trash["items"].as_array().map(Vec::len),
+            Some(0),
+            "{leg} 恢复后 trash 空"
+        );
+
+        // ── 第二条批注 → 删除迁站（为撞 id 场景备好 trash 条目）────
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/annotations",
+            Some(create_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{leg} 第二条建批注失败：{body}");
+        assert_eq!(body["item"]["id"], "a-000002", "{leg} 第二条编号");
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::DELETE,
+            "/api/v1/books/b1/chapters/2/annotations/a-000002",
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 第二条删除失败：{body}");
+    }
+
+    // ── 恢复撞现存 id → 409 一个不移（备份回写夹具写两棵树）────────
+    // 两腿 happy flow 先跑完（works 树 runtime 目录由 TS 腿的边车写点建出），
+    // 再双树直写同文夹具——两腿各自夹具树（TS=works/b1/source、Rust=books/b1）。
+    let backup_sidecar = r##"{"version":1,"revision":9,"chapter":2,"items":[{"id":"a-000002","status":"pending","content":"备份回写的同 id 批注","anchor":{"quote":"云海翻涌不息","prefix":"","suffix":"","start":10,"end":16},"basedOnHash":"0123456789abcdef","createdAt":"2026-12-07T00:00:00.000Z","resolvedAt":null,"resolution":null,"replies":[]}]}"##;
+    for sidecar in [
+        root.join("works")
+            .join("b1")
+            .join("source")
+            .join("story")
+            .join("runtime")
+            .join("chapter-0002.annotations.json"),
+        root.join("books")
+            .join("b1")
+            .join("story")
+            .join("runtime")
+            .join("chapter-0002.annotations.json"),
+    ] {
+        if let Some(parent) = sidecar.parent() {
+            tokio::fs::create_dir_all(parent).await.unwrap();
+        }
+        tokio::fs::write(&sidecar, backup_sidecar).await.unwrap();
+    }
+    let mut conflicts = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/annotations/trash/a-000002/restore",
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(status, 409, "{leg} 撞 id 恢复应 409：{body}");
+        assert_eq!(
+            body["code"], "ANNOTATION_TRASH_RESTORE_CONFLICT",
+            "{leg} 冲突码"
+        );
+        assert_eq!(
+            body["error"], "Annotation a-000002 already exists",
+            "{leg} 冲突文案"
+        );
+        conflicts.insert(leg.to_string(), body);
+        let (_, trash) = get_json(base, "/api/v1/books/b1/chapters/2/annotations/trash").await;
+        assert_eq!(
+            trash["items"].as_array().map(Vec::len),
+            Some(1),
+            "{leg} 一个不移：trash 条目仍在"
+        );
+        let (_, listed) = get_json(base, "/api/v1/books/b1/chapters/2/annotations").await;
+        assert_eq!(
+            listed["items"][0]["content"], "备份回写的同 id 批注",
+            "{leg} 现存批注未被覆盖"
+        );
+    }
+    assert_eq!(conflicts["rust"], conflicts["ts"], "两腿冲突响应全等");
+
+    // ── trash 单项清除 + 清空 ──────────────────────────────
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::DELETE,
+            "/api/v1/books/b1/chapters/2/annotations/trash/a-000002",
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} trash 单项清除失败：{body}");
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/annotations/trash/purge",
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 清空失败：{body}");
+        assert_eq!(body["purgedCount"], 0, "{leg} 清空只清现存（已单删则 0）");
+    }
+
+    eprintln!(
+        "1803 批注回复+回收站对跑：回复递增/删除两腿同构；删除迁入 trash、恢复成功状态保留；撞 id 409 同码同文一个不移；trash 单项清除与清空两腿同构"
     );
 }

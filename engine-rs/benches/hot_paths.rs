@@ -1403,6 +1403,7 @@ fn bench_annotation_locate(c: &mut Criterion) {
             created_at: "2026-12-07T08:00:00.000Z".to_string(),
             resolved_at: None,
             resolution: None,
+            replies: Vec::new(),
         });
     }
     let file = inkos_engine::utils::annotations::AnnotationFile {
@@ -1414,11 +1415,11 @@ fn bench_annotation_locate(c: &mut Criterion) {
 
     assert_budget(
         id,
-        measure_min(|| inkos_engine::utils::annotations::annotate_view(&content, &file)),
+        measure_min(|| inkos_engine::utils::annotations::annotate_view(&content, &file, true)),
     );
 
     group.bench_function(id, |b| {
-        b.iter(|| inkos_engine::utils::annotations::annotate_view(&content, &file));
+        b.iter(|| inkos_engine::utils::annotations::annotate_view(&content, &file, true));
     });
     group.finish();
 }

@@ -37,6 +37,15 @@ pub struct AnnotationAnchor {
     pub end: u32,
 }
 
+/// 批注回复（R103 批三/1803 号：批注内递增编号 r-NNNNNN；作者追加讨论）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationReply {
+    pub id: String,
+    pub content: String,
+    pub created_at: String,
+}
+
 /// 单条批注（按章边车 items 的存储形态）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,8 +58,11 @@ pub struct AnnotationItem {
     pub based_on_hash: String,
     pub created_at: String,
     pub resolved_at: Option<String>,
-    /// 解决方式（manual=人工；adopted=批二统一修改逐块采纳）。
+    /// 解决方式（manual=人工；adopted=批二统一修改候选块被采纳）。
     pub resolution: Option<AnnotationResolution>,
+    /// 回复列表（批三/1803；批一落盘文件无此键——serde(default) 补空表）。
+    #[serde(default)]
+    pub replies: Vec<AnnotationReply>,
 }
 
 /// 解决方式。
@@ -115,6 +127,19 @@ pub fn annotations_relative_path(chapter_number: u32) -> String {
     format!("story/runtime/{name}")
 }
 
+/// 批注回收站边车文件名（R103 批三/1803；同族前缀 chapter-NNNN.，重编号整族跟走）。
+pub fn annotation_trash_file_name(chapter_number: u32) -> String {
+    format!("chapter-{chapter_number:04}.annotation-trash.json")
+}
+
+/// 相对 bookDir 的批注回收站边车路径。
+pub fn annotation_trash_relative_path(chapter_number: u32) -> String {
+    format!(
+        "story/runtime/{}",
+        annotation_trash_file_name(chapter_number)
+    )
+}
+
 /// 下一个批注编号：现有 a-NNNNNN 的最大数字 +1（空表/无合法编号则 a-000001）。
 pub fn next_annotation_id(items: &[AnnotationItem]) -> String {
     let mut max: u64 = 0;
@@ -133,6 +158,26 @@ pub fn next_annotation_id(items: &[AnnotationItem]) -> String {
     }
     let next = max + 1;
     format!("a-{next:06}")
+}
+
+/// 下一个回复编号：该批注现有 r-NNNNNN 的最大数字 +1（批注内递增；批三/1803）。
+pub fn next_reply_id(replies: &[AnnotationReply]) -> String {
+    let mut max: u64 = 0;
+    for reply in replies {
+        let Some(digits) = reply.id.strip_prefix("r-") else {
+            continue;
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(value) = digits.parse::<u64>() {
+            if value > max {
+                max = value;
+            }
+        }
+    }
+    let next = max + 1;
+    format!("r-{next:06}")
 }
 
 // ── UTF-16 码元域工具（TS string 索引语义的同构基座）──────────
@@ -194,16 +239,30 @@ fn common_suffix_length(a: &[u16], b: &[u16]) -> usize {
 /// 2. shifted：quote 不在正文中时，prefix 尾部 / suffix 头部窗口定位
 ///    最小空隙窗口；窗口与 quote 的公共前后缀之和达到引文长度即命中。
 /// 3. fuzzy：quote 头部 FUZZY_HEAD 码元在正文中恰一次命中才命中。
+///    **allow_fuzzy=false（批三/1803 模糊重定位可选）时跳过本级直接失锚**。
 /// 4. missing：全部失败——回传原区间（呈现「已失锚」，批注不清除）。
 pub fn locate_anchor(content: &str, anchor: &AnnotationAnchor) -> AnchorLocation {
+    locate_anchor_with(content, anchor, true)
+}
+
+/// [`locate_anchor`] 的严格面入口（批三/1803：`allow_fuzzy=false` 跳过模糊级）。
+pub fn locate_anchor_with(
+    content: &str,
+    anchor: &AnnotationAnchor,
+    allow_fuzzy: bool,
+) -> AnchorLocation {
     let units: Vec<u16> = content.encode_utf16().collect();
-    locate_anchor_in_units(&units, anchor)
+    locate_anchor_in_units(&units, anchor, allow_fuzzy)
 }
 
 /// [`locate_anchor`] 的码元域内核（0GC/1799 审查轮：批量定位面 [`annotate_view`]
 /// 一次 encode 正文后逐条复用——此前循环走公共入口会把正文重 encode N 次，
 /// 500 条批注 × 200KB 正文即 N 次全量 Vec 分配）。
-fn locate_anchor_in_units(units: &[u16], anchor: &AnnotationAnchor) -> AnchorLocation {
+fn locate_anchor_in_units(
+    units: &[u16],
+    anchor: &AnnotationAnchor,
+    allow_fuzzy: bool,
+) -> AnchorLocation {
     let quote: Vec<u16> = anchor.quote.encode_utf16().collect();
     let anchor_start = anchor.start as usize;
     let missing = || AnchorLocation {
@@ -277,7 +336,10 @@ fn locate_anchor_in_units(units: &[u16], anchor: &AnnotationAnchor) -> AnchorLoc
         }
     }
 
-    // 3. fuzzy：引文头部恰一次命中（最后防线，宁缺勿错）。
+    // 3. fuzzy：引文头部恰一次命中（最后防线，宁缺勿错；严格面跳过）。
+    if !allow_fuzzy {
+        return missing();
+    }
     let fuzzy_units: Vec<u16> = head_units(&anchor.quote, ANCHOR_FUZZY_HEAD);
     let fuzzy_hits = all_index_of(units, &fuzzy_units);
     if fuzzy_hits.len() == 1 {
@@ -308,8 +370,13 @@ fn head_units(s: &str, take: usize) -> Vec<u16> {
     units[..end].to_vec()
 }
 
-/// 读取面视图：逐条重定位 + stale 派生 + stale 计数（TS `annotateView` 同构）。
-pub fn annotate_view(content: &str, file: &AnnotationFile) -> (Vec<AnnotationView>, usize) {
+/// 读取面视图：逐条重定位 + stale 派生 + stale 计数（TS `annotateView` 同构；
+/// options 透传 locate_anchor——批三 strictAnchors 面）。
+pub fn annotate_view(
+    content: &str,
+    file: &AnnotationFile,
+    allow_fuzzy: bool,
+) -> (Vec<AnnotationView>, usize) {
     let current_hash = crate::utils::editor_draft::editor_baseline_hash(content);
     // 0GC/1799 审查轮：正文一次 encode，N 条批注逐条复用码元域内核
     // （此前每条走 locate_anchor 公共入口 = N 次正文全量 Vec 分配）。
@@ -321,7 +388,7 @@ pub fn annotate_view(content: &str, file: &AnnotationFile) -> (Vec<AnnotationVie
         if stale {
             stale_count += 1;
         }
-        let location = locate_anchor_in_units(&units, &item.anchor);
+        let location = locate_anchor_in_units(&units, &item.anchor, allow_fuzzy);
         items.push(AnnotationView {
             item: item.clone(),
             location,
@@ -371,6 +438,57 @@ pub fn validate_annotation_input(
     None
 }
 
+/// 回复写入校验（批三/1803；错误消息双端同文；上限同批注内容 2000）。
+pub fn validate_annotation_reply_input(content: &str) -> Option<String> {
+    let units = utf16_len_units(content);
+    if units == 0 {
+        return Some("annotation reply must not be empty".to_string());
+    }
+    if units > MAX_ANNOTATION_CONTENT {
+        return Some(format!(
+            "annotation reply exceeds {MAX_ANNOTATION_CONTENT} code units"
+        ));
+    }
+    None
+}
+
+// ── 批注回收站（R103 批三/1803；R60 惯用形：删除迁入，恢复不覆盖）────
+
+/// 回收站条目：完整批注 + 删除时刻。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationTrashEntry {
+    pub item: AnnotationItem,
+    pub trashed_at: String,
+}
+
+/// 批注回收站边车文件形态。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationTrashFile {
+    pub version: u32,
+    pub revision: u32,
+    pub chapter: u32,
+    pub items: Vec<AnnotationTrashEntry>,
+}
+
+/// 回收站边车缺省形态（文件不存在/损坏时按空表起步——宽松读）。
+pub fn default_trash_file(chapter: u32) -> AnnotationTrashFile {
+    AnnotationTrashFile {
+        version: 1,
+        revision: 0,
+        chapter,
+        items: Vec::new(),
+    }
+}
+
+/// 批注回收站边车宽松读：解析失败或形态不符统一兜默认空表
+/// （serde 严格形态 + unwrap_or_else 默认；缺 replies 键 serde(default) 补空表）。
+pub fn parse_trash_file(text: &str, chapter: u32) -> AnnotationTrashFile {
+    serde_json::from_str::<AnnotationTrashFile>(text)
+        .unwrap_or_else(|_| default_trash_file(chapter))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,9 +532,14 @@ mod tests {
             Some(ANCHOR_FUZZY_HEAD as u64)
         );
         for vector in vectors["locate"].as_array().unwrap() {
-            let location = locate_anchor(
+            let allow_fuzzy = vector
+                .get("allowFuzzy")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let location = locate_anchor_with(
                 vector["content"].as_str().unwrap(),
                 &parse_anchor(&vector["anchor"]),
+                allow_fuzzy,
             );
             let (status, start, end) = expect_loc(&vector["expect"]);
             assert_eq!(location.status, status, "case {}", vector["name"]);
@@ -431,7 +554,7 @@ mod tests {
         let file: AnnotationFile =
             serde_json::from_value(vectors["annotateView"]["file"].clone()).unwrap();
         let content = vectors["annotateView"]["content"].as_str().unwrap();
-        let (items, stale_count) = annotate_view(content, &file);
+        let (items, stale_count) = annotate_view(content, &file, true);
         let expect = &vectors["annotateView"]["expect"];
         assert_eq!(stale_count, expect["staleCount"].as_u64().unwrap() as usize);
         for (index, expect_item) in expect["items"].as_array().unwrap().iter().enumerate() {
@@ -468,10 +591,34 @@ mod tests {
                     created_at: String::new(),
                     resolved_at: None,
                     resolution: None,
+                    replies: Vec::new(),
                 })
                 .collect();
             assert_eq!(
                 next_annotation_id(&items),
+                vector["expect"].as_str().unwrap(),
+                "case {}",
+                vector["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn next_reply_id_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        for vector in vectors["nextReplyId"].as_array().unwrap() {
+            let replies: Vec<AnnotationReply> = vector["replies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|raw| AnnotationReply {
+                    id: raw["id"].as_str().unwrap().to_string(),
+                    content: String::new(),
+                    created_at: String::new(),
+                })
+                .collect();
+            assert_eq!(
+                next_reply_id(&replies),
                 vector["expect"].as_str().unwrap(),
                 "case {}",
                 vector["name"]
@@ -485,10 +632,81 @@ mod tests {
         for vector in vectors["fileName"].as_array().unwrap() {
             let chapter = vector["chapter"].as_u64().unwrap() as u32;
             if let Some(name) = vector["expectName"].as_str() {
-                assert_eq!(annotations_file_name(chapter), name);
+                if name.contains("annotation-trash") {
+                    assert_eq!(annotation_trash_file_name(chapter), name);
+                } else {
+                    assert_eq!(annotations_file_name(chapter), name);
+                }
             }
             if let Some(relative) = vector["expectRelative"].as_str() {
-                assert_eq!(annotations_relative_path(chapter), relative);
+                if relative.contains("annotation-trash") {
+                    assert_eq!(annotation_trash_relative_path(chapter), relative);
+                } else {
+                    assert_eq!(annotations_relative_path(chapter), relative);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replies_form_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        for vector in vectors["repliesForm"].as_array().unwrap() {
+            let name = vector["name"].as_str().unwrap();
+            let chapter = vector["chapter"].as_u64().unwrap() as u32;
+            // 路由读面同语义：serde 严格形态 + 解析失败兜默认空表
+            // （缺 replies 键 serde(default) 补空表）。
+            let file: AnnotationFile = serde_json::from_str(vector["text"].as_str().unwrap())
+                .unwrap_or_else(|_| AnnotationFile {
+                    version: 1,
+                    revision: 0,
+                    chapter,
+                    items: Vec::new(),
+                });
+            if vector.get("expectFallback").is_some() {
+                assert_eq!(file.revision, 0, "case {name} 应兜默认空表");
+                assert!(file.items.is_empty(), "case {name} 应兜默认空表");
+            } else {
+                assert_eq!(
+                    file.revision as i64,
+                    vector["expectRevision"].as_i64().unwrap_or(0),
+                    "case {name}"
+                );
+                let reply_count = file
+                    .items
+                    .first()
+                    .map(|item| item.replies.len())
+                    .unwrap_or(0);
+                assert_eq!(
+                    reply_count as i64,
+                    vector["expectReplyCount"].as_i64().unwrap_or(0),
+                    "case {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn trash_file_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        for vector in vectors["trashFile"].as_array().unwrap() {
+            let name = vector["name"].as_str().unwrap();
+            let chapter = vector["chapter"].as_u64().unwrap() as u32;
+            let file = parse_trash_file(vector["text"].as_str().unwrap(), chapter);
+            if vector.get("expectFallback").is_some() {
+                assert_eq!(
+                    serde_json::to_value(&file).unwrap(),
+                    serde_json::json!({
+                        "version": 1, "revision": 0, "chapter": chapter, "items": [],
+                    }),
+                    "case {name}"
+                );
+            } else {
+                assert_eq!(
+                    serde_json::to_value(&file).unwrap(),
+                    vector["expect"],
+                    "case {name}"
+                );
             }
         }
     }

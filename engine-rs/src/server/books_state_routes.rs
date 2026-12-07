@@ -1433,10 +1433,13 @@ pub async fn delete_chapter(
 // 「已失锚」是读取面 location.status=missing 的呈现态（失锚不清除）。
 
 use crate::utils::annotations::{
-    annotate_view, annotations_file_name, next_annotation_id, validate_annotation_input,
-    AnnotationAnchor, AnnotationFile, AnnotationItem, AnnotationResolution, AnnotationStatus,
-    MAX_ANNOTATIONS_PER_CHAPTER,
+    annotate_view, annotation_trash_file_name, annotations_file_name, next_annotation_id,
+    next_reply_id, validate_annotation_input, validate_annotation_reply_input, AnnotationAnchor,
+    AnnotationFile, AnnotationItem, AnnotationReply, AnnotationResolution, AnnotationStatus,
+    AnnotationTrashFile, MAX_ANNOTATIONS_PER_CHAPTER,
 };
+// R103 批三/1803：回收站边车（删除迁入，恢复不覆盖）。
+use crate::utils::annotations::{default_trash_file, parse_trash_file, AnnotationTrashEntry};
 // R103 批二/1802 号：统一修改候选（报告解析/候选留存/采纳应用）。
 use crate::utils::annotation_candidates::{
     apply_candidate_block, candidates_file_name, default_candidates_file, parse_candidates_file,
@@ -1511,6 +1514,40 @@ async fn write_annotations_file(
         .map_err(|error| format!("Failed to write annotations: {error}"))
 }
 
+/// 回收站边车读（宽松；批三/1803）。
+async fn read_trash_file(book_dir: &std::path::Path, chapter: u32) -> AnnotationTrashFile {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(annotation_trash_file_name(chapter));
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) => parse_trash_file(&text, chapter),
+        Err(_) => default_trash_file(chapter),
+    }
+}
+
+/// 回收站边车写（原子；批三/1803）。
+async fn write_trash_file(
+    book_dir: &std::path::Path,
+    file: &AnnotationTrashFile,
+) -> Result<(), String> {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(annotation_trash_file_name(file.chapter));
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("Failed to create runtime directory: {error}"))?;
+    }
+    let mut serialized = serde_json::to_string_pretty(file)
+        .map_err(|error| format!("Failed to serialize annotation trash: {error}"))?;
+    serialized.push('\n');
+    crate::utils::atomic_file_set::write_file_atomic(&path, &serialized)
+        .await
+        .map_err(|error| format!("Failed to write annotation trash: {error}"))
+}
+
 /// 盘上章正文（三种章名兼容由 resolve_chapter_file 承担；缺文件=None）。
 async fn chapter_disk_content(book_dir: &std::path::Path, chapter: u32) -> Option<String> {
     let chapters_dir = book_dir.join("chapters");
@@ -1562,6 +1599,7 @@ fn revision_conflict(
 pub async fn get_annotations(
     State(runtime): State<BooksRuntime>,
     Path((book_id, chapter)): Path<(String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let chapter_number = match chapter_number_or_error(&chapter) {
         Ok(value) => value,
@@ -1576,7 +1614,10 @@ pub async fn get_annotations(
         );
     };
     let file = read_annotations_file(&book_dir, chapter_number).await;
-    let (views, stale_count) = annotate_view(&content, &file);
+    // R103 批三/1803 模糊重定位可选：?fuzzy=0 → 严格呈现面（fuzzy 级视为
+    // 失锚；stale 派生不受影响）。缺省行为与批一完全一致。
+    let strict_anchors = query.get("fuzzy").map(|v| v == "0").unwrap_or(false);
+    let (views, stale_count) = annotate_view(&content, &file, !strict_anchors);
     let items = serde_json::to_value(&views).unwrap_or_else(|_| json!([]));
     (
         StatusCode::OK,
@@ -1687,6 +1728,7 @@ pub async fn create_annotation(
         created_at: now,
         resolved_at: None,
         resolution: None,
+        replies: Vec::new(),
     };
     file.items.push(item);
     file.revision += 1;
@@ -1825,7 +1867,140 @@ pub async fn delete_annotation(
             Json(json!({ "error": format!("Annotation {annotation_id} not found") })),
         );
     };
-    file.items.remove(index);
+    // R103 批三/1803 回收站（R60 惯用形）：删除迁入批注回收站边车
+    // （chapter-NNNN.annotation-trash.json，同族前缀整族跟走），可恢复
+    // 不真删；trash 同 id 互斥由「现存与 trash 无交集」保证（restore
+    // 时才可能撞 id，撞则 409 不覆盖）。
+    let removed = file.items.remove(index);
+    file.revision += 1;
+    if let Err(error) = write_annotations_file(&book_dir, &file).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        );
+    }
+    let mut trash = read_trash_file(&book_dir, chapter_number).await;
+    trash.revision += 1;
+    trash.items.push(AnnotationTrashEntry {
+        item: removed,
+        trashed_at: utc_now_iso(),
+    });
+    if let Err(error) = write_trash_file(&book_dir, &trash).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "revision": file.revision, "removedId": annotation_id })),
+    )
+}
+
+// ── R103 批三/1803：批注回复 + 回收站（R60 惯用形；TS 同契约）────
+//
+// POST   …/annotations/{annotationId}/replies                加回复（201）
+// DELETE …/annotations/{annotationId}/replies/{replyId}      删回复
+// GET    …/annotations/trash                                回收站列表
+// POST   …/annotations/trash/purge                          清空（只清现存条目）
+// POST   …/annotations/trash/{annotationId}/restore          恢复（id 冲突 409 不覆盖）
+// DELETE …/annotations/trash/{annotationId}                  清除单项
+
+pub async fn create_annotation_reply(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let empty = String::new();
+    let content = parsed
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&empty);
+    if let Some(message) = validate_annotation_reply_input(content) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": message })));
+    }
+    // expectedRevision：类型不符的传参经 as_u64 哨兵必不等 → 409（批一 B 项同语义）。
+    let expected_revision = parsed.get("expectedRevision").and_then(|v| {
+        if v.is_u64() {
+            v.as_u64()
+        } else {
+            Some(u64::MAX)
+        }
+    });
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let mut file = read_annotations_file(&book_dir, chapter_number).await;
+    if let Some(response) = revision_conflict(&file, expected_revision) {
+        return response;
+    }
+    let Some(index) = file.items.iter().position(|item| item.id == annotation_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Annotation {annotation_id} not found") })),
+        );
+    };
+    let reply = AnnotationReply {
+        id: next_reply_id(&file.items[index].replies),
+        content: content.to_string(),
+        created_at: utc_now_iso(),
+    };
+    file.items[index].replies.push(reply.clone());
+    file.revision += 1;
+    if let Err(error) = write_annotations_file(&book_dir, &file).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        );
+    }
+    let item = &file.items[index];
+    (
+        StatusCode::CREATED,
+        Json(json!({ "item": item, "reply": reply, "revision": file.revision })),
+    )
+}
+
+pub async fn delete_annotation_reply(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id, reply_id)): Path<(String, String, String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let expected_revision = query
+        .get("expectedRevision")
+        .and_then(|value| value.parse::<u64>().ok());
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let mut file = read_annotations_file(&book_dir, chapter_number).await;
+    if let Some(response) = revision_conflict(&file, expected_revision) {
+        return response;
+    }
+    let Some(index) = file.items.iter().position(|item| item.id == annotation_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Annotation {annotation_id} not found") })),
+        );
+    };
+    let Some(reply_index) = file.items[index]
+        .replies
+        .iter()
+        .position(|reply| reply.id == reply_id)
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Reply {reply_id} not found") })),
+        );
+    };
+    file.items[index].replies.remove(reply_index);
     file.revision += 1;
     if let Err(error) = write_annotations_file(&book_dir, &file).await {
         return (
@@ -1835,7 +2010,153 @@ pub async fn delete_annotation(
     }
     (
         StatusCode::OK,
-        Json(json!({ "ok": true, "revision": file.revision, "removedId": annotation_id })),
+        Json(json!({ "ok": true, "revision": file.revision, "removedId": reply_id })),
+    )
+}
+
+pub async fn get_annotation_trash(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    if chapter_disk_content(&book_dir, chapter_number)
+        .await
+        .is_none()
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    }
+    let file = read_trash_file(&book_dir, chapter_number).await;
+    (
+        StatusCode::OK,
+        Json(serde_json::to_value(&file).unwrap_or_else(|_| json!({}))),
+    )
+}
+
+pub async fn purge_annotation_trash(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    if chapter_disk_content(&book_dir, chapter_number)
+        .await
+        .is_none()
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    }
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    // R60 惯用形：清空只清现存条目（重置空表；不做快照外删除）。
+    let mut trash = read_trash_file(&book_dir, chapter_number).await;
+    let purged_count = trash.items.len();
+    trash.items.clear();
+    trash.revision += 1;
+    if let Err(error) = write_trash_file(&book_dir, &trash).await {
+        return internal_error(error);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "revision": trash.revision, "purgedCount": purged_count })),
+    )
+}
+
+pub async fn restore_annotation_from_trash(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let mut trash = read_trash_file(&book_dir, chapter_number).await;
+    let Some(entry_index) = trash
+        .items
+        .iter()
+        .position(|entry| entry.item.id == annotation_id)
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Trashed annotation {annotation_id} not found") })),
+        );
+    };
+    let restored = trash.items.remove(entry_index).item;
+    let mut file = read_annotations_file(&book_dir, chapter_number).await;
+    // 恢复不覆盖：撞现存 id → 409（一个不移，R60 惯用形）。
+    if file.items.iter().any(|item| item.id == annotation_id) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!("Annotation {annotation_id} already exists"),
+                "code": "ANNOTATION_TRASH_RESTORE_CONFLICT",
+            })),
+        );
+    }
+    file.items.push(restored.clone());
+    file.revision += 1;
+    trash.revision += 1;
+    if let Err(error) = write_annotations_file(&book_dir, &file).await {
+        return internal_error(error);
+    }
+    if let Err(error) = write_trash_file(&book_dir, &trash).await {
+        return internal_error(error);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "revision": file.revision,
+            "restoredId": annotation_id,
+            "item": restored,
+        })),
+    )
+}
+
+pub async fn delete_trashed_annotation(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let mut trash = read_trash_file(&book_dir, chapter_number).await;
+    let Some(entry_index) = trash
+        .items
+        .iter()
+        .position(|entry| entry.item.id == annotation_id)
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Trashed annotation {annotation_id} not found") })),
+        );
+    };
+    trash.items.remove(entry_index);
+    trash.revision += 1;
+    if let Err(error) = write_trash_file(&book_dir, &trash).await {
+        return internal_error(error);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "revision": trash.revision, "removedId": annotation_id })),
     )
 }
 
@@ -4070,6 +4391,31 @@ mod tests {
                 "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}",
                 axum::routing::patch(update_annotation).delete(delete_annotation),
             )
+            // R103 批三/1803：回复 + 回收站（被测路由真实注册）。
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}/replies",
+                axum::routing::post(create_annotation_reply),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}/replies/{replyId}",
+                axum::routing::delete(delete_annotation_reply),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/trash",
+                axum::routing::get(get_annotation_trash),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/trash/purge",
+                axum::routing::post(purge_annotation_trash),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/trash/{annotationId}/restore",
+                axum::routing::post(restore_annotation_from_trash),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/trash/{annotationId}",
+                axum::routing::delete(delete_trashed_annotation),
+            )
             // R103 批二/1802 号：统一修改候选（被测路由真实注册）。
             .route(
                 "/api/v1/books/{id}/chapters/{num}/annotations/revise",
@@ -4369,6 +4715,381 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// R103 批三/1803 号：批注回复 + 回收站 + 模糊重定位可选活体（TS
+    /// chapter-annotation-replies-trash 同水位镜像）——回复增删（r-NNNNNN
+    /// 批注内递增）、删除批注迁入回收站边车（R60 惯用形：恢复不覆盖撞 id
+    /// 409 一个不移）、trash 列表/单项清除/清空、GET ?fuzzy=0 严格呈现面。
+    #[tokio::test]
+    async fn annotation_replies_trash_route_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let base = dir.path().join("books").join("b1");
+
+        // ── 回复 ────────────────────────────────────────────────
+        let create = r##"{"content":"节奏可以再紧一点","quote":"林动睁开双眼","prefix":"# 第1章 风起\n\n","suffix":"","start":10,"end":16}"##;
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations",
+                Some(create),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        // 新建条目带 replies 空数组键（两腿新写形态一致）。
+        let body = json_body(response).await;
+        assert_eq!(body["item"]["replies"].as_array().unwrap().len(), 0);
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001/replies",
+                Some(r#"{"content":"已改，下次注意"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = json_body(response).await;
+        assert_eq!(body["reply"]["id"], "r-000001");
+        assert_eq!(body["item"]["replies"].as_array().unwrap().len(), 1);
+        assert_eq!(body["revision"], 2);
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001/replies",
+                Some(r#"{"content":"补一条"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(json_body(response).await["reply"]["id"], "r-000002");
+
+        // 列表读取面携带 replies。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        let replies = body["items"][0]["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["id"], "r-000001");
+
+        // 冲突 409 同族 + 删除回复。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001/replies/r-000002?expectedRevision=99",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001/replies/r-000002",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["revision"], 4);
+        assert_eq!(body["removedId"], "r-000002");
+
+        // 校验双端同文 + 404 同文。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001/replies",
+                Some(r#"{"content":""}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "annotation reply must not be empty"
+        );
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/a-000009/replies",
+                Some(r#"{"content":"x"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Annotation a-000009 not found"
+        );
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001/replies/r-000009",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            json_body(response).await["error"],
+            "Reply r-000009 not found"
+        );
+
+        // ── 回收站：删除迁入 + 恢复成功（id/状态保留）──────────────
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PATCH",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                Some(r#"{"status":"resolved"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["removedId"], "a-000001");
+        // trash 边车落盘（必红变异 V2 目标：不迁移则此断言红）。
+        let trash_text = tokio::fs::read_to_string(
+            base.join("story")
+                .join("runtime")
+                .join("chapter-0001.annotation-trash.json"),
+        )
+        .await
+        .unwrap();
+        assert!(trash_text.contains("a-000001"), "trash 边车必须有条目");
+        assert!(trash_text.contains("trashedAt"));
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/trash",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["revision"], 1);
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["item"]["id"], "a-000001");
+        assert_eq!(body["items"][0]["item"]["status"], "resolved");
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/trash/a-000001/restore",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["restoredId"], "a-000001");
+        // 回复三步（+3）+PATCH 解决（+1）+DELETE 迁站（+1）→ 恢复后 rev 7。
+        assert_eq!(body["revision"], 7);
+        assert_eq!(body["item"]["status"], "resolved");
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/trash",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["revision"], 2);
+        assert_eq!(body["items"].as_array().unwrap().len(), 0);
+
+        // ── 恢复不覆盖：撞现存 id → 409 一个不移（必红变异 V3 目标）──
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // 现实场景：书从备份回写产生同 id 批注（直写边车夹具）。
+        std::fs::write(
+            base.join("story")
+                .join("runtime")
+                .join("chapter-0001.annotations.json"),
+            r##"{"version":1,"revision":9,"chapter":1,"items":[{"id":"a-000001","status":"pending","content":"备份回写的同 id 批注","anchor":{"quote":"林动睁开双眼","prefix":"","suffix":"","start":10,"end":16},"basedOnHash":"0123456789abcdef","createdAt":"2026-12-07T00:00:00.000Z","resolvedAt":null,"resolution":null,"replies":[]}]}"##,
+        )
+        .unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/trash/a-000001/restore",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "ANNOTATION_TRASH_RESTORE_CONFLICT");
+        assert_eq!(body["error"], "Annotation a-000001 already exists");
+        // 一个不移：trash 仍有条目；现存批注未被覆盖。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/trash",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            json_body(response).await["items"].as_array().unwrap().len(),
+            1
+        );
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            json_body(response).await["items"][0]["content"],
+            "备份回写的同 id 批注"
+        );
+
+        // ── trash 单项清除/清空 + 404 同文 ─────────────────────
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/trash/a-000001",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/trash/a-000001",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Trashed annotation a-000001 not found"
+        );
+
+        for _ in 0..2 {
+            let response = app(runtime_for(dir.path()))
+                .oneshot(request(
+                    "POST",
+                    "/api/v1/books/b1/chapters/1/annotations",
+                    Some(create),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+            // trash 已清、现存集不定 → 刚建的那条的 id 从响应取（编号可能重新起步）。
+            let created_id = json_body(response).await["item"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let path = format!("/api/v1/books/b1/chapters/1/annotations/{created_id}");
+            let response = app(runtime_for(dir.path()))
+                .oneshot(request("DELETE", path.as_str(), None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        // 「备份回写」残留条目此时仍在列表（上轮循环只删新建条目）——清掉它，
+        // 让后面的 fuzzy 用例 items[0] 恰为模糊夹具批注。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "DELETE",
+                "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/trash/purge",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        // 循环两删 + 备份残留一删 = trash 三条。
+        assert_eq!(body["purgedCount"], 3);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/trash",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            json_body(response).await["items"].as_array().unwrap().len(),
+            0
+        );
+
+        // ── 模糊重定位可选：默认 fuzzy；?fuzzy=0 → missing ────────
+        let fuzzy_create = r##"{"content":"指向夜色的模糊锚","quote":"远处的灯火在夜色里明明灭灭摇曳","prefix":"","suffix":"","start":14,"end":29}"##;
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations",
+                Some(fuzzy_create),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        std::fs::write(
+            base.join("chapters").join("0001_风起.md"),
+            "# 第1章 风起\n\n城睡了。远处的灯火在夜色里明明灭亮着。",
+        )
+        .unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["items"][0]["location"]["status"], "fuzzy");
+        assert_eq!(body["items"][0]["location"]["start"], 14);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations?fuzzy=0",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["items"][0]["location"]["status"], "missing");
+        assert_eq!(body["items"][0]["location"]["start"], 14);
     }
 
     /// 1801 审查轮 F：并发互斥行为级验证（C 修复的自证）——同一 router 两

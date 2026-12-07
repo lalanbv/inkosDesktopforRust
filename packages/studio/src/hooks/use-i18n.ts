@@ -591,6 +591,15 @@ const strings = {
   "annotations.candidatesStale": { zh: "正文已变化，这批建议已过期——请重新生成", en: "Content changed since these suggestions — re-run revise" },
   "annotations.adoptComplete": { zh: "已采纳并应用到正文", en: "Adopted and applied to the chapter" },
   "annotations.adoptFailed": { zh: "采纳失败", en: "Failed to adopt suggestion" },
+  // R103 批三/1803 号：回复 / 回收站 / 模糊重定位可选。
+  "annotations.strictAnchors": { zh: "严格定位", en: "Strict anchors" },
+  "annotations.replyAdd": { zh: "回复", en: "Reply" },
+  "annotations.replyDelete": { zh: "删除回复", en: "Delete reply" },
+  "annotations.replyPlaceholder": { zh: "追加回复…", en: "Add a reply…" },
+  "annotations.trashTitle": { zh: "回收站", en: "Trash" },
+  "annotations.trashRestore": { zh: "恢复", en: "Restore" },
+  "annotations.trashDelete": { zh: "彻底删除", en: "Delete forever" },
+  "annotations.trashPurge": { zh: "清空回收站", en: "Empty trash" },
 
   // Daemon Control
   "daemon.title": { zh: "守护进程控制", en: "Daemon Control" },

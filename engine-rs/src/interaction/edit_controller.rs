@@ -596,6 +596,9 @@ async fn clear_chapter_runtime_files(root: &Path, chapter_number: u32) -> Vec<St
         format!("{prefix}user-brief.md"),
         format!("{prefix}annotations.json"),
         format!("{prefix}annotation-candidates.json"),
+        // R103 批三/1803：回收站边车同族幸存（删除的批注可恢复——静默
+        // 删除与 1800「保存删光批注」同类）。
+        format!("{prefix}annotation-trash.json"),
     ];
     let runtime_dir = root.join("story").join("runtime");
     let mut removed = Vec::new();

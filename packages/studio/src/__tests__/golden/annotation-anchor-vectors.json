@@ -165,6 +165,23 @@
         "start": 0,
         "end": 6
       }
+    },
+    {
+      "name": "fuzzy-head-unique-strict-allowFuzzy-false",
+      "content": "夜深了。他握紧了手中的剑，指节发力，转身离开。",
+      "anchor": {
+        "quote": "他握紧了手中的剑，指节发白",
+        "prefix": "",
+        "suffix": "",
+        "start": 4,
+        "end": 17
+      },
+      "expect": {
+        "status": "missing",
+        "start": 4,
+        "end": 17
+      },
+      "allowFuzzy": false
     }
   ],
   "annotateView": {
@@ -291,6 +308,15 @@
     {
       "chapter": 7,
       "expectRelative": "story/runtime/chapter-0007.annotations.json"
+    },
+    {
+      "chapter": 1,
+      "expectName": "chapter-0001.annotation-trash.json",
+      "expectRelative": "story/runtime/chapter-0001.annotation-trash.json"
+    },
+    {
+      "chapter": 77,
+      "expectName": "chapter-0077.annotation-trash.json"
     }
   ],
   "validate": [
@@ -323,6 +349,141 @@
         "suffix": "。"
       },
       "expect": null
+    }
+  ],
+  "repliesForm": [
+    {
+      "name": "with-replies-ok",
+      "text": "{\"version\": 1, \"revision\": 2, \"chapter\": 3, \"items\": [{\"id\": \"a-000001\", \"status\": \"pending\", \"content\": \"节奏\", \"anchor\": {\"quote\": \"墨迹未干\", \"prefix\": \"灯下的\", \"suffix\": \"。\", \"start\": 3, \"end\": 7}, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"resolvedAt\": null, \"resolution\": null, \"replies\": [{\"id\": \"r-000001\", \"content\": \"已改，下次注意\", \"createdAt\": \"2026-12-07T09:00:00.000Z\"}]}]}",
+      "chapter": 3,
+      "expectRevision": 2,
+      "expectReplyCount": 1
+    },
+    {
+      "name": "missing-replies-tolerated",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": [{\"id\": \"a-000001\", \"status\": \"pending\", \"content\": \"节奏\", \"anchor\": {\"quote\": \"墨迹未干\", \"prefix\": \"灯下的\", \"suffix\": \"。\", \"start\": 3, \"end\": 7}, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"resolvedAt\": null, \"resolution\": null}]}",
+      "chapter": 3,
+      "expectRevision": 1,
+      "expectReplyCount": 0
+    },
+    {
+      "name": "replies-not-array-fallback",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": [{\"id\": \"a-000001\", \"status\": \"pending\", \"content\": \"节奏\", \"anchor\": {\"quote\": \"墨迹未干\", \"prefix\": \"灯下的\", \"suffix\": \"。\", \"start\": 3, \"end\": 7}, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"resolvedAt\": null, \"resolution\": null, \"replies\": \"x\"}]}",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "reply-missing-id-fallback",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": [{\"id\": \"a-000001\", \"status\": \"pending\", \"content\": \"节奏\", \"anchor\": {\"quote\": \"墨迹未干\", \"prefix\": \"灯下的\", \"suffix\": \"。\", \"start\": 3, \"end\": 7}, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"resolvedAt\": null, \"resolution\": null, \"replies\": [{\"content\": \"x\", \"createdAt\": \"t\"}]}]}",
+      "chapter": 3,
+      "expectFallback": true
+    }
+  ],
+  "trashFile": [
+    {
+      "name": "good-roundtrip",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": [{\"item\": {\"id\": \"a-000001\", \"status\": \"pending\", \"content\": \"节奏\", \"anchor\": {\"quote\": \"墨迹未干\", \"prefix\": \"灯下的\", \"suffix\": \"。\", \"start\": 3, \"end\": 7}, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"resolvedAt\": null, \"resolution\": null, \"replies\": [{\"id\": \"r-000001\", \"content\": \"已改，下次注意\", \"createdAt\": \"2026-12-07T09:00:00.000Z\"}]}, \"trashedAt\": \"2026-12-07T10:00:00.000Z\"}]}",
+      "chapter": 3,
+      "expect": {
+        "version": 1,
+        "revision": 1,
+        "chapter": 3,
+        "items": [
+          {
+            "item": {
+              "id": "a-000001",
+              "status": "pending",
+              "content": "节奏",
+              "anchor": {
+                "quote": "墨迹未干",
+                "prefix": "灯下的",
+                "suffix": "。",
+                "start": 3,
+                "end": 7
+              },
+              "basedOnHash": "0123456789abcdef",
+              "createdAt": "2026-12-07T08:00:00.000Z",
+              "resolvedAt": null,
+              "resolution": null,
+              "replies": [
+                {
+                  "id": "r-000001",
+                  "content": "已改，下次注意",
+                  "createdAt": "2026-12-07T09:00:00.000Z"
+                }
+              ]
+            },
+            "trashedAt": "2026-12-07T10:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "name": "broken-json",
+      "text": "{not json",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "items-not-array",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": \"x\"}",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "missing-trashedAt",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": [{\"item\": {\"id\": \"a-000001\", \"status\": \"pending\", \"content\": \"节奏\", \"anchor\": {\"quote\": \"墨迹未干\", \"prefix\": \"灯下的\", \"suffix\": \"。\", \"start\": 3, \"end\": 7}, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"resolvedAt\": null, \"resolution\": null, \"replies\": [{\"id\": \"r-000001\", \"content\": \"已改，下次注意\", \"createdAt\": \"2026-12-07T09:00:00.000Z\"}]}}]}",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "entry-not-object",
+      "text": "{\"version\": 1, \"revision\": 1, \"chapter\": 3, \"items\": [\"x\"]}",
+      "chapter": 3,
+      "expectFallback": true
+    }
+  ],
+  "nextReplyId": [
+    {
+      "name": "empty",
+      "replies": [],
+      "expect": "r-000001"
+    },
+    {
+      "name": "after-two",
+      "replies": [
+        {
+          "id": "r-000001"
+        },
+        {
+          "id": "r-000002"
+        }
+      ],
+      "expect": "r-000003"
+    },
+    {
+      "name": "gap-picks-max",
+      "replies": [
+        {
+          "id": "r-000002"
+        },
+        {
+          "id": "r-000007"
+        }
+      ],
+      "expect": "r-000008"
+    },
+    {
+      "name": "malformed-ignored",
+      "replies": [
+        {
+          "id": "zz"
+        },
+        {
+          "id": "r-000004"
+        }
+      ],
+      "expect": "r-000005"
     }
   ]
 }
