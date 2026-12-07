@@ -577,6 +577,20 @@ const strings = {
   "annotations.deleted": { zh: "批注已删除", en: "Annotation deleted" },
   "annotations.failed": { zh: "批注操作失败", en: "Annotation action failed" },
   "annotations.createFailed": { zh: "创建批注失败", en: "Failed to create annotation" },
+  // R103 批二/1802 号：统一修改候选面。
+  "annotations.revise": { zh: "统一修改", en: "Revise all" },
+  "annotations.revising": { zh: "生成修改建议中…", en: "Generating suggestions…" },
+  "annotations.reviseFailed": { zh: "生成修改建议失败", en: "Failed to generate revision suggestions" },
+  "annotations.reviseComplete": { zh: "已生成修改建议，请逐块采纳", en: "Suggestions generated — review blocks below" },
+  "annotations.candidatesTitle": { zh: "修改建议", en: "Suggestions" },
+  "annotations.candidatesEmpty": { zh: "暂无修改建议。点「统一修改」按未决批注生成。", en: "No suggestions yet. Click Revise all to generate from pending annotations." },
+  "annotations.candidateAdopt": { zh: "采纳", en: "Adopt" },
+  "annotations.candidateDismiss": { zh: "忽略", en: "Dismiss" },
+  "annotations.candidateAdopted": { zh: "已采纳", en: "Adopted" },
+  "annotations.candidateDismissed": { zh: "已忽略", en: "Dismissed" },
+  "annotations.candidatesStale": { zh: "正文已变化，这批建议已过期——请重新生成", en: "Content changed since these suggestions — re-run revise" },
+  "annotations.adoptComplete": { zh: "已采纳并应用到正文", en: "Adopted and applied to the chapter" },
+  "annotations.adoptFailed": { zh: "采纳失败", en: "Failed to adopt suggestion" },
 
   // Daemon Control
   "daemon.title": { zh: "守护进程控制", en: "Daemon Control" },

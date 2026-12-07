@@ -848,6 +848,9 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
               selection={annotationSelection}
               onSelectionConsumed={() => setAnnotationSelection(null)}
               onLocate={handleLocateAnnotation}
+              // R103 批二/1802：候选块采纳成功 → 以服务端返回的盘上正文刷新
+              // 编辑器（raw 内容同坐标系，与 selectionAnchor 锚定一致）。
+              onContentReplaced={(content) => setEditContent(content)}
               onNotice={setReaderNotice}
               t={t}
             />

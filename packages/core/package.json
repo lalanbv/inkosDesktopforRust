@@ -132,6 +132,10 @@
     "./utils/annotations": {
       "types": "./dist/utils/annotations.d.ts",
       "import": "./dist/utils/annotations.js"
+    },
+    "./utils/annotation-candidates": {
+      "types": "./dist/utils/annotation-candidates.d.ts",
+      "import": "./dist/utils/annotation-candidates.js"
     }
   },
   "files": [

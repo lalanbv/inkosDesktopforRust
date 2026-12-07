@@ -332,6 +332,57 @@ async fn spawn_backfill_mock_llm() -> String {
     format!("http://{addr}")
 }
 
+/// R103 批二/1802 号：统一修改候选 mock LLM——按 prompt 内容分支三形态报告：
+/// 缺省 = 好报告（三块逐字命中章 2 夹具正文，带前导散文围栏）；prompt 含
+/// 「回链缺失夹具」= 引用未知批注编号（回链校验失败）；prompt 含
+/// 「find 不匹配夹具」= 引文区间与该章正文不符（逐字校验失败）。两分支
+/// 共同覆盖「修改报告校验失败不落盘」的 LLM 产生面。
+async fn spawn_candidates_mock_llm() -> String {
+    let good = r#"以下是修改报告：```json
+{"blocks":[
+  {"annotationId":"a-000001","summary":"开场节奏放缓一拍","find":"云海翻涌不息","replace":"云海缓缓翻涌不息","findStart":10,"findEnd":16},
+  {"annotationId":"a-000002","summary":"山雨意象强化","find":"山雨欲来风满楼","replace":"山雨欲来，风已满楼","findStart":17,"findEnd":24},
+  {"annotationId":"a-000003","summary":"少年动作加层次","find":"少年握紧了拳","replace":"少年缓缓握紧了拳","findStart":25,"findEnd":31}
+]}
+```"#;
+    let unknown_ref = r#"```json
+{"blocks":[{"annotationId":"a-999999","summary":"回链缺失","find":"云海翻涌不息","replace":"改","findStart":10,"findEnd":16}]}
+```"#;
+    let find_mismatch = r#"```json
+{"blocks":[{"annotationId":"a-000001","summary":"区间错位","find":"山雨欲来风满楼","replace":"改","findStart":17,"findEnd":24}]}
+```"#;
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            let prompt = body.to_string();
+            let content = if prompt.contains("回链缺失夹具") {
+                unknown_ref
+            } else if prompt.contains("find 不匹配夹具") {
+                find_mismatch
+            } else {
+                good
+            };
+            if body["stream"].as_bool().unwrap_or(false) {
+                let chunk = serde_json::json!({ "choices": [{ "delta": { "content": content } }] });
+                return axum::response::IntoResponse::into_response((
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                ));
+            }
+            axum::response::IntoResponse::into_response(axum::Json(serde_json::json!({
+                "choices": [{ "message": { "role": "assistant", "content": content } }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+            })))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
 /// Rust engine 进程内全量路由（bin 同款装配）：启动路由器按 `llm` 构造（对跑
 /// mock + 对跑 key）。
 async fn spawn_rust_engine(root: &Path, llm: &str) -> String {
@@ -8006,5 +8057,246 @@ async fn annotations_crud_duel() {
 
     eprintln!(
         "1799 批注 CRUD 对跑：两腿同请求序列 id/revision/location/409/400/404 逐项同构；basedOnHash 跨腿同值（FNV 同正文同算法）"
+    );
+}
+
+/// R103 批二/1802 号：批注统一修改候选对跑——章 2 三批注 → POST revise
+/// （mock 产出三块逐字命中报告）→ 201 响应两腿全等（revision/basedOnHash
+/// 跨腿同值/三块同序同值）→ GET candidates 全等 → 逐块 adopt×3 两腿同响应
+/// → 批注全 resolved(mode=adopted)、盘上正文同稿；章 4「回链缺失夹具」→
+/// revise → 500 同文且候选不落盘（回链校验失败）；章 3「find 不匹配夹具」
+/// （正文与章 2 差一字）→ revise → 500 同文且不落盘（逐字校验失败）。
+/// 基线 409 / 重定基线 / 上限 400 的确定性面由两腿路由测试自有覆盖。
+#[tokio::test]
+async fn annotation_candidates_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_candidates_mock_llm().await;
+    let chapter_two = "云海翻涌不息，山雨欲来风满楼。少年握紧了拳。";
+    let chapter_three = "云海翻涌不息，山雨欲来风满廊。少年握紧了拳。";
+    write_fixture_with_chapters(
+        &root,
+        &llm,
+        &[
+            ("0002_云涌", "云涌", chapter_two),
+            ("0003_风紧", "风紧", chapter_three),
+            ("0004_回链", "回链", "回链缺失夹具正文。"),
+        ],
+    );
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    // 两腿各自建章批注：章 2 三条 = 三块验收；章 3/4 各一条标记 mock 分支。
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        for (chapter, content, quote, start, end) in [
+            (2u32, "节奏可以再紧一点", "云海翻涌不息", 10u32, 16u32),
+            (2, "山雨意象要有呼应", "山雨欲来风满楼", 17, 24),
+            (2, "少年动作加层次", "少年握紧了拳", 25, 31),
+            (3, "find 不匹配夹具", "云海翻涌不息", 10, 16),
+            (4, "回链缺失夹具", "回链缺失夹具正文", 10, 18),
+        ] {
+            let payload = format!(
+                r##"{{"content":"{content}","quote":"{quote}","prefix":"","suffix":"","start":{start},"end":{end}}}"##
+            );
+            let (status, body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::POST,
+                &format!("/api/v1/books/b1/chapters/{chapter}/annotations"),
+                Some(payload.as_str()),
+            )
+            .await;
+            assert_eq!(status, 201, "{leg} 章{chapter} 建批注失败：{body}");
+        }
+    }
+
+    let revise = |base: String, chapter: u32| {
+        let path = format!("/api/v1/books/b1/chapters/{chapter}/annotations/revise");
+        async move {
+            send_json(
+                &loopback_client(),
+                base.as_str(),
+                reqwest::Method::POST,
+                path.as_str(),
+                Some("{}"),
+            )
+            .await
+        }
+    };
+
+    // ── 章 2：三批注一次调用产出三个可独立采纳的块 ──────────────────
+    let mut revise_bodies = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = revise(base.to_string(), 2).await;
+        assert_eq!(status, 201, "{leg} revise 失败：{body}");
+        assert_eq!(body["revision"], 1, "{leg} 候选 revision 起步");
+        assert_eq!(body["contentStale"], false, "{leg} contentStale 初值");
+        assert_eq!(
+            body["blocks"].as_array().map(Vec::len),
+            Some(3),
+            "{leg} 三条批注产出三块：{body}"
+        );
+        for (index, expect) in [
+            ("a-000001", "云海翻涌不息", "云海缓缓翻涌不息", 10u64, 16u64),
+            ("a-000002", "山雨欲来风满楼", "山雨欲来，风已满楼", 17, 24),
+            ("a-000003", "少年握紧了拳", "少年缓缓握紧了拳", 25, 31),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let block = &body["blocks"][index];
+            assert_eq!(block["annotationId"], expect.0, "{leg} 块 {index} 回链");
+            assert_eq!(block["find"], expect.1, "{leg} 块 {index} find");
+            assert_eq!(block["replace"], expect.2, "{leg} 块 {index} replace");
+            assert_eq!(block["findStart"], expect.3, "{leg} 块 {index} findStart");
+            assert_eq!(block["findEnd"], expect.4, "{leg} 块 {index} findEnd");
+            assert_eq!(block["status"], "pending", "{leg} 块 {index} 初态");
+        }
+        // GET candidates 与 revise 响应同构（contentStale 派生 false）。
+        let (status, listed) =
+            get_json(base, "/api/v1/books/b1/chapters/2/annotations/candidates").await;
+        assert_eq!(status, 200, "{leg} GET candidates 失败：{listed}");
+        assert_eq!(listed, body, "{leg} GET 与 revise 响应全等");
+        revise_bodies.insert(leg.to_string(), body);
+    }
+    // 跨腿全等比较前归一 createdAt（两腿各自即时生成，时间戳必然不同）。
+    let normalize_created_at = |mut value: Value| -> Value {
+        value["createdAt"] = Value::String(String::new());
+        value
+    };
+    assert_eq!(
+        normalize_created_at(revise_bodies["rust"].clone()),
+        normalize_created_at(revise_bodies["ts"].clone()),
+        "两腿 revise 响应必须全等（basedOnHash 跨腿同值 + 块同序同值）"
+    );
+
+    // ── 章 2：逐块采纳（中段 → 首 → 尾，三块独立采纳）──────────────
+    // 采纳响应 content = 盘上真值（含标题行）；章替换事务补尾换行——第二轮
+    // 起响应带尾换行，运行变量按盘上状态推进。
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let mut content = format!("# 第2章 云涌\n\n{chapter_two}");
+        for (annotation_id, find, replace, expect_revision, expect_candidates) in [
+            (
+                "a-000002",
+                "山雨欲来风满楼",
+                "山雨欲来，风已满楼",
+                4u64,
+                2u64,
+            ),
+            ("a-000001", "云海翻涌不息", "云海缓缓翻涌不息", 5, 3),
+            ("a-000003", "少年握紧了拳", "少年缓缓握紧了拳", 6, 4),
+        ] {
+            let (status, body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::POST,
+                &format!(
+                    "/api/v1/books/b1/chapters/2/annotations/candidates/{annotation_id}/adopt"
+                ),
+                Some("{}"),
+            )
+            .await;
+            assert_eq!(status, 200, "{leg} adopt {annotation_id} 失败：{body}");
+            assert_eq!(body["ok"], true, "{leg} adopt {annotation_id} ok");
+            assert_eq!(body["revision"], expect_revision, "{leg} 批注 revision");
+            assert_eq!(
+                body["candidatesRevision"], expect_candidates,
+                "{leg} 候选 revision"
+            );
+            content = content.replace(find, replace);
+            assert_eq!(body["content"], content, "{leg} 采纳后正文");
+            // 事务补尾换行语义=确保恰一（已有则不追加）。
+            if !content.ends_with('\n') {
+                content.push('\n');
+            }
+        }
+        // 批注全 resolved(mode=adopted)。
+        let (status, listed) = get_json(base, "/api/v1/books/b1/chapters/2/annotations").await;
+        assert_eq!(status, 200, "{leg} 尾读批注失败：{listed}");
+        for item in listed["items"].as_array().unwrap() {
+            assert_eq!(item["status"], "resolved", "{leg} {} 应已解决", item["id"]);
+            assert_eq!(item["resolution"]["mode"], "adopted", "{leg} 解决方式");
+        }
+        // 候选块全 adopted。
+        let (status, candidates) =
+            get_json(base, "/api/v1/books/b1/chapters/2/annotations/candidates").await;
+        assert_eq!(status, 200, "{leg} 尾读候选失败：{candidates}");
+        for block in candidates["blocks"].as_array().unwrap() {
+            assert_eq!(
+                block["status"], "adopted",
+                "{leg} {} 应已采纳",
+                block["annotationId"]
+            );
+        }
+    }
+    // 两腿盘上正文同稿（含标题行 + 事务补尾换行）。
+    let final_content = format!(
+        "# 第2章 云涌\n\n{}\n",
+        chapter_two
+            .replace("山雨欲来风满楼", "山雨欲来，风已满楼")
+            .replace("云海翻涌不息", "云海缓缓翻涌不息")
+            .replace("少年握紧了拳", "少年缓缓握紧了拳")
+    );
+    let ts_disk = tokio::fs::read_to_string(
+        root.join("works")
+            .join("b1")
+            .join("source")
+            .join("chapters")
+            .join("0002_云涌.md"),
+    )
+    .await
+    .unwrap();
+    let rust_disk = tokio::fs::read_to_string(
+        root.join("books")
+            .join("b1")
+            .join("chapters")
+            .join("0002_云涌.md"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ts_disk, final_content, "TS 腿盘上终稿");
+    assert_eq!(rust_disk, final_content, "Rust 腿盘上终稿");
+
+    // ── 章 4：回链缺失 → 500 同文且候选不落盘 ──────────────────────
+    // ── 章 3：find 不匹配 → 500 同文且候选不落盘 ───────────────────
+    for (chapter, expect_error) in [
+        (
+            4u32,
+            "modification report block references unknown annotation: a-999999",
+        ),
+        (
+            3,
+            "modification report block a-000001 find does not match chapter content at given range",
+        ),
+    ] {
+        let mut errors = std::collections::BTreeMap::new();
+        for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+            let (status, body) = revise(base.to_string(), chapter).await;
+            assert_eq!(status, 500, "{leg} 章{chapter} 应 500：{body}");
+            assert_eq!(body["error"], expect_error, "{leg} 章{chapter} 错误文案");
+            errors.insert(leg.to_string(), body);
+            let (status, empty) = get_json(
+                base,
+                &format!("/api/v1/books/b1/chapters/{chapter}/annotations/candidates"),
+            )
+            .await;
+            assert_eq!(status, 200, "{leg} 章{chapter} 候选读失败：{empty}");
+            assert_eq!(empty["revision"], 0, "{leg} 章{chapter} 失败不落盘");
+            assert_eq!(
+                empty["blocks"].as_array().map(Vec::len),
+                Some(0),
+                "{leg} 章{chapter} 候选空表"
+            );
+        }
+        assert_eq!(errors["rust"], errors["ts"], "章{chapter} 两腿错误响应全等");
+    }
+
+    eprintln!(
+        "1802 统一修改候选对跑：三批注一次调用产出三块两腿全等（basedOnHash 跨腿同值）；逐块 adopt×3 两腿同响应、批注全 adopted、盘上同稿；回链缺失与 find 不匹配两腿 500 同文不落盘"
     );
 }

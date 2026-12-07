@@ -186,6 +186,15 @@ import {
   parseAnnotationsFile,
   validateAnnotationInput,
   MAX_ANNOTATIONS_PER_CHAPTER,
+  // R103 批二/1802 号：统一修改候选（报告解析/候选留存/采纳应用）。
+  MAX_ANNOTATIONS_PER_REVISE,
+  applyCandidateBlock,
+  candidatesFileName,
+  candidatesRelativePath,
+  parseCandidatesFile,
+  parseModificationReport,
+  type AnnotationCandidatesFile,
+  type AnnotationCandidateStatus,
   type AnnotationFile,
   type AnnotationItem,
   addTrustedSource,
@@ -4147,6 +4156,292 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const nextFile: AnnotationFile = { ...file, revision: file.revision + 1, items };
       await writeAnnotationsFile(id, nextFile);
       return c.json({ ok: true, revision: nextFile.revision, removedId: annotationId });
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  // ── R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳）────────
+  //
+  // POST  …/annotations/revise                            LLM 修改报告 → 回链校验 → 覆写候选边车（201）
+  // GET   …/annotations/candidates                        候选读取（含 contentStale 派生）
+  // POST  …/annotations/candidates/:annotationId/adopt    块采纳（正文替换 + 批注转 adopted + 块标 adopted）
+  // POST  …/annotations/candidates/:annotationId/dismiss  块忽略（仅候选边车）
+  //
+  // 候选边车 story/runtime/chapter-NNNN.annotation-candidates.json（与批注
+  // 边车同族前缀：章合并/重排产物重编号整族跟走；章替换事务 clear 保留名单
+  // 同族补该后缀——1800 号「保存删光批注」教训不重演）。basedOnHash 记生成
+  // 时正文指纹；采纳前盘上正文指纹必须与之相等，否则 409
+  // ANNOTATION_CANDIDATE_BASELINE_CONFLICT（正文已变的候选不被采纳）。
+
+  const readCandidatesFile = async (id: string, num: number): Promise<AnnotationCandidatesFile> => {
+    const path = join(state.bookDir(id), candidatesRelativePath(num));
+    try {
+      return parseCandidatesFile(await readFile(path, "utf-8"), num);
+    } catch {
+      return { version: 1, revision: 0, chapter: num, basedOnHash: "", createdAt: "", blocks: [] };
+    }
+  };
+
+  const writeCandidatesFile = async (id: string, file: AnnotationCandidatesFile): Promise<void> => {
+    await commitAtomicFileSet({
+      rootDir: state.bookDir(id),
+      writes: [
+        {
+          relativePath: candidatesRelativePath(file.chapter),
+          content: `${JSON.stringify(file, null, 2)}\n`,
+        },
+      ],
+    });
+  };
+
+  const candidateBaselineConflict = (file: AnnotationCandidatesFile, diskContent: string) =>
+    file.basedOnHash.length > 0 && file.basedOnHash !== editorBaselineHash(diskContent)
+      ? {
+          error:
+            "Chapter was modified since these suggestions were generated. Re-run annotation revise.",
+          code: "ANNOTATION_CANDIDATE_BASELINE_CONFLICT",
+          basedOnHash: file.basedOnHash,
+        }
+      : null;
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations/revise", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const diskContent = await readChapterDiskContent(id, num);
+      if (diskContent === null) {
+        return c.json({ error: `Chapter ${num} not found.` }, 404);
+      }
+      const annotations = await readAnnotationsFile(id, num);
+      const pending = annotations.items.filter((item) => item.status === "pending");
+      if (pending.length === 0) {
+        return c.json({ error: "no pending annotations to revise" }, 400);
+      }
+      if (pending.length > MAX_ANNOTATIONS_PER_REVISE) {
+        return c.json(
+          { error: `annotation revise supports at most ${MAX_ANNOTATIONS_PER_REVISE} pending annotations per call` },
+          400,
+        );
+      }
+      // 全程书锁（回链校验所对的 pending 集在 LLM 调用期间不许变）。
+      const existing = await readCandidatesFile(id, num);
+      const book = await state.loadBookConfig(id);
+      const language = book.language === "en" ? "en" : "zh";
+      const pipelineConfig = await buildPipelineConfig({ bookIdForSettings: id });
+      const annotationLines = pending
+        .map((item) => `- ${item.id}: ${item.content}（${language === "en" ? "quote" : "引文"}：${item.anchor.quote}）`)
+        .join("\n");
+      const system = language === "en"
+        ? [
+            "You are a fiction editor making targeted revisions to chapter content based on reader annotations.",
+            'Output only one JSON object, nothing else: {"blocks":[{"annotationId":"annotation id","summary":"one-line rationale","find":"verbatim source text from the chapter","replace":"revised text","findStart":start,"findEnd":end}]}',
+            "findEnd is exclusive, in UTF-16 code units, counting the title line from 0.",
+            "Rules: annotationId must be one of the given annotation ids, at most one block per annotation; find must match the chapter verbatim and agree with findStart/findEnd exactly; omit annotations you do not change; blocks may be empty.",
+          ].join("\n")
+        : [
+            "你是小说编辑，针对读者批注对章节正文做定点修改。",
+            '只输出一个 JSON 对象，不要输出其他文字：{"blocks":[{"annotationId":"批注编号","summary":"一句话修改说明","find":"要替换的原文字面（逐字来自正文）","replace":"改后的文字","findStart":起始下标,"findEnd":结束下标}]}',
+            "findEnd 不含端点，UTF-16 码元下标，含标题行从 0 起算。",
+            "规则：annotationId 必须使用给出的批注编号，每条批注至多一块；find 必须逐字来自正文且与 findStart/findEnd 完全一致；不需要修改的批注不要输出块；blocks 可以为空数组。",
+          ].join("\n");
+      const user = language === "en"
+        ? [`Book: ${book.title}`, `Chapter: ${num}`, "Pending annotations:", annotationLines, "Chapter content:", diskContent].join("\n")
+        : [`书名：${book.title}`, `章节：第${num}章`, "未决批注：", annotationLines, "正文：", diskContent].join("\n");
+      const response = await runWorkerAgent(
+        pipelineConfig.client,
+        pipelineConfig.model,
+        [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        { maxTokens: 4096, signal: c.req.raw.signal },
+      );
+      // 回链校验：任一块引用未知/非未决编号或 find 未逐字命中 → 整份失败不落盘。
+      const report = parseModificationReport(response.content, diskContent, pending);
+      if (!report.ok) {
+        return c.json({ error: report.error }, 500);
+      }
+      const candidatesFile: AnnotationCandidatesFile = {
+        version: 1,
+        revision: existing.revision + 1,
+        chapter: num,
+        basedOnHash: editorBaselineHash(diskContent),
+        createdAt: new Date().toISOString(),
+        blocks: report.blocks.map((block) => ({ ...block, status: "pending" as AnnotationCandidateStatus })),
+      };
+      await writeCandidatesFile(id, candidatesFile);
+      return c.json({ ...candidatesFile, contentStale: false }, 201);
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.get("/api/v1/books/:id/chapters/:num/annotations/candidates", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const diskContent = await readChapterDiskContent(id, num);
+    if (diskContent === null) {
+      return c.json({ error: `Chapter ${num} not found.` }, 404);
+    }
+    const file = await readCandidatesFile(id, num);
+    const contentStale =
+      file.basedOnHash.length > 0 && file.basedOnHash !== editorBaselineHash(diskContent);
+    return c.json({ ...file, contentStale });
+  });
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations/candidates/:annotationId/adopt", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const diskContent = await readChapterDiskContent(id, num);
+      if (diskContent === null) {
+        return c.json({ error: `Chapter ${num} not found.` }, 404);
+      }
+      const candidates = await readCandidatesFile(id, num);
+      if (candidates.revision === 0) {
+        return c.json({ error: "annotation candidates not found" }, 404);
+      }
+      const block = candidates.blocks.find((entry) => entry.annotationId === annotationId);
+      if (!block || block.status !== "pending") {
+        return c.json({ error: `Candidate block for annotation ${annotationId} not found` }, 404);
+      }
+      // 基线守卫：盘上正文指纹 ≠ 生成时指纹 → 409（正文已变的候选不被采纳）。
+      const conflict = candidateBaselineConflict(candidates, diskContent);
+      if (conflict) return c.json(conflict, 409);
+      // 双保险：find 区间逐字核实（基线相等下不可达，防写入面漂移）。
+      if (diskContent.slice(block.findStart, block.findEnd) !== block.find) {
+        return c.json(
+          {
+            error:
+              "Chapter was modified since these suggestions were generated. Re-run annotation revise.",
+            code: "ANNOTATION_CANDIDATE_BASELINE_CONFLICT",
+            basedOnHash: candidates.basedOnHash,
+          },
+          409,
+        );
+      }
+      const annotations = await readAnnotationsFile(id, num);
+      const annotationIndex = annotations.items.findIndex((item) => item.id === annotationId);
+      if (annotationIndex < 0) {
+        return c.json({ error: `Annotation ${annotationId} not found` }, 404);
+      }
+      const newContent = applyCandidateBlock(diskContent, block);
+      // 章替换事务（版本账本 versionSource=revision；clear 保留名单含批注/候选边车）。
+      await executeEditTransaction(
+        {
+          bookDir: (bookId) => state.bookDir(bookId),
+          loadChapterIndex: (bookId) => state.loadChapterIndex(bookId),
+          saveChapterIndex: (bookId, index) => state.saveChapterIndex(bookId, index),
+        },
+        {
+          kind: "chapter-replace",
+          bookId: id,
+          chapterNumber: num,
+          fullText: newContent,
+          versionSource: "revision",
+        },
+      );
+      // 批注转已解决（resolution.mode="adopted"）。
+      const now = new Date().toISOString();
+      const nextItems = annotations.items.map((entry, at) =>
+        at === annotationIndex
+          ? { ...entry, status: "resolved" as const, resolvedAt: now, resolution: { mode: "adopted" as const } }
+          : entry,
+      );
+      const nextAnnotations: AnnotationFile = {
+        ...annotations,
+        revision: annotations.revision + 1,
+        items: nextItems,
+      };
+      await writeAnnotationsFile(id, nextAnnotations);
+      // 候选块标 adopted 并重定基线：三块可独立采纳——采纳一块后正文已变，
+      // 其余 pending 块按本块替换的长度差平移区间、basedOnHash 更新为盘上
+      // 新正文指纹（事务补尾换行——基线哈希必须对盘上真值取，否则下轮
+      // GET contentStale 与文件级 409 守卫恒误报）；与本块区间重叠的 pending
+      // 块随采纳自动忽略（该区域已被改写，保留只会产出误导性 409）。
+      const persistedContent = await readChapterDiskContent(id, num);
+      if (persistedContent === null) {
+        return c.json({ error: `Chapter ${num} not found.` }, 404);
+      }
+      const delta = block.replace.length - (block.findEnd - block.findStart);
+      const nextCandidates: AnnotationCandidatesFile = {
+        ...candidates,
+        revision: candidates.revision + 1,
+        basedOnHash: editorBaselineHash(persistedContent),
+        blocks: candidates.blocks.map((entry) => {
+          if (entry.annotationId === annotationId) {
+            return { ...entry, status: "adopted" as const };
+          }
+          if (entry.status !== "pending") return entry;
+          if (entry.findStart >= block.findEnd) {
+            return {
+              ...entry,
+              findStart: entry.findStart + delta,
+              findEnd: entry.findEnd + delta,
+            };
+          }
+          if (entry.findEnd <= block.findStart) return entry;
+          return { ...entry, status: "dismissed" as const };
+        }),
+      };
+      await writeCandidatesFile(id, nextCandidates);
+      return c.json({
+        ok: true,
+        annotationId,
+        revision: nextAnnotations.revision,
+        candidatesRevision: nextCandidates.revision,
+        content: newContent,
+      });
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.post("/api/v1/books/:id/chapters/:num/annotations/candidates/:annotationId/dismiss", async (c) => {
+    const id = c.req.param("id");
+    const num = chapterParam(c.req.param("num"));
+    const annotationId = c.req.param("annotationId");
+    if (num === null) {
+      return c.json({ error: `Chapter ${c.req.param("num")} not found.` }, 404);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const diskContent = await readChapterDiskContent(id, num);
+      if (diskContent === null) {
+        return c.json({ error: `Chapter ${num} not found.` }, 404);
+      }
+      const candidates = await readCandidatesFile(id, num);
+      if (candidates.revision === 0) {
+        return c.json({ error: "annotation candidates not found" }, 404);
+      }
+      const block = candidates.blocks.find((entry) => entry.annotationId === annotationId);
+      if (!block || block.status !== "pending") {
+        return c.json({ error: `Candidate block for annotation ${annotationId} not found` }, 404);
+      }
+      const nextCandidates: AnnotationCandidatesFile = {
+        ...candidates,
+        revision: candidates.revision + 1,
+        blocks: candidates.blocks.map((entry) =>
+          entry.annotationId === annotationId ? { ...entry, status: "dismissed" as const } : entry,
+        ),
+      };
+      await writeCandidatesFile(id, nextCandidates);
+      return c.json({ ok: true, annotationId, candidatesRevision: nextCandidates.revision });
     } finally {
       await releaseLock();
     }

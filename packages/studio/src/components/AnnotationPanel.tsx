@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, MessageSquare, RotateCcw, Trash2 } from "lucide-react";
+import { Check, MessageSquare, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
 import type { TFunction } from "../hooks/use-i18n";
 import { fetchJson } from "../hooks/use-api";
 
@@ -11,6 +11,11 @@ import { fetchJson } from "../hooks/use-api";
  * 失锚不清除仍可读可复制）。创建由 ChapterReader 工具条划选发起
  * （selectionAnchor 截取引文与前后文，位置锚 UTF-16 传 start/end），
  * 本面板负责创建表单、列表与解决/重开/删除/定位。
+ *
+ * R103 批二/1802 号：统一修改候选区——「统一修改」按本章未决批注走
+ * POST …/annotations/revise（LLM 修改报告，回链校验失败不落盘），候选
+ * 逐块采纳/忽略（R83 逐块采纳语义：每块可独立采纳，采纳即正文替换 +
+ * 对应批注转 adopted）。正文已变（contentStale）时提示重新生成。
  */
 
 export interface AnnotationAnchorView {
@@ -34,10 +39,28 @@ export interface AnnotationItemView {
   readonly stale: boolean;
 }
 
+/** 候选块视图（批二/1802）。 */
+export interface AnnotationCandidateBlockView {
+  readonly annotationId: string;
+  readonly summary: string;
+  readonly find: string;
+  readonly replace: string;
+  readonly findStart: number;
+  readonly findEnd: number;
+  readonly status: "pending" | "adopted" | "dismissed";
+}
+
 interface AnnotationsResponse {
   readonly revision: number;
   readonly items: ReadonlyArray<AnnotationItemView>;
   readonly staleCount: number;
+}
+
+interface CandidatesResponse {
+  readonly revision: number;
+  readonly basedOnHash: string;
+  readonly blocks: ReadonlyArray<AnnotationCandidateBlockView>;
+  readonly contentStale: boolean;
 }
 
 /** 划选 → 锚点截取（引文 + 前后文各 200 码点 + UTF-16 位置）。空选区 null。 */
@@ -70,6 +93,8 @@ export interface AnnotationPanelProps {
   readonly onSelectionConsumed: () => void;
   /** 侧栏条目「定位」→ 父组件在编辑器中设置选区并滚动。 */
   readonly onLocate: (start: number, end: number) => void;
+  /** 候选块采纳成功 → 父组件以服务端返回的盘上正文刷新编辑器（批二/1802）。 */
+  readonly onContentReplaced: (content: string) => void;
   readonly onNotice: (message: string) => void;
   readonly t: TFunction;
 }
@@ -80,12 +105,16 @@ export function AnnotationPanel({
   selection,
   onSelectionConsumed,
   onLocate,
+  onContentReplaced,
   onNotice,
   t,
 }: AnnotationPanelProps) {
   const [data, setData] = useState<AnnotationsResponse | null>(null);
+  const [candidates, setCandidates] = useState<CandidatesResponse | null>(null);
   const [draftContent, setDraftContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [revising, setRevising] = useState(false);
+  const [actingBlock, setActingBlock] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -98,9 +127,21 @@ export function AnnotationPanel({
     }
   }, [bookId, chapterNumber]);
 
+  const loadCandidates = useCallback(async () => {
+    try {
+      const payload = await fetchJson<CandidatesResponse>(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/candidates`,
+      );
+      setCandidates(payload);
+    } catch {
+      setCandidates(null);
+    }
+  }, [bookId, chapterNumber]);
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadCandidates();
+  }, [load, loadCandidates]);
 
   const handleCreate = async () => {
     if (!selection || draftContent.trim().length === 0 || submitting) return;
@@ -125,6 +166,58 @@ export function AnnotationPanel({
       onNotice(e instanceof Error ? e.message : t("annotations.createFailed"));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  /** 统一修改：LLM 报告 → 回链校验 → 覆写候选边车（批二/1802）。 */
+  const handleRevise = async () => {
+    if (revising) return;
+    setRevising(true);
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/revise`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      onNotice(t("annotations.reviseComplete"));
+      await Promise.all([load(), loadCandidates()]);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.reviseFailed"));
+    } finally {
+      setRevising(false);
+    }
+  };
+
+  const handleAdopt = async (annotationId: string) => {
+    if (actingBlock) return;
+    setActingBlock(annotationId);
+    try {
+      const result = await fetchJson<{ content: string }>(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/candidates/${annotationId}/adopt`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      onContentReplaced(result.content);
+      onNotice(t("annotations.adoptComplete"));
+      await Promise.all([load(), loadCandidates()]);
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.adoptFailed"));
+    } finally {
+      setActingBlock(null);
+    }
+  };
+
+  const handleDismiss = async (annotationId: string) => {
+    if (actingBlock) return;
+    setActingBlock(annotationId);
+    try {
+      await fetchJson(
+        `/books/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/annotations/candidates/${annotationId}/dismiss`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      await loadCandidates();
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : t("annotations.failed"));
+    } finally {
+      setActingBlock(null);
     }
   };
 
@@ -157,7 +250,9 @@ export function AnnotationPanel({
     }
   };
 
-  const items = data?.items ?? [];
+  // 形态守卫：响应缺 items/非数组（如 mock 兜底 {} 或损坏响应）不崩——
+  // 列表与未决计数统一从守卫后的数组派生。
+  const items = Array.isArray(data?.items) ? data.items : [];
 
   return (
     <section
@@ -172,6 +267,17 @@ export function AnnotationPanel({
           {items.length > 0 ? ` · ${items.length}` : ""}
           {data && data.staleCount > 0 ? ` · ${t("annotations.stale")} ${data.staleCount}` : ""}
         </span>
+        {items.filter((item) => item.status === "pending").length > 0 ? (
+          <button
+            onClick={() => void handleRevise()}
+            disabled={revising}
+            data-testid="annotation-revise"
+            className="ml-auto flex items-center gap-1 px-2 py-1 rounded bg-primary/10 text-primary hover:bg-primary/20 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+          >
+            <Sparkles size={11} className={revising ? "animate-pulse" : ""} />
+            {revising ? t("annotations.revising") : t("annotations.revise")}
+          </button>
+        ) : null}
       </div>
 
       {selection ? (
@@ -288,6 +394,78 @@ export function AnnotationPanel({
           })}
         </ul>
       )}
+
+      {candidates && Array.isArray(candidates.blocks) && candidates.blocks.length > 0 ? (
+        <div data-testid="annotation-candidates" className="mt-4 pt-3 border-t border-border/40">
+          <div className="flex items-center gap-2 text-[11px] font-bold text-muted-foreground mb-2">
+            <Sparkles size={12} className="text-primary/60" />
+            <span>{t("annotations.candidatesTitle")}</span>
+          </div>
+          {candidates.contentStale ? (
+            <div
+              data-testid="annotation-candidates-stale"
+              className="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-700 dark:text-amber-300"
+            >
+              {t("annotations.candidatesStale")}
+            </div>
+          ) : null}
+          <ul className="flex flex-col gap-2">
+            {candidates.blocks.map((block) => (
+              <li
+                key={block.annotationId}
+                data-testid={`annotation-candidate-${block.annotationId}`}
+                className={`rounded-lg border p-2.5 text-xs ${
+                  block.status === "pending"
+                    ? "border-primary/30 bg-background"
+                    : "border-border/30 bg-secondary/30 opacity-75"
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary">
+                    {block.annotationId}
+                  </span>
+                  {block.status !== "pending" ? (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-secondary text-muted-foreground">
+                      {block.status === "adopted"
+                        ? t("annotations.candidateAdopted")
+                        : t("annotations.candidateDismissed")}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-[11px] text-muted-foreground mb-1">{block.summary}</p>
+                <p className="rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive whitespace-pre-wrap line-clamp-3">
+                  − {block.find}
+                </p>
+                <p className="mt-1 rounded bg-primary/10 px-2 py-1 text-[11px] text-primary whitespace-pre-wrap line-clamp-3">
+                  + {block.replace}
+                </p>
+                {block.status === "pending" ? (
+                  <div className="flex gap-2 mt-2">
+                    <button
+                      onClick={() => void handleAdopt(block.annotationId)}
+                      disabled={actingBlock !== null}
+                      data-testid={`annotation-adopt-${block.annotationId}`}
+                      className="flex items-center gap-1 px-2 py-1 rounded bg-primary text-primary-foreground text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Check size={11} />
+                      {t("annotations.candidateAdopt")}
+                    </button>
+                    <button
+                      onClick={() => void handleDismiss(block.annotationId)}
+                      disabled={actingBlock !== null}
+                      data-testid={`annotation-dismiss-${block.annotationId}`}
+                      className="flex items-center gap-1 px-2 py-1 rounded bg-secondary hover:bg-secondary/70 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <X size={11} />
+                      {t("annotations.candidateDismiss")}
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </section>
   );
 }

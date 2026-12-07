@@ -1437,6 +1437,12 @@ use crate::utils::annotations::{
     AnnotationAnchor, AnnotationFile, AnnotationItem, AnnotationResolution, AnnotationStatus,
     MAX_ANNOTATIONS_PER_CHAPTER,
 };
+// R103 批二/1802 号：统一修改候选（报告解析/候选留存/采纳应用）。
+use crate::utils::annotation_candidates::{
+    apply_candidate_block, candidates_file_name, default_candidates_file, parse_candidates_file,
+    parse_modification_report, AnnotationCandidateBlock, AnnotationCandidateStatus,
+    AnnotationCandidatesFile, MAX_ANNOTATIONS_PER_REVISE,
+};
 
 /// 批注域 per-book 互斥（1799 审查轮补：TS 腿 POST/PATCH/DELETE 在
 /// acquireBookLock 内做边车 read-modify-write，Rust 侧此前无锁=并发双写
@@ -1830,6 +1836,476 @@ pub async fn delete_annotation(
     (
         StatusCode::OK,
         Json(json!({ "ok": true, "revision": file.revision, "removedId": annotation_id })),
+    )
+}
+
+// ── R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳）────────
+//
+// POST  …/annotations/revise                            LLM 修改报告 → 回链校验 → 覆写候选边车（201）
+// GET   …/annotations/candidates                        候选读取（含 contentStale 派生）
+// POST  …/annotations/candidates/{annotationId}/adopt   块采纳（正文替换 + 批注转 adopted + 块标 adopted）
+// POST  …/annotations/candidates/{annotationId}/dismiss 块忽略（仅候选边车）
+//
+// 候选边车 story/runtime/chapter-NNNN.annotation-candidates.json（与批注
+// 边车同族前缀：章合并/重排产物重编号整族跟走；章替换事务 clear 保留名单
+// 同族补该后缀——1800 号「保存删光批注」教训不重演）。basedOnHash 记生成
+// 时正文指纹；采纳前盘上正文指纹必须与之相等，否则 409
+// ANNOTATION_CANDIDATE_BASELINE_CONFLICT（正文已变的候选不被采纳）。
+
+async fn read_candidates_file(
+    book_dir: &std::path::Path,
+    chapter: u32,
+) -> AnnotationCandidatesFile {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(candidates_file_name(chapter));
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) => parse_candidates_file(&text, chapter),
+        Err(_) => default_candidates_file(chapter),
+    }
+}
+
+async fn write_candidates_file(
+    book_dir: &std::path::Path,
+    file: &AnnotationCandidatesFile,
+) -> Result<(), String> {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(candidates_file_name(file.chapter));
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("Failed to create runtime directory: {error}"))?;
+    }
+    let mut serialized = serde_json::to_string_pretty(file)
+        .map_err(|error| format!("Failed to serialize candidates: {error}"))?;
+    serialized.push('\n');
+    crate::utils::atomic_file_set::write_file_atomic(&path, &serialized)
+        .await
+        .map_err(|error| format!("Failed to write candidates: {error}"))
+}
+
+fn candidate_baseline_conflict(
+    file: &AnnotationCandidatesFile,
+    disk_content: &str,
+) -> Option<serde_json::Value> {
+    if !file.based_on_hash.is_empty()
+        && file.based_on_hash != crate::utils::editor_draft::editor_baseline_hash(disk_content)
+    {
+        return Some(json!({
+            "error": "Chapter was modified since these suggestions were generated. Re-run annotation revise.",
+            "code": "ANNOTATION_CANDIDATE_BASELINE_CONFLICT",
+            "basedOnHash": file.based_on_hash,
+        }));
+    }
+    None
+}
+
+/// LLM 修改报告 → 回链校验 → 覆写候选边车（201）。全程批注域书锁（回链
+/// 校验所对的 pending 集在 LLM 调用期间不许变）；提示词与 TS 腿逐字同文。
+pub async fn revise_annotations(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let Some(disk_content) = chapter_disk_content(&book_dir, chapter_number).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    };
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let annotations = read_annotations_file(&book_dir, chapter_number).await;
+    let pending: Vec<&AnnotationItem> = annotations
+        .items
+        .iter()
+        .filter(|item| item.status == AnnotationStatus::Pending)
+        .collect();
+    if pending.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "no pending annotations to revise" })),
+        );
+    }
+    if pending.len() > MAX_ANNOTATIONS_PER_REVISE {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({ "error": format!("annotation revise supports at most {MAX_ANNOTATIONS_PER_REVISE} pending annotations per call") }),
+            ),
+        );
+    }
+    let existing = read_candidates_file(&book_dir, chapter_number).await;
+    let book = match runtime.state.load_book_config(&book_id).await {
+        Ok(book) => book,
+        Err(error) => return internal_error(error),
+    };
+    let is_en = book.language.as_deref() == Some("en");
+    let annotation_lines = pending
+        .iter()
+        .map(|item| {
+            if is_en {
+                format!(
+                    "- {}: {}（quote：{}）",
+                    item.id, item.content, item.anchor.quote
+                )
+            } else {
+                format!(
+                    "- {}: {}（引文：{}）",
+                    item.id, item.content, item.anchor.quote
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let system = if is_en {
+        [
+            "You are a fiction editor making targeted revisions to chapter content based on reader annotations.",
+            "Output only one JSON object, nothing else: {\"blocks\":[{\"annotationId\":\"annotation id\",\"summary\":\"one-line rationale\",\"find\":\"verbatim source text from the chapter\",\"replace\":\"revised text\",\"findStart\":start,\"findEnd\":end}]}",
+            "findEnd is exclusive, in UTF-16 code units, counting the title line from 0.",
+            "Rules: annotationId must be one of the given annotation ids, at most one block per annotation; find must match the chapter verbatim and agree with findStart/findEnd exactly; omit annotations you do not change; blocks may be empty.",
+        ].join("\n")
+    } else {
+        [
+            "你是小说编辑，针对读者批注对章节正文做定点修改。",
+            "只输出一个 JSON 对象，不要输出其他文字：{\"blocks\":[{\"annotationId\":\"批注编号\",\"summary\":\"一句话修改说明\",\"find\":\"要替换的原文字面（逐字来自正文）\",\"replace\":\"改后的文字\",\"findStart\":起始下标,\"findEnd\":结束下标}]}",
+            "findEnd 不含端点，UTF-16 码元下标，含标题行从 0 起算。",
+            "规则：annotationId 必须使用给出的批注编号，每条批注至多一块；find 必须逐字来自正文且与 findStart/findEnd 完全一致；不需要修改的批注不要输出块；blocks 可以为空数组。",
+        ].join("\n")
+    };
+    let user = if is_en {
+        [
+            format!("Book: {}", book.title),
+            format!("Chapter: {chapter_number}"),
+            "Pending annotations:".to_string(),
+            annotation_lines,
+            "Chapter content:".to_string(),
+            disk_content.clone(),
+        ]
+        .join("\n")
+    } else {
+        [
+            format!("书名：{}", book.title),
+            format!("章节：第{chapter_number}章"),
+            "未决批注：".to_string(),
+            annotation_lines,
+            "正文：".to_string(),
+            disk_content.clone(),
+        ]
+        .join("\n")
+    };
+    // 1670 号：effective_router 热解析（启动路由器在桌壳直启下恒为未配置
+    // 占位），与其余模型面一致。
+    match runtime
+        .effective_router()
+        .await
+        .chat(
+            "annotation_revise",
+            vec![
+                LLMMessage {
+                    role: LLMRole::System,
+                    content: system,
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+                LLMMessage {
+                    role: LLMRole::User,
+                    content: user,
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            ],
+            0.2,
+            Some(4096),
+        )
+        .await
+    {
+        Ok(outcome) => {
+            let pending_ids: Vec<String> = pending.iter().map(|item| item.id.clone()).collect();
+            // 回链校验：任一块引用未知/非未决编号或 find 未逐字命中 → 整份
+            // 失败不落盘（错误消息双端同文）。
+            match parse_modification_report(&outcome.content, &disk_content, &pending_ids) {
+                Ok(blocks) => {
+                    let candidates_file = AnnotationCandidatesFile {
+                        version: 1,
+                        revision: existing.revision + 1,
+                        chapter: chapter_number,
+                        based_on_hash: crate::utils::editor_draft::editor_baseline_hash(
+                            &disk_content,
+                        ),
+                        created_at: utc_now_iso(),
+                        blocks: blocks
+                            .into_iter()
+                            .map(|block| AnnotationCandidateBlock {
+                                annotation_id: block.annotation_id,
+                                summary: block.summary,
+                                find: block.find,
+                                replace: block.replace,
+                                find_start: block.find_start,
+                                find_end: block.find_end,
+                                status: AnnotationCandidateStatus::Pending,
+                            })
+                            .collect(),
+                    };
+                    if let Err(error) = write_candidates_file(&book_dir, &candidates_file).await {
+                        return internal_error(error);
+                    }
+                    let mut body =
+                        serde_json::to_value(&candidates_file).unwrap_or_else(|_| json!({}));
+                    body["contentStale"] = json!(false);
+                    (StatusCode::CREATED, Json(body))
+                }
+                Err(error) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": error })),
+                ),
+            }
+        }
+        Err(error) => internal_error(error),
+    }
+}
+
+/// 候选读取（含 contentStale 派生：basedOnHash ≠ 盘上正文指纹）。
+pub async fn get_annotation_candidates(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let Some(disk_content) = chapter_disk_content(&book_dir, chapter_number).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    };
+    let file = read_candidates_file(&book_dir, chapter_number).await;
+    let content_stale = !file.based_on_hash.is_empty()
+        && file.based_on_hash != crate::utils::editor_draft::editor_baseline_hash(&disk_content);
+    let mut body = serde_json::to_value(&file).unwrap_or_else(|_| json!({}));
+    body["contentStale"] = json!(content_stale);
+    (StatusCode::OK, Json(body))
+}
+
+/// 块采纳：基线 409 守卫 → find 区间逐字双保险 → 章替换事务（版本账本
+/// versionSource=revision）→ 批注转 adopted → 候选重定基线（其余 pending
+/// 块按长度差平移区间；重叠块自动忽略）。
+pub async fn adopt_annotation_candidate(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let Some(disk_content) = chapter_disk_content(&book_dir, chapter_number).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    };
+    let candidates = read_candidates_file(&book_dir, chapter_number).await;
+    if candidates.revision == 0 {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "annotation candidates not found" })),
+        );
+    }
+    let Some(block) = candidates
+        .blocks
+        .iter()
+        .find(|entry| {
+            entry.annotation_id == annotation_id
+                && entry.status == AnnotationCandidateStatus::Pending
+        })
+        .cloned()
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(
+                json!({ "error": format!("Candidate block for annotation {annotation_id} not found") }),
+            ),
+        );
+    };
+    // 基线守卫：盘上正文指纹 ≠ 生成时指纹 → 409（正文已变的候选不被采纳）。
+    if let Some(conflict) = candidate_baseline_conflict(&candidates, &disk_content) {
+        return (StatusCode::CONFLICT, Json(conflict));
+    }
+    // 双保险：find 区间逐字核实（基线相等下不可达，防写入面漂移）。
+    let units: Vec<u16> = disk_content.encode_utf16().collect();
+    let verbatim = block.find_end <= units.len() as u32
+        && block.find_start < block.find_end
+        && String::from_utf16_lossy(&units[block.find_start as usize..block.find_end as usize])
+            == block.find;
+    if !verbatim {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Chapter was modified since these suggestions were generated. Re-run annotation revise.",
+                "code": "ANNOTATION_CANDIDATE_BASELINE_CONFLICT",
+                "basedOnHash": candidates.based_on_hash,
+            })),
+        );
+    }
+    let annotations = read_annotations_file(&book_dir, chapter_number).await;
+    let Some(annotation_index) = annotations
+        .items
+        .iter()
+        .position(|item| item.id == annotation_id)
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Annotation {annotation_id} not found") })),
+        );
+    };
+    let new_content = apply_candidate_block(
+        &disk_content,
+        block.find_start,
+        block.find_end,
+        &block.replace,
+    );
+    if let Err(error) = crate::interaction::edit_controller::execute_chapter_replace(
+        &runtime.state,
+        &book_id,
+        chapter_number,
+        &new_content,
+        crate::state::chapter_workspace::ChapterVersionSource::Revision,
+        utc_now_millis(),
+        &utc_now_iso(),
+    )
+    .await
+    {
+        return internal_error(error);
+    }
+    // 重定基线：哈希对盘上真值取（事务补尾换行——否则下轮 GET contentStale
+    // 与文件级 409 守卫恒误报）。
+    let Some(persisted_content) = chapter_disk_content(&book_dir, chapter_number).await else {
+        return internal_error(format!("Chapter {chapter_number} not found."));
+    };
+    let now = utc_now_iso();
+    let mut next_annotations = annotations.clone();
+    let item = &mut next_annotations.items[annotation_index];
+    item.status = AnnotationStatus::Resolved;
+    item.resolved_at = Some(now.clone());
+    item.resolution = Some(AnnotationResolution {
+        mode: "adopted".to_string(),
+    });
+    next_annotations.revision += 1;
+    if let Err(error) = write_annotations_file(&book_dir, &next_annotations).await {
+        return internal_error(error);
+    }
+    // 候选重定基线：三块可独立采纳——采纳一块后正文已变，其余 pending 块按
+    // 本块替换的长度差平移区间、basedOnHash 更新为盘上新正文指纹；与本块
+    // 区间重叠的 pending 块随采纳自动忽略（该区域已被改写，保留只会产出
+    // 误导性 409）。
+    let delta_units =
+        block.replace.encode_utf16().count() as i64 - (block.find_end - block.find_start) as i64;
+    let mut next_candidates = candidates.clone();
+    next_candidates.revision += 1;
+    next_candidates.based_on_hash =
+        crate::utils::editor_draft::editor_baseline_hash(&persisted_content);
+    for entry in next_candidates.blocks.iter_mut() {
+        if entry.annotation_id == annotation_id {
+            entry.status = AnnotationCandidateStatus::Adopted;
+            continue;
+        }
+        if entry.status != AnnotationCandidateStatus::Pending {
+            continue;
+        }
+        if entry.find_start >= block.find_end {
+            entry.find_start = (entry.find_start as i64 + delta_units) as u32;
+            entry.find_end = (entry.find_end as i64 + delta_units) as u32;
+        } else if entry.find_end <= block.find_start {
+            // 采纳块之前：区间不变。
+        } else {
+            entry.status = AnnotationCandidateStatus::Dismissed;
+        }
+    }
+    if let Err(error) = write_candidates_file(&book_dir, &next_candidates).await {
+        return internal_error(error);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "annotationId": annotation_id,
+            "revision": next_annotations.revision,
+            "candidatesRevision": next_candidates.revision,
+            "content": new_content,
+        })),
+    )
+}
+
+/// 块忽略（仅候选边车；批注保持 pending）。
+pub async fn dismiss_annotation_candidate(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter, annotation_id)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let chapter_number = match chapter_number_or_error(&chapter) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    // 章存在一致性检查（与 adopt 同水位；不触正文内容）。
+    if chapter_disk_content(&book_dir, chapter_number)
+        .await
+        .is_none()
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {chapter_number} not found.") })),
+        );
+    }
+    let candidates = read_candidates_file(&book_dir, chapter_number).await;
+    if candidates.revision == 0 {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "annotation candidates not found" })),
+        );
+    }
+    let block_pending = candidates.blocks.iter().any(|entry| {
+        entry.annotation_id == annotation_id && entry.status == AnnotationCandidateStatus::Pending
+    });
+    if !block_pending {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(
+                json!({ "error": format!("Candidate block for annotation {annotation_id} not found") }),
+            ),
+        );
+    }
+    let mut next_candidates = candidates.clone();
+    next_candidates.revision += 1;
+    for entry in next_candidates.blocks.iter_mut() {
+        if entry.annotation_id == annotation_id {
+            entry.status = AnnotationCandidateStatus::Dismissed;
+            break;
+        }
+    }
+    if let Err(error) = write_candidates_file(&book_dir, &next_candidates).await {
+        return internal_error(error);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "annotationId": annotation_id,
+            "candidatesRevision": next_candidates.revision,
+        })),
     )
 }
 
@@ -3594,6 +4070,23 @@ mod tests {
                 "/api/v1/books/{id}/chapters/{num}/annotations/{annotationId}",
                 axum::routing::patch(update_annotation).delete(delete_annotation),
             )
+            // R103 批二/1802 号：统一修改候选（被测路由真实注册）。
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/revise",
+                axum::routing::post(revise_annotations),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/candidates",
+                axum::routing::get(get_annotation_candidates),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/candidates/{annotationId}/adopt",
+                axum::routing::post(adopt_annotation_candidate),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/annotations/candidates/{annotationId}/dismiss",
+                axum::routing::post(dismiss_annotation_candidate),
+            )
             .route(
                 "/api/v1/books/{id}/chapters/{num}/approve",
                 axum::routing::post(approve_chapter),
@@ -3915,6 +4408,387 @@ mod tests {
         let ids: std::collections::BTreeSet<&str> =
             file.items.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids.len(), 2);
+    }
+
+    /// R103 批二/1802 号：统一修改候选活体（TS chapter-annotation-candidates
+    /// 同水位镜像）——候选读取、逐块采纳（正文替换 + 批注转 adopted + 重定
+    /// 基线）、基线 409、忽略、400 上限；LLM 产生面（revise 路由的模型调用）
+    /// 由 annotation_candidates_duel 真跑覆盖，此处覆盖确定性面。
+    #[tokio::test]
+    async fn annotation_candidates_route_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let base = dir.path().join("books").join("b1");
+        // 三块正文（与 TS 候选测试同源内容/区间：10-16 / 25-38 / 48-54）。
+        let content = "# 第1章 风起\n\n林动睁开双眼，望着斑驳的土墙。远处的灯火在夜色里明明灭灭，像是谁也不肯先睡。他握紧了拳头。";
+        std::fs::write(base.join("chapters").join("0001_风起.md"), content).unwrap();
+        let based_on_hash = crate::utils::editor_draft::editor_baseline_hash(content);
+        let runtime_dir = base.join("story").join("runtime");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        let blocks_fixture = |revision: u32| {
+            json!({
+                "version": 1, "revision": revision, "chapter": 1,
+                "basedOnHash": based_on_hash,
+                "createdAt": "2026-12-07T00:00:00.000Z",
+                "blocks": [
+                    {"annotationId": "a-000001", "summary": "开场节奏放缓一拍", "find": "林动睁开双眼", "replace": "林动猛然睁开双眼", "findStart": 10, "findEnd": 16, "status": "pending"},
+                    {"annotationId": "a-000002", "summary": "灯火描写精简", "find": "远处的灯火在夜色里明明灭灭", "replace": "远处的灯火在夜色里忽明忽暗", "findStart": 25, "findEnd": 38, "status": "pending"},
+                    {"annotationId": "a-000003", "summary": "结尾动作加层次", "find": "他握紧了拳头", "replace": "他缓缓握紧了拳头", "findStart": 48, "findEnd": 54, "status": "pending"},
+                ],
+            })
+        };
+        let annotations_fixture = |revision: u32| {
+            json!({
+                "version": 1, "revision": revision, "chapter": 1,
+                "items": [
+                    {"id": "a-000001", "status": "pending", "content": "批注1", "anchor": {"quote": "林动睁开双眼", "prefix": "", "suffix": "", "start": 10, "end": 16}, "basedOnHash": based_on_hash, "createdAt": "2026-12-07T00:00:00.000Z", "resolvedAt": null, "resolution": null},
+                    {"id": "a-000002", "status": "pending", "content": "批注2", "anchor": {"quote": "远处的灯火在夜色里明明灭灭", "prefix": "", "suffix": "", "start": 25, "end": 38}, "basedOnHash": based_on_hash, "createdAt": "2026-12-07T00:00:00.000Z", "resolvedAt": null, "resolution": null},
+                    {"id": "a-000003", "status": "pending", "content": "批注3", "anchor": {"quote": "他握紧了拳头", "prefix": "", "suffix": "", "start": 48, "end": 54}, "basedOnHash": based_on_hash, "createdAt": "2026-12-07T00:00:00.000Z", "resolvedAt": null, "resolution": null},
+                ],
+            })
+        };
+        std::fs::write(
+            runtime_dir.join("chapter-0001.annotations.json"),
+            serde_json::to_string(&annotations_fixture(3)).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            runtime_dir.join("chapter-0001.annotation-candidates.json"),
+            serde_json::to_string(&blocks_fixture(1)).unwrap(),
+        )
+        .unwrap();
+        // 第 2 章：章存在、无批注无候选（空态与 revise 400 面）。
+        std::fs::write(
+            base.join("chapters").join("0002_第二.md"),
+            "# 第2章\n\n正文。",
+        )
+        .unwrap();
+
+        // ① 候选空态：章存在无候选文件 → 默认形态；章缺失 → 404。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/2/annotations/candidates",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["revision"], 0);
+        assert_eq!(body["basedOnHash"], "");
+        assert_eq!(body["contentStale"], false);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/7/annotations/candidates",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // ② revise 无未决批注 → 400（双端同文）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/2/annotations/revise",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "no pending annotations to revise"
+        );
+
+        // ③ revise 超 100 条未决 → 400（双端同文；不触 LLM）。
+        let overflow_items: Vec<Value> = (0..101)
+            .map(|index| {
+                json!({
+                    "id": format!("a-{index:06}"), "status": "pending",
+                    "content": "批注", "anchor": {"quote": "林动", "prefix": "", "suffix": "", "start": 10, "end": 12},
+                    "basedOnHash": based_on_hash, "createdAt": "2026-12-07T00:00:00.000Z",
+                    "resolvedAt": null, "resolution": null,
+                })
+            })
+            .collect();
+        std::fs::write(
+            runtime_dir.join("chapter-0002.annotations.json"),
+            serde_json::to_string(
+                &json!({"version": 1, "revision": 101, "chapter": 2, "items": overflow_items}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/2/annotations/revise",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"],
+            "annotation revise supports at most 100 pending annotations per call"
+        );
+
+        // ④ 采纳中段块（a-000002，replace 与 find 等长 → delta=0 不平移）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000002/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["annotationId"], "a-000002");
+        assert_eq!(body["revision"], 4);
+        assert_eq!(body["candidatesRevision"], 2);
+        let after_first =
+            content.replace("远处的灯火在夜色里明明灭灭", "远处的灯火在夜色里忽明忽暗");
+        assert_eq!(body["content"], after_first);
+        // 盘上真被替换（事务补尾换行）。
+        assert_eq!(
+            tokio::fs::read_to_string(base.join("chapters").join("0001_风起.md"))
+                .await
+                .unwrap(),
+            format!("{after_first}\n")
+        );
+        // 批注转已解决（resolution.mode="adopted"），其余仍 pending。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["items"][1]["id"], "a-000002");
+        assert_eq!(body["items"][1]["status"], "resolved");
+        assert_eq!(body["items"][1]["resolution"]["mode"], "adopted");
+        assert_eq!(body["items"][0]["status"], "pending");
+        assert_eq!(body["items"][2]["status"], "pending");
+        // 候选重定基线：basedOnHash=盘上新正文指纹（含补尾换行）、contentStale
+        // false、其余 pending 块区间不变（delta=0）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/candidates",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["revision"], 2);
+        assert_eq!(body["contentStale"], false);
+        assert_eq!(
+            body["basedOnHash"],
+            crate::utils::editor_draft::editor_baseline_hash(&format!("{after_first}\n"))
+        );
+        assert_eq!(body["blocks"][2]["findStart"], 48);
+        assert_eq!(body["blocks"][2]["findEnd"], 54);
+
+        // ⑤ 采纳首块（a-000001，replace 比 find 长 2 → 后块区间 +2）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000001/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/candidates",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["blocks"][2]["findStart"], 50, "正 delta 平移");
+        assert_eq!(body["blocks"][2]["findEnd"], 56);
+
+        // ⑥ 采纳尾块（三块全采纳=「三个可独立采纳的块」验收）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000003/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let final_content = content
+            .replace("远处的灯火在夜色里明明灭灭", "远处的灯火在夜色里忽明忽暗")
+            .replace("林动睁开双眼", "林动猛然睁开双眼")
+            .replace("他握紧了拳头", "他缓缓握紧了拳头");
+        assert_eq!(
+            tokio::fs::read_to_string(base.join("chapters").join("0001_风起.md"))
+                .await
+                .unwrap(),
+            format!("{final_content}\n")
+        );
+        // 章替换事务留版本归档（versionSource=revision 的 id 段）。
+        let versions_dir = base.join("chapters").join(".versions").join("0001");
+        let mut names: Vec<String> = Vec::new();
+        let mut entries = tokio::fs::read_dir(&versions_dir).await.unwrap();
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        assert!(
+            names.iter().any(|name| name.contains("_revision_")),
+            "采纳须走 chapter-replace 事务留版本归档：{names:?}"
+        );
+        // ⑦ 已采纳块重复采纳 → 404（块已不在 pending）。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000002/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // ⑧ 外部改动正文后采纳 → 409 ANNOTATION_CANDIDATE_BASELINE_CONFLICT
+        // （必红变异目标：去掉文件级基线校验时本步采纳会错误成功）。重置
+        // 夹具到三块 pending。
+        std::fs::write(base.join("chapters").join("0001_风起.md"), content).unwrap();
+        std::fs::write(
+            runtime_dir.join("chapter-0001.annotations.json"),
+            serde_json::to_string(&annotations_fixture(3)).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            runtime_dir.join("chapter-0001.annotation-candidates.json"),
+            serde_json::to_string(&blocks_fixture(1)).unwrap(),
+        )
+        .unwrap();
+        let drifted = format!("{content}他望着窗外。");
+        std::fs::write(base.join("chapters").join("0001_风起.md"), &drifted).unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000001/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "ANNOTATION_CANDIDATE_BASELINE_CONFLICT");
+        assert_eq!(body["basedOnHash"], based_on_hash);
+        // 正文与批注均未被改动。
+        assert_eq!(
+            tokio::fs::read_to_string(base.join("chapters").join("0001_风起.md"))
+                .await
+                .unwrap(),
+            drifted
+        );
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert!(
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["status"] == "pending"),
+            "409 后批注不被改动"
+        );
+
+        // ⑨ 无候选文件 adopt → 404；块缺失 → 404；dismiss 忽略后批注仍
+        // pending；重复 dismiss → 404。
+        std::fs::write(base.join("chapters").join("0001_风起.md"), content).unwrap();
+        std::fs::remove_file(runtime_dir.join("chapter-0001.annotation-candidates.json")).unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000001/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            json_body(response).await["error"],
+            "annotation candidates not found"
+        );
+        std::fs::write(
+            runtime_dir.join("chapter-0001.annotation-candidates.json"),
+            serde_json::to_string(&blocks_fixture(1)).unwrap(),
+        )
+        .unwrap();
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000009/adopt",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            json_body(response).await["error"],
+            "Candidate block for annotation a-000009 not found"
+        );
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000003/dismiss",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["candidatesRevision"], 2);
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations/candidates",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["blocks"][2]["status"], "dismissed");
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/1/annotations",
+                None,
+            ))
+            .await
+            .unwrap();
+        let body = json_body(response).await;
+        assert_eq!(body["items"][2]["status"], "pending", "忽略不触批注");
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/1/annotations/candidates/a-000003/dismiss",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     /// 1801 审查轮 F 补强：锁语义确定性测试（竞态行为测试受调度支配不稳定

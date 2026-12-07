@@ -589,10 +589,13 @@ async fn clear_chapter_runtime_files(root: &Path, chapter_number: u32) -> Vec<St
     let prefix = format!("chapter-{padded}.");
     // 作者持久数据不随章替换清除（R103/1800 审查轮：批注是作者数据而非写作
     // 管线交接物——正文修改恰是失锚高发场景，「失锚不清除」语义要求批注在
-    // 保存后幸存；user-brief 同类先例）。
+    // 保存后幸存；user-brief 同类先例）。候选边车同族幸存（R103 批二/1802：
+    // 候选是作者可见的评审状态，正文变化由采纳路由的 basedOnHash 409 守卫
+    // 兜底，静默删除与「保存删光批注」同类）。
     let keep = [
         format!("{prefix}user-brief.md"),
         format!("{prefix}annotations.json"),
+        format!("{prefix}annotation-candidates.json"),
     ];
     let runtime_dir = root.join("story").join("runtime");
     let mut removed = Vec::new();
@@ -699,6 +702,16 @@ mod tests {
                 .join("runtime")
                 .join("chapter-0003.annotations.json"),
             r#"{"version":1,"revision":1,"chapter":3,"items":[]}"#,
+        )
+        .await
+        .unwrap();
+        // R103 批二/1802：候选边车同族幸存（作者可见评审状态；正文变化由
+        // 采纳路由 basedOnHash 409 守卫兜底）。
+        tokio::fs::write(
+            book.join("story")
+                .join("runtime")
+                .join("chapter-0003.annotation-candidates.json"),
+            r#"{"version":1,"revision":1,"chapter":3,"basedOnHash":"0123456789abcdef","createdAt":"2026-12-07T00:00:00.000Z","blocks":[]}"#,
         )
         .await
         .unwrap();
@@ -813,6 +826,12 @@ mod tests {
             .join("story")
             .join("runtime")
             .join("chapter-0003.annotations.json")
+            .exists());
+        // runtime：候选边车幸存（R103 批二/1802）。
+        assert!(book
+            .join("story")
+            .join("runtime")
+            .join("chapter-0003.annotation-candidates.json")
             .exists());
         // 索引：audit-failed + [warning] 注入 + updatedAt/wordCount 覆写。
         let index: Vec<ChapterMeta> = serde_json::from_str(

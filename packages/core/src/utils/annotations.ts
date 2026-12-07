@@ -48,8 +48,8 @@ export interface AnnotationItem {
   readonly basedOnHash: string;
   readonly createdAt: string;
   readonly resolvedAt: string | null;
-  /** 解决方式（manual=人工；adopted=批二统一修改逐块采纳）。 */
-  readonly resolution: { readonly mode: "manual" } | null;
+  /** 解决方式（manual=人工；adopted=批二统一修改候选块被采纳）。 */
+  readonly resolution: { readonly mode: "manual" | "adopted" } | null;
 }
 
 /** 按章边车文件形态。 */
@@ -311,7 +311,8 @@ function isWellFormedAnchor(raw: unknown): boolean {
   );
 }
 
-function isU32Like(value: unknown): boolean {
+/** u32 同宽整数守卫（批二候选块 findStart/findEnd 复用；批一锚数值同源）。 */
+export function isU32Like(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 

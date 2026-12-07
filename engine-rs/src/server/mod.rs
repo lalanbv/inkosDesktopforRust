@@ -614,6 +614,23 @@ fn books_domain_router(
                 .delete(books_state_routes::delete_annotation)
                 .with_state(books.clone()),
         )
+        // R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳；TS 同契约）。
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/revise",
+            post(books_state_routes::revise_annotations).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/candidates",
+            get(books_state_routes::get_annotation_candidates).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/candidates/{annotationId}/adopt",
+            post(books_state_routes::adopt_annotation_candidate).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/annotations/candidates/{annotationId}/dismiss",
+            post(books_state_routes::dismiss_annotation_candidate).with_state(books.clone()),
+        )
         .route(
             "/api/v1/books/{id}/chapters/{num}/reject",
             post(books_state_routes::reject_chapter).with_state(books.clone()),

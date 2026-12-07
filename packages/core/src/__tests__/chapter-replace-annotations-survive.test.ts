@@ -42,6 +42,15 @@ describe("chapter-replace 不清除批注边车（1800 审查轮）", () => {
       join(runtimeDir, "chapter-0001.annotations.json"),
       JSON.stringify({ version: 1, revision: 2, chapter: 1, items: [{ id: "a-000001" }] }),
     );
+    // R103 批二/1802：候选边车同族幸存（作者可见评审状态；正文变化由采纳
+    // 路由 basedOnHash 409 守卫兜底）。
+    await writeFile(
+      join(runtimeDir, "chapter-0001.annotation-candidates.json"),
+      JSON.stringify({
+        version: 1, revision: 1, chapter: 1, basedOnHash: "0123456789abcdef",
+        createdAt: now, blocks: [],
+      }),
+    );
 
     const deps: EditExecutionDeps = {
       bookDir: (bookId) => state.bookDir(bookId),
@@ -60,5 +69,6 @@ describe("chapter-replace 不清除批注边车（1800 审查轮）", () => {
     // 作者持久数据幸存。
     expect(existsSync(join(runtimeDir, "chapter-0001.user-brief.md"))).toBe(true);
     expect(existsSync(join(runtimeDir, "chapter-0001.annotations.json"))).toBe(true);
+    expect(existsSync(join(runtimeDir, "chapter-0001.annotation-candidates.json"))).toBe(true);
   });
 });

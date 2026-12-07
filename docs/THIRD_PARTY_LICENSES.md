@@ -1,8 +1,8 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-06T08:24:03.896Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-07T13:52:55.785Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=9ea209dc76c68f467757aef7389b0dac92099ce83574abad50a37fb9ab17bb0d pnpm-lock=2935e6db6080ec7a0fd22793e92d25304f28ed392af6eb12e9ae28b1adc33a77 -->
+<!-- inkos:licenses-fingerprint cargo-lock=2d8e00336020cad5a828b0398194ae39ffbd10e258139a140b45c880aa36f64e pnpm-lock=2935e6db6080ec7a0fd22793e92d25304f28ed392af6eb12e9ae28b1adc33a77 -->
 
 ## npm 依赖（1061 包）
 
@@ -1361,7 +1361,7 @@
 - serde 1.0.229
 - serde_core 1.0.229
 - serde_derive 1.0.229
-- serde_json 1.0.154
+- serde_json 1.0.157
 - serde_path_to_error 0.1.20
 - serde_urlencoded 0.7.1
 - shlex 2.0.1

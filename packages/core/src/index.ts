@@ -715,6 +715,24 @@ export {
   type AnnotationStatus,
   type AnnotationView,
 } from "./utils/annotations.js";
+// ── R103 批二/1802 号：批注统一修改（候选留存与修改报告解析）──
+export {
+  MAX_ANNOTATIONS_PER_REVISE,
+  MAX_CANDIDATE_FIND,
+  MAX_CANDIDATE_REPLACE,
+  MAX_CANDIDATE_SUMMARY,
+  applyCandidateBlock,
+  candidatesFileName,
+  candidatesRelativePath,
+  parseCandidatesFile,
+  parseModificationReport,
+  stripReportFence,
+  type AnnotationCandidateBlock,
+  type AnnotationCandidateStatus,
+  type AnnotationCandidatesFile,
+  type ModificationReportBlock,
+  type ParseModificationReportResult,
+} from "./utils/annotation-candidates.js";
 // ── R48a/1641 号：章节结构操作事务（engine-rs chapter_structure.rs 镜像）──
 export {
   chapterSetRevision,

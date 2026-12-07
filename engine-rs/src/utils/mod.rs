@@ -13,6 +13,7 @@
 //! writing-methodology / ...
 
 pub mod analytics;
+pub mod annotation_candidates;
 pub mod annotations;
 pub mod asset_library;
 pub mod atomic_file_set;

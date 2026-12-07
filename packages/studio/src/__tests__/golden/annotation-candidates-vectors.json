@@ -1,0 +1,233 @@
+{
+  "constants": {
+    "perRevise": 100,
+    "summary": 200,
+    "find": 5000,
+    "replace": 5000
+  },
+  "content": "# 第1章 风起\n\n林动睁开双眼，望着斑驳的土墙。远处的灯火在夜色里明明灭灭，像是谁也不肯先睡。他握紧了拳头。",
+  "stripFence": [
+    {
+      "name": "raw-json",
+      "input": "{\"blocks\": []}",
+      "expect": "{\"blocks\": []}"
+    },
+    {
+      "name": "fenced-json",
+      "input": "```json\n{\"blocks\":[]}\n```",
+      "expect": "{\"blocks\":[]}"
+    },
+    {
+      "name": "fenced-no-lang",
+      "input": "```\n{\"blocks\":[]}\n```",
+      "expect": "{\"blocks\":[]}"
+    },
+    {
+      "name": "fenced-with-prose",
+      "input": "以下是修改报告：```json\n{\"blocks\":[]}\n```\n以上。",
+      "expect": "{\"blocks\":[]}"
+    }
+  ],
+  "parse": [
+    {
+      "name": "valid-three-blocks-sorted-by-findStart",
+      "raw": "```json\n{\"blocks\":[{\"annotationId\":\"a-000003\",\"summary\":\"结尾动作加层次\",\"find\":\"他握紧了拳头\",\"replace\":\"他缓缓握紧了拳头\",\"findStart\":48,\"findEnd\":54},{\"annotationId\":\"a-000001\",\"summary\":\"开场节奏放缓一拍\",\"find\":\"林动睁开双眼\",\"replace\":\"林动猛然睁开双眼\",\"findStart\":10,\"findEnd\":16},{\"annotationId\":\"a-000002\",\"summary\":\"灯火描写精简\",\"find\":\"远处的灯火在夜色里明明灭灭\",\"replace\":\"远处的灯火在夜色里忽明忽暗\",\"findStart\":25,\"findEnd\":38}]}\n```",
+      "expectOk": true,
+      "expectBlocks": [
+        {
+          "annotationId": "a-000001",
+          "summary": "开场节奏放缓一拍",
+          "find": "林动睁开双眼",
+          "replace": "林动猛然睁开双眼",
+          "findStart": 10,
+          "findEnd": 16
+        },
+        {
+          "annotationId": "a-000002",
+          "summary": "灯火描写精简",
+          "find": "远处的灯火在夜色里明明灭灭",
+          "replace": "远处的灯火在夜色里忽明忽暗",
+          "findStart": 25,
+          "findEnd": 38
+        },
+        {
+          "annotationId": "a-000003",
+          "summary": "结尾动作加层次",
+          "find": "他握紧了拳头",
+          "replace": "他缓缓握紧了拳头",
+          "findStart": 48,
+          "findEnd": 54
+        }
+      ]
+    },
+    {
+      "name": "valid-empty-blocks-with-prose-fence",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[]}\n```\n以上。",
+      "expectOk": true,
+      "expectBlocks": []
+    },
+    {
+      "name": "unknown-annotation",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-999999\",\"summary\":\"x\",\"find\":\"林动睁开双眼\",\"replace\":\"改\",\"findStart\":10,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block references unknown annotation: a-999999"
+    },
+    {
+      "name": "duplicate-annotation",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"开场节奏放缓一拍\",\"find\":\"林动睁开双眼\",\"replace\":\"林动猛然睁开双眼\",\"findStart\":10,\"findEnd\":16},{\"annotationId\":\"a-000001\",\"summary\":\"开场节奏放缓一拍\",\"find\":\"林动睁开双眼\",\"replace\":\"林动猛然睁开双眼\",\"findStart\":10,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block a-000001 duplicates annotation"
+    },
+    {
+      "name": "find-mismatch",
+      "raw": "```json\n{\"blocks\":[{\"annotationId\":\"a-000002\",\"summary\":\"灯火描写精简\",\"find\":\"远处的灯火在夜色里忽明忽暗\",\"replace\":\"改\",\"findStart\":25,\"findEnd\":38}]}\n```",
+      "expectError": "modification report block a-000002 find does not match chapter content at given range"
+    },
+    {
+      "name": "range-invalid-start-gte-end",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"x\",\"find\":\"林动睁开双眼\",\"replace\":\"改\",\"findStart\":10,\"findEnd\":10}]}\n```\n以上。",
+      "expectError": "modification report block a-000001 range is invalid"
+    },
+    {
+      "name": "range-out-of-bounds",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"x\",\"find\":\"林动睁开双眼\",\"replace\":\"改\",\"findStart\":10,\"findEnd\":100}]}\n```\n以上。",
+      "expectError": "modification report block a-000001 range is invalid"
+    },
+    {
+      "name": "no-op-identical",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"x\",\"find\":\"林动睁开双眼\",\"replace\":\"林动睁开双眼\",\"findStart\":10,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block a-000001 find is identical to replace"
+    },
+    {
+      "name": "malformed-missing-summary",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"find\":\"林动睁开双眼\",\"replace\":\"改\",\"findStart\":10,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block 0 is malformed"
+    },
+    {
+      "name": "malformed-start-float",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"x\",\"find\":\"林动睁开双眼\",\"replace\":\"改\",\"findStart\":10.5,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block 0 is malformed"
+    },
+    {
+      "name": "not-json",
+      "raw": "这不是 JSON",
+      "expectError": "modification report is not valid JSON"
+    },
+    {
+      "name": "missing-blocks",
+      "raw": "{\"items\": []}",
+      "expectError": "modification report is missing blocks array"
+    },
+    {
+      "name": "blocks-not-array",
+      "raw": "{\"blocks\": \"x\"}",
+      "expectError": "modification report is missing blocks array"
+    },
+    {
+      "name": "summary-too-long",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改改\",\"find\":\"林动睁开双眼\",\"replace\":\"改\",\"findStart\":10,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block a-000001 summary exceeds 200 code units"
+    },
+    {
+      "name": "find-empty",
+      "raw": "以下是修改报告：```json\n{\"blocks\":[{\"annotationId\":\"a-000001\",\"summary\":\"x\",\"find\":\"\",\"replace\":\"改\",\"findStart\":10,\"findEnd\":16}]}\n```\n以上。",
+      "expectError": "modification report block a-000001 find must not be empty"
+    }
+  ],
+  "apply": [
+    {
+      "name": "replace-first-block",
+      "contentId": "main",
+      "block": {
+        "annotationId": "a-000001",
+        "summary": "开场节奏放缓一拍",
+        "find": "林动睁开双眼",
+        "replace": "林动猛然睁开双眼",
+        "findStart": 10,
+        "findEnd": 16
+      },
+      "expect": "# 第1章 风起\n\n林动猛然睁开双眼，望着斑驳的土墙。远处的灯火在夜色里明明灭灭，像是谁也不肯先睡。他握紧了拳头。"
+    },
+    {
+      "name": "replace-last-block",
+      "contentId": "main",
+      "block": {
+        "annotationId": "a-000003",
+        "summary": "结尾动作加层次",
+        "find": "他握紧了拳头",
+        "replace": "他缓缓握紧了拳头",
+        "findStart": 48,
+        "findEnd": 54
+      },
+      "expect": "# 第1章 风起\n\n林动睁开双眼，望着斑驳的土墙。远处的灯火在夜色里明明灭灭，像是谁也不肯先睡。他缓缓握紧了拳头。"
+    }
+  ],
+  "fileName": [
+    {
+      "chapter": 1,
+      "expectName": "chapter-0001.annotation-candidates.json",
+      "expectRelative": "story/runtime/chapter-0001.annotation-candidates.json"
+    },
+    {
+      "chapter": 12,
+      "expectName": "chapter-0012.annotation-candidates.json"
+    },
+    {
+      "chapter": 1234,
+      "expectName": "chapter-1234.annotation-candidates.json"
+    }
+  ],
+  "parseCandidatesFile": [
+    {
+      "name": "good-roundtrip",
+      "text": "{\"version\": 1, \"revision\": 2, \"chapter\": 3, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"blocks\": [{\"annotationId\": \"a-000001\", \"summary\": \"开场节奏\", \"find\": \"林动睁开双眼\", \"replace\": \"林动猛然睁开双眼\", \"findStart\": 10, \"findEnd\": 16, \"status\": \"pending\"}]}",
+      "chapter": 3,
+      "expect": {
+        "version": 1,
+        "revision": 2,
+        "chapter": 3,
+        "basedOnHash": "0123456789abcdef",
+        "createdAt": "2026-12-07T08:00:00.000Z",
+        "blocks": [
+          {
+            "annotationId": "a-000001",
+            "summary": "开场节奏",
+            "find": "林动睁开双眼",
+            "replace": "林动猛然睁开双眼",
+            "findStart": 10,
+            "findEnd": 16,
+            "status": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "name": "broken-json",
+      "text": "{not json",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "blocks-not-array",
+      "text": "{\"version\": 1, \"revision\": 2, \"chapter\": 3, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"blocks\": \"x\"}",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "missing-basedOnHash",
+      "text": "{\"version\": 1, \"revision\": 2, \"chapter\": 3, \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"blocks\": [{\"annotationId\": \"a-000001\", \"summary\": \"开场节奏\", \"find\": \"林动睁开双眼\", \"replace\": \"林动猛然睁开双眼\", \"findStart\": 10, \"findEnd\": 16, \"status\": \"pending\"}]}",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "block-status-invalid",
+      "text": "{\"version\": 1, \"revision\": 2, \"chapter\": 3, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"blocks\": [{\"annotationId\": \"a-000001\", \"summary\": \"开场节奏\", \"find\": \"林动睁开双眼\", \"replace\": \"林动猛然睁开双眼\", \"findStart\": 10, \"findEnd\": 16, \"status\": \"nope\"}]}",
+      "chapter": 3,
+      "expectFallback": true
+    },
+    {
+      "name": "block-findStart-negative",
+      "text": "{\"version\": 1, \"revision\": 2, \"chapter\": 3, \"basedOnHash\": \"0123456789abcdef\", \"createdAt\": \"2026-12-07T08:00:00.000Z\", \"blocks\": [{\"annotationId\": \"a-000001\", \"summary\": \"开场节奏\", \"find\": \"林动睁开双眼\", \"replace\": \"林动猛然睁开双眼\", \"findStart\": -5, \"findEnd\": 16, \"status\": \"pending\"}]}",
+      "chapter": 3,
+      "expectFallback": true
+    }
+  ]
+}
