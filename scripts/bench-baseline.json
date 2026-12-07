@@ -1,5 +1,5 @@
 {
-  "collectedAt": "2026-12-04T16:54:07.918Z",
+  "collectedAt": "2026-12-08T01:40:00.000Z",
   "host": "darwin/arm64",
   "benches": {
     "ai_tells/scan_3000zh": 5696.909203468492,
@@ -35,7 +35,8 @@
     "tool_registry/lookup_last_hit": 28.3445411511429,
     "tool_registry/lookup_miss": 31.58949911771645,
     "tool_registry/schemas_book_session_layer": 2736.479049703797,
-    "task_progress/task_progress_emission_face": 355
+    "task_progress/task_progress_emission_face": 355,
+    "impact/compute_impact_analysis_mixed": 133165.72
   },
   "annotation/annotation_locate_view_30x50k": 414
 }

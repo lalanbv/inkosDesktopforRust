@@ -13,6 +13,10 @@
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use inkos_engine::agents::sensitive_words::analyze_sensitive_words;
 use inkos_engine::server::sse::BroadcastHub;
+use inkos_engine::utils::impact_analysis::{
+    compute_impact_analysis, ImpactAnalysisInput, ImpactEntityRef, ImpactFact, ImpactHookRecord,
+    ImpactInfoGapRef, ImpactSearchHit, ImpactSummaryRow,
+};
 use inkos_engine::utils::language::WritingLanguage;
 use serde_json::json;
 use std::sync::Arc;
@@ -973,6 +977,12 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("tool_registry/lookup_last_hit", 0), //                        0  **应当零分配**
     ("tool_registry/lookup_miss", 0), //                            0  **应当零分配**
     ("tool_registry/schemas_book_session_layer", 158), //         144  纯 CPU：schema 投影
+    // 1806 号 0GC：影响清单低频交互面（保存/恢复改前一次性执行）预算锁上限
+    // ——实测 3596 allocs/154KB/134µs（30 实体×50KB 双稿+50 事实/30 伏笔/
+    // 20 信息差/100 摘要/30 注入命中，差集 20 五类全走）；分配大头=输出
+    // 结构构造（evidence 字符串 clone 与 format! 同为单次分配，预构造无收益
+    // 备案）。预算=实测 ×1.17 余量。
+    ("impact/compute_impact_analysis_mixed", 4200), //             3596  纯 CPU：输出构造
     // 1784 号 0GC：事件直写复用缓冲 + 头指针扫描单次出队（消 O(n²) 逐帧
     // drain 搬移）+ choices 首元素 seq visitor 后收紧（full 408→140 实测
     // 128 −65.5%、耗时 −28.4%；chunked 536→145 实测 130 −73.4%、耗时
@@ -1424,6 +1434,102 @@ fn bench_annotation_locate(c: &mut Criterion) {
     group.finish();
 }
 
+/// R104/1806 号：定稿重开影响清单纯函数（保存/恢复改前一次性执行，低频
+/// 交互面）。预算锁确定性分配上限=0GC 可控方案——纯函数无 I/O，分配面=
+/// 差集构造与输出结构（命中判定全 &str contains 零分配）。夹具 30 实体×
+/// 50KB 双稿 + 50 事实/30 伏笔/20 信息差/100 摘要/30 注入命中（差集 20，
+/// 五类全走）。
+fn bench_impact_analysis(c: &mut Criterion) {
+    let mut group = c.benchmark_group("impact");
+    let entities: Vec<ImpactEntityRef> = (0..30)
+        .map(|index| ImpactEntityRef {
+            name: format!("实体{index:02}"),
+            aliases: (0..3)
+                .map(|alias| format!("别名{index:02}-{alias}"))
+                .collect(),
+        })
+        .collect();
+    let chapter_text = |hit_offset: usize, total: usize| -> String {
+        let mut text = String::with_capacity(60_000);
+        for paragraph in 0..total {
+            text.push_str("山道蜿蜒，暮色四合，远处的灯火明明灭灭摇曳着，像是随时会熄灭的萤火。\n");
+            if paragraph % 5 == 0 {
+                let entity = (paragraph / 5 + hit_offset) % 30;
+                text.push_str(&format!(
+                    "实体{entity:02}从人群中走出，低声说出了一句只有他们自己才懂的话。\n"
+                ));
+            }
+        }
+        text
+    };
+    let old_content = chapter_text(0, 100);
+    let new_content = chapter_text(10, 100);
+    let facts: Vec<ImpactFact> = (0..50)
+        .map(|index| ImpactFact {
+            subject: format!("实体{:02}", index % 30),
+            predicate: "镇守".to_string(),
+            object: format!("关隘{index:02}"),
+            valid_from_chapter: 4 + index as i64,
+            valid_until_chapter: if index % 4 == 0 {
+                None
+            } else {
+                Some(4 + index as i64)
+            },
+            source_chapter: 4 + index as i64,
+        })
+        .collect();
+    let hooks: Vec<ImpactHookRecord> = (0..30)
+        .map(|index| ImpactHookRecord {
+            hook_id: format!("hook-{index:03}"),
+            start_chapter: 4 + index as i64,
+            last_advanced_chapter: 4 + index as i64,
+        })
+        .collect();
+    let info_gaps: Vec<ImpactInfoGapRef> = (0..20)
+        .map(|index| ImpactInfoGapRef {
+            id: format!("gap-{index:02}"),
+            registered_at: 4 + index as i64,
+            keywords: vec![format!("实体{:02}", index % 30)],
+        })
+        .collect();
+    let summaries: Vec<ImpactSummaryRow> = (0..100)
+        .map(|index| ImpactSummaryRow {
+            chapter: 4 + index as i64,
+            characters: format!("实体{:02}", index % 30),
+            hook_activity: String::new(),
+            events: String::new(),
+        })
+        .collect();
+    let search_hits: Vec<ImpactSearchHit> = (0..30)
+        .map(|index| ImpactSearchHit {
+            chapter: 4 + index as i64,
+            matches: vec![format!("实体{:02}", index % 30)],
+        })
+        .collect();
+    let input = ImpactAnalysisInput {
+        chapter_number: 3,
+        old_content,
+        new_content,
+        entities,
+        facts,
+        hooks,
+        info_gaps,
+        summaries,
+        search_hits,
+    };
+    // 夹具自检：差集非空（五类判定路径真走）。
+    assert!(
+        compute_impact_analysis(&input).high_impact,
+        "impact bench 夹具自检失败：差集为空=五类路径没走"
+    );
+    group.bench_function("compute_impact_analysis_mixed", |b| {
+        iter_budgeted(b, "impact/compute_impact_analysis_mixed", || {
+            compute_impact_analysis(&input)
+        })
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_sensitive_words,
@@ -1438,6 +1544,7 @@ criterion_group!(
     bench_book_search,
     bench_session_read_face,
     bench_task_progress,
-    bench_annotation_locate
+    bench_annotation_locate,
+    bench_impact_analysis
 );
 criterion_main!(benches);

@@ -15,6 +15,7 @@
 //!   I/O 由路由层执行。
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,10 +217,14 @@ pub fn compute_impact_analysis(input: &ImpactAnalysisInput) -> ImpactAnalysisRes
             domains.insert(fact.source_chapter);
         }
         // 有限生效区间与下游的交集逐章入域（判定域=有依据归属的章）。
+        // 跨度超 IMPACT_FACT_SPAN_LIMIT 截断（1806 审查轮 D1：作者手改/
+        // 损坏的 current_state.md 可写入任意大 validUntil——无上限枚举会
+        // 挂死预览与保存事务的 best-effort 拦截；与 TS 同常量同语义）。
         if let Some(until) = fact.valid_until_chapter {
             let start = fact.valid_from_chapter.max(input.chapter_number + 1);
+            let capped = until.min(start + IMPACT_FACT_SPAN_LIMIT - 1);
             let mut c = start;
-            while c <= until {
+            while c <= capped {
                 domains.insert(c);
                 c += 1;
             }
@@ -340,6 +345,11 @@ pub fn compute_impact_analysis(input: &ImpactAnalysisInput) -> ImpactAnalysisRes
 
 pub const IMPACT_NOTICES_FILE_NAME: &str = "impact-notices.json";
 
+/// 事实生效区间的下游展开枚举上限（1806 审查轮 D1，与 TS 同常量同语义）：
+/// 作者手改/损坏的 current_state.md 可写入任意大 validUntil——无上限枚举
+/// 会挂死预览与保存事务的 best-effort 拦截。跨度超限只枚举前 LIMIT 章。
+pub const IMPACT_FACT_SPAN_LIMIT: i64 = 512;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImpactNotice {
@@ -372,9 +382,70 @@ pub fn default_impact_notices_file() -> ImpactNoticeFile {
     }
 }
 
-/// 宽松读：坏 JSON/缺键/形态不符兜默认空表。
+/// 宽松读：坏 JSON/缺键/形态不符兜默认空表。**逐条宽松**（1806 审查轮 D2，
+/// 与 TS parseImpactNoticesFile 逐字段对齐）：一条损坏只跳过该条、其余合法
+/// 条目保留——此前 serde 结构化 strict 形态下一条坏条目让整份文件兜默认
+/// （跨腿不对称：TS 只丢坏条目）。
 pub fn parse_impact_notices_file(text: &str) -> ImpactNoticeFile {
-    serde_json::from_str::<ImpactNoticeFile>(text).unwrap_or_else(|_| default_impact_notices_file())
+    let Ok(raw) = serde_json::from_str::<Value>(text) else {
+        return default_impact_notices_file();
+    };
+    let Some(notices_raw) = raw.get("notices").and_then(Value::as_array) else {
+        return default_impact_notices_file();
+    };
+    let mut notices: Vec<ImpactNotice> = Vec::new();
+    for item in notices_raw {
+        let Some(item) = item.as_object() else {
+            continue;
+        };
+        let Some(source_chapter) = item.get("sourceChapter").and_then(Value::as_i64) else {
+            continue;
+        };
+        notices.push(ImpactNotice {
+            source_chapter,
+            created_at: item
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            high_impact: item.get("highImpact").and_then(Value::as_bool) == Some(true),
+            entity_delta: ImpactEntityDelta {
+                added: item
+                    .get("entityDelta")
+                    .and_then(|delta| delta.get("added"))
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|value| value.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                removed: item
+                    .get("entityDelta")
+                    .and_then(|delta| delta.get("removed"))
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|value| value.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            },
+            entries: item
+                .get("entries")
+                .and_then(Value::as_array)
+                .and_then(|values| {
+                    serde_json::from_value::<Vec<ImpactEntry>>(Value::Array(values.clone())).ok()
+                })
+                .unwrap_or_default(),
+        });
+    }
+    ImpactNoticeFile {
+        version: 1,
+        notices,
+    }
 }
 
 /// 同章重改覆盖旧通知（upsert 按 sourceChapter），其余章保持原序。
@@ -454,10 +525,27 @@ pub fn default_approved_superseded_file(chapter: i64) -> ApprovedSupersededFile 
     }
 }
 
-/// 宽松读：坏 JSON/缺键/形态不符兜默认空表。
+/// 宽松读：坏 JSON/缺键/形态不符兜默认空表。**逐条宽松**（1806 审查轮 D2
+/// 同族：versionIds 元素非字符串的逐个滤除——此前 serde strict 一处形态
+/// 错误让整份兜默认，跨腿不对称）。
 pub fn parse_approved_superseded_file(text: &str, chapter: i64) -> ApprovedSupersededFile {
-    serde_json::from_str::<ApprovedSupersededFile>(text)
-        .unwrap_or_else(|_| default_approved_superseded_file(chapter))
+    let Ok(raw) = serde_json::from_str::<Value>(text) else {
+        return default_approved_superseded_file(chapter);
+    };
+    let Some(version_ids_raw) = raw.get("versionIds").and_then(Value::as_array) else {
+        return default_approved_superseded_file(chapter);
+    };
+    ApprovedSupersededFile {
+        version: 1,
+        chapter: raw
+            .get("chapter")
+            .and_then(Value::as_i64)
+            .unwrap_or(chapter),
+        version_ids: version_ids_raw
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect(),
+    }
 }
 
 /// 去重追加被替换定稿的版本 id（重复替换同版本幂等）。
@@ -583,5 +671,78 @@ mod tests {
         let loose = parse_approved_superseded_file("broken", 5);
         assert_eq!(loose.chapter, 5);
         assert!(loose.version_ids.is_empty());
+    }
+
+    // ── 1806 审查轮修复咬合（D1 区间截断 / D2 逐条宽松读） ──────────────
+
+    #[test]
+    fn fact_span_limit_caps_domain_enumeration() {
+        // 作者手改 current_state.md 可写入任意大 validUntil——无上限枚举会
+        // 挂死预览与保存事务（D1）。截断后恰 IMPACT_FACT_SPAN_LIMIT 章。
+        let input = ImpactAnalysisInput {
+            chapter_number: 3,
+            old_content: "甲立于门前。".to_string(),
+            new_content: "乙立于门前。".to_string(),
+            entities: vec![entity("甲"), entity("乙")],
+            facts: vec![ImpactFact {
+                subject: "乙".to_string(),
+                predicate: "镇守".to_string(),
+                object: "北关".to_string(),
+                valid_from_chapter: 2,
+                valid_until_chapter: Some(1_000_000_000),
+                source_chapter: 2,
+            }],
+            hooks: Vec::new(),
+            info_gaps: Vec::new(),
+            summaries: Vec::new(),
+            search_hits: Vec::new(),
+        };
+        let got = compute_impact_analysis(&input);
+        assert!(got.high_impact);
+        // 期望硬编码（不引用被测常量——断言随常量漂移=变异咬不住的自证
+        // 陷阱，TS 侧 V4 变异实证）。
+        assert_eq!(got.entries.len() as i64, 512);
+        assert_eq!(got.entries[0].chapter, 4);
+        assert_eq!(got.entries.last().unwrap().chapter, 515);
+        for entry in &got.entries {
+            assert_eq!(entry.reasons.len(), 1);
+            assert_eq!(entry.reasons[0].evidence, "乙 镇守 北关");
+        }
+    }
+
+    #[test]
+    fn parse_impact_notices_file_is_per_entry_lenient() {
+        // D2：坏条目只跳过该条、其余合法条目保留（serde strict 形态下一条
+        // 坏条目会让整份文件兜默认=跨腿不对称）。
+        let raw = r#"{"notices":[
+            {"sourceChapter":3,"createdAt":"2026-12-08T00:00:00.000Z","highImpact":true,
+             "entityDelta":{"added":["乙",42,null],"removed":["甲"]},
+             "entries":[{"chapter":5,"reasons":[{"code":"fact","evidence":"乙 持有 佩剑"}]}]},
+            {"sourceChapter":"3"},
+            3,
+            {"sourceChapter":5.5},
+            null
+        ]}"#;
+        let parsed = parse_impact_notices_file(raw);
+        assert_eq!(parsed.notices.len(), 1);
+        let notice = &parsed.notices[0];
+        assert_eq!(notice.source_chapter, 3);
+        assert_eq!(notice.created_at, "2026-12-08T00:00:00.000Z");
+        assert!(notice.high_impact);
+        assert_eq!(notice.entity_delta.added, vec!["乙".to_string()]);
+        assert_eq!(notice.entity_delta.removed, vec!["甲".to_string()]);
+        assert_eq!(notice.entries.len(), 1);
+        assert_eq!(notice.entries[0].chapter, 5);
+        assert!(parse_impact_notices_file("{}").notices.is_empty());
+    }
+
+    #[test]
+    fn parse_approved_superseded_file_filters_non_string_ids() {
+        let parsed = parse_approved_superseded_file(
+            r#"{"version":1,"chapter":"3","versionIds":["v1",42,null,"v2"]}"#,
+            3,
+        );
+        assert_eq!(parsed.chapter, 3);
+        assert_eq!(parsed.version_ids, vec!["v1".to_string(), "v2".to_string()]);
     }
 }

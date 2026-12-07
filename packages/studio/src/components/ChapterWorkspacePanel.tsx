@@ -133,6 +133,13 @@ export function ChapterWorkspacePanel({
     };
   }, [bookId, chapterNumber]);
 
+  // 1806 审查轮 D6：执行面动作（恢复/已知悉）改变清单后即时重拉——此前只在
+  // 挂载/切章拉取，恢复落新清单后折叠区不出现（走查实证的服务端有·UI 无时滞）。
+  const refreshImpactNotices = async () => {
+    const res = await fetchJson<unknown>(`/books/${bookId}/impact-notices`);
+    setImpactNotices(asNoticeItems(res).filter((item) => item.sourceChapter === chapterNumber));
+  };
+
   const acknowledgeNotice = (sourceChapter: number | undefined) => {
     void runAction("restore", async () => {
       await fetchJson(`/books/${bookId}/impact-notices/acknowledge`, {
@@ -140,8 +147,7 @@ export function ChapterWorkspacePanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(sourceChapter === undefined ? {} : { sourceChapter }),
       });
-      const res = await fetchJson<unknown>(`/books/${bookId}/impact-notices`);
-      setImpactNotices(asNoticeItems(res).filter((item) => item.sourceChapter === chapterNumber));
+      await refreshImpactNotices();
       setNotice(t("reader.saved"));
     });
   };
@@ -300,6 +306,8 @@ export function ChapterWorkspacePanel({
       );
       setVersionPreview(null);
       await Promise.all([refetch(), Promise.resolve(onChapterChanged())]);
+      // 1806 审查轮 D6：恢复入口也在执行面落新清单（高影响差集），即时重拉。
+      await refreshImpactNotices();
       setNotice(t("reader.restoreComplete"));
     });
   };

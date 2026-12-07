@@ -120,6 +120,15 @@ function factCoveredByChapter(fact: ImpactFact, chapter: number): boolean {
 const REASON_ORDER: ReadonlyArray<ImpactReasonCode> = ["fact", "hook", "info-gap", "summary", "search-hit"];
 
 /**
+ * 事实生效区间的下游展开枚举上限（1806 审查轮 D1）：作者手改/损坏的
+ * current_state.md 可写入任意大 validUntil（parseInteger 只回纯数字串的
+ * parseInt）——无上限枚举会挂死预览与保存事务的 best-effort 拦截。跨度
+ * 超限的区间只枚举前 IMPACT_FACT_SPAN_LIMIT 章（与「无上界事实不逐章展开」
+ * 同策略：判定域=有依据归属的章）。双端常量同值（Rust IMPACT_FACT_SPAN_LIMIT）。
+ */
+export const IMPACT_FACT_SPAN_LIMIT = 512;
+
+/**
  * 影响清单计算（确定性，无 LLM）。
  *
  * 第零道门：实体差集为空（纯润色）→ 零条目直接放行。差集非空 → 对每个
@@ -142,8 +151,11 @@ export function computeImpactAnalysis(input: ImpactAnalysisInput): ImpactAnalysi
     if (fact.sourceChapter > input.chapterNumber) downstreamChapters.add(fact.sourceChapter);
     // 有限生效区间与下游的交集逐章入域（判定域=有依据归属的章，防百章
     // 全书无上界事实全量展开的噪声；无上界事实仅在已入域的章上生效）。
+    // 跨度超 IMPACT_FACT_SPAN_LIMIT 截断（1806 审查轮 D1：损坏大区间防御）。
     if (fact.validUntilChapter !== null) {
-      for (let c = Math.max(fact.validFromChapter, input.chapterNumber + 1); c <= fact.validUntilChapter; c += 1) {
+      const from = Math.max(fact.validFromChapter, input.chapterNumber + 1);
+      const until = Math.min(fact.validUntilChapter, from + IMPACT_FACT_SPAN_LIMIT - 1);
+      for (let c = from; c <= until; c += 1) {
         downstreamChapters.add(c);
       }
     }
@@ -253,8 +265,14 @@ export function parseImpactNoticesFile(text: string): ImpactNoticeFile {
         createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
         highImpact: record.highImpact === true,
         entityDelta: {
-          added: Array.isArray(record.entityDelta?.added) ? record.entityDelta.added : [],
-          removed: Array.isArray(record.entityDelta?.removed) ? record.entityDelta.removed : [],
+          // 元素级 filter（1806 审查轮 D2 对齐：非字符串元素滤除——宽松读
+          // 的值最终进 UI 渲染面，双端同构滤除比原样保留稳）。
+          added: Array.isArray(record.entityDelta?.added)
+            ? record.entityDelta.added.filter((item): item is string => typeof item === "string")
+            : [],
+          removed: Array.isArray(record.entityDelta?.removed)
+            ? record.entityDelta.removed.filter((item): item is string => typeof item === "string")
+            : [],
         },
         entries: Array.isArray(record.entries) ? record.entries : [],
       });
