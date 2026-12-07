@@ -60,6 +60,8 @@ fn full_hook() -> HookRecord {
         half_life_chapters: Some(30),
         advanced_count: Some(2),
         promoted: Some(true),
+        // 1807 批二：精确档来源指纹（full 形态带键）。
+        source_fingerprint: Some("0123456789abcdef".into()),
     }
 }
 
@@ -73,6 +75,9 @@ fn sparse_hook() -> HookRecord {
         half_life_chapters: None,
         advanced_count: None,
         promoted: None,
+        // 1807 批二：sparse 形态显式不带指纹键（..full_hook() 的展开会被
+        // full 的 Some 覆盖——显式 None 才是「无 optional 键」的检验形态）。
+        source_fingerprint: None,
         ..full_hook()
     }
 }
@@ -131,6 +136,7 @@ fn serde_current_state_fact_keeps_null_until_key() {
         valid_from_chapter: 1,
         valid_until_chapter: None,
         source_chapter: 1,
+        source_fingerprint: None,
     };
     let serialized = serde_json::to_value(&fact).expect("fact serializes");
     let expected = str_list(&golden, &["files", "currentStateFact", "rust", "always"]);
@@ -161,6 +167,8 @@ fn serde_chapter_summary_row_tension_keys_are_conditional() {
     let tensioned = ChapterSummaryRow {
         conflict_level: Some(6),
         reveal_level: Some(4),
+        // 1807 批二：conditional 全集观测须带指纹键（表已登记三键）。
+        source_fingerprint: Some("0123456789abcdef".into()),
         ..ChapterSummaryRow::default()
     };
     let serialized = serde_json::to_value(&tensioned).expect("row serializes");

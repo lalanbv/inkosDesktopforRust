@@ -29,6 +29,7 @@ fn fact_from_tuple(v: &Value) -> CurrentStateFact {
         valid_from_chapter: row[3].as_u64().expect("validFrom") as u32,
         valid_until_chapter: row[4].as_u64().map(|n| n as u32),
         source_chapter: row[3].as_u64().expect("validFrom") as u32,
+        source_fingerprint: None,
     }
 }
 

@@ -32,6 +32,7 @@ fn state_from_value(state: &Value) -> CurrentStateState {
                 valid_from_chapter: fact["validFromChapter"].as_u64().expect("from") as u32,
                 valid_until_chapter: fact["validUntilChapter"].as_u64().map(|n| n as u32),
                 source_chapter: fact["sourceChapter"].as_u64().expect("source") as u32,
+                source_fingerprint: None,
             },
         )
         .collect();
