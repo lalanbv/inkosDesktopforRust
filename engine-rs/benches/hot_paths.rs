@@ -984,6 +984,8 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // 结构构造（evidence 字符串 clone 与 format! 同为单次分配，预构造无收益
     // 备案）。预算=实测 ×1.17 余量。
     ("impact/compute_impact_analysis_mixed", 4200), //             3596  纯 CPU：输出构造
+    // 1809 审查轮：纯润色精确档快速路径（差集空+stale 比对；实测 54/3896）。
+    ("impact/compute_impact_analysis_polish", 64), //               54  纯 CPU：指纹比对+输出构造
     // 1784 号 0GC：事件直写复用缓冲 + 头指针扫描单次出队（消 O(n²) 逐帧
     // drain 搬移）+ choices 首元素 seq visitor 后收紧（full 408→140 实测
     // 128 −65.5%、耗时 −28.4%；chunked 536→145 实测 130 −73.4%、耗时
@@ -1543,6 +1545,55 @@ fn bench_impact_analysis(c: &mut Criterion) {
     group.bench_function("compute_impact_analysis_mixed", |b| {
         iter_budgeted(b, "impact/compute_impact_analysis_mixed", || {
             compute_impact_analysis(&input)
+        })
+    });
+
+    // 纯润色精确档路径（1809 审查轮）：差集空（第零道门放行）但 stale 三条
+    // 失配——组装面差集空早退修复后，纯润色保存也走指纹表比对（快速路径，
+    // 不展开差集门五类判定）。差集门输入面留空=纯润色分支实际形态。
+    let polish_input = ImpactAnalysisInput {
+        chapter_number: 3,
+        old_content: chapter_text(0, 100),
+        new_content: chapter_text(0, 100),
+        entities: (0..30)
+            .map(|index| ImpactEntityRef {
+                name: format!("实体{index:02}"),
+                aliases: Vec::new(),
+            })
+            .collect(),
+        facts: Vec::new(),
+        hooks: Vec::new(),
+        info_gaps: Vec::new(),
+        summaries: Vec::new(),
+        search_hits: Vec::new(),
+        derivatives: (0..3)
+            .map(|index| ImpactDerivativeRef {
+                kind: match index {
+                    0 => ImpactDerivativeKind::Fact,
+                    1 => ImpactDerivativeKind::Hook,
+                    _ => ImpactDerivativeKind::Summary,
+                },
+                source_chapter: 3,
+                source_fingerprint: Some("0000000000000000".to_string()),
+                identity: format!("派生{index:02}"),
+            })
+            .collect(),
+        derivative_current_fingerprint: Some("1111111111111111".to_string()),
+    };
+    // 夹具自检：差集空但 stale 三条（纯润色分支真走）。
+    let polish_result = compute_impact_analysis(&polish_input);
+    assert!(
+        !polish_result.high_impact && polish_result.entries.is_empty(),
+        "polish bench 夹具自检失败：差集非空=纯润色路径没走"
+    );
+    assert_eq!(
+        polish_result.stale_derivatives.len(),
+        3,
+        "polish bench 夹具自检失败：stale 分支没走"
+    );
+    group.bench_function("compute_impact_analysis_polish", |b| {
+        iter_budgeted(b, "impact/compute_impact_analysis_polish", || {
+            compute_impact_analysis(&polish_input)
         })
     });
     group.finish();

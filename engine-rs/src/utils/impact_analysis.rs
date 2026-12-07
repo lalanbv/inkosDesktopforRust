@@ -758,6 +758,52 @@ mod tests {
     }
 
     #[test]
+    fn notices_acknowledge_covers_stale_only_entries() {
+        // 1809 审查轮咬合：纯润色落账条目（high_impact:false + stale 非空，
+        // 1808 新形态）同样被按章消项——approve/resync 自动消项按
+        // source_chapter 消全部，不得因 high_impact:false 被跳过。
+        let file = default_impact_notices_file();
+        let file = upsert_impact_notice(
+            &file,
+            ImpactNotice {
+                source_chapter: 2,
+                created_at: "2026-12-08T00:00:00Z".to_string(),
+                high_impact: false,
+                entity_delta: ImpactEntityDelta {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                },
+                entries: Vec::new(),
+                stale_derivatives: vec![ImpactStaleDerivative {
+                    kind: crate::utils::impact_analysis::ImpactDerivativeKind::Fact,
+                    identity: "少年 持有 玉佩".to_string(),
+                    source_chapter: 2,
+                }],
+            },
+        );
+        let file = upsert_impact_notice(
+            &file,
+            ImpactNotice {
+                source_chapter: 5,
+                created_at: "2026-12-08T00:00:00Z".to_string(),
+                high_impact: true,
+                entity_delta: ImpactEntityDelta {
+                    added: vec!["少女".to_string()],
+                    removed: Vec::new(),
+                },
+                entries: Vec::new(),
+                stale_derivatives: Vec::new(),
+            },
+        );
+        let (file, acknowledged) = acknowledge_impact_notices(&file, Some(2));
+        assert_eq!(acknowledged, 1);
+        assert_eq!(file.notices.len(), 1);
+        assert_eq!(file.notices[0].source_chapter, 5);
+        let (_, acknowledged_all) = acknowledge_impact_notices(&file, None);
+        assert_eq!(acknowledged_all, 1);
+    }
+
+    #[test]
     fn approved_superseded_append_dedupe_and_file_name() {
         let file = default_approved_superseded_file(3);
         let file = append_approved_superseded_version(&file, "v1");

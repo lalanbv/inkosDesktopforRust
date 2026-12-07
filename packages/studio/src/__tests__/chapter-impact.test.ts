@@ -122,9 +122,12 @@ describe("chapter impact preview + notices（R104 批一/1805 号）", () => {
       content: "# 第3章 对峙\n\n林动静静握着石珠站在崖边。",
     });
     expect(polish.status).toBe(200);
-    const polishBody = (await polish.json()) as { result: { highImpact: boolean; entries: ImpactEntryLike[] } };
+    const polishBody = (await polish.json()) as { result: { highImpact: boolean; entries: ImpactEntryLike[]; staleDerivatives?: unknown[] } };
     expect(polishBody.result.highImpact).toBe(false);
     expect(polishBody.result.entries).toEqual([]);
+    // 1809 审查轮：零条目放行形态带 staleDerivatives 空表键（兜底与正常结果
+    // 键面一致；Rust serde 默认对象同带空表——duel 场景二两腿全等咬合）。
+    expect(polishBody.result.staleDerivatives).toEqual([]);
 
     // 高影响（验收原样）：林动→应欢欢（差集非空），章 5 事实+章摘要+检索命中、
     // 章 7 伏笔推进；reasons 固定序 fact→summary→search-hit。

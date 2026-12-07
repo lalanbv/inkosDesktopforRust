@@ -36,7 +36,8 @@
     "tool_registry/lookup_miss": 31.58949911771645,
     "tool_registry/schemas_book_session_layer": 2736.479049703797,
     "task_progress/task_progress_emission_face": 355,
-    "impact/compute_impact_analysis_mixed": 133165.72
+    "impact/compute_impact_analysis_mixed": 133165.72,
+    "impact/compute_impact_analysis_polish": 15148
   },
   "annotation/annotation_locate_view_30x50k": 414
 }

@@ -8771,6 +8771,54 @@ async fn impact_preview_duel() {
         "两腿精确档 result 全等"
     );
 
+    // 场景一 B（stale-only 落账端到端，1809 审查轮补）：PUT 纯润色正文走真实
+    // 事务链 → record_chapter_impact 差集空+stale 非空也落未处理清单
+    // （highImpact:false 条目带 staleDerivatives）两腿同构；再已知悉消项。
+    // record_chapter_impact 是 pub(crate) 集成测试不可达——本断言是 Rust 腿
+    // stale-only 落账的唯一咬合面（TS 腿另有 core 单测）。
+    let mut stale_notices_by_leg = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PUT,
+            "/api/v1/books/b1/chapters/2",
+            Some(stale_body.as_str()),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 纯润色保存失败：{body}");
+        let (_, notices) = get_json(base, "/api/v1/books/b1/impact-notices").await;
+        let items = notices["notices"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{leg} stale-only 落账一条：{notices}");
+        assert_eq!(items[0]["sourceChapter"], 2, "{leg} 被改章");
+        assert_eq!(items[0]["highImpact"], false, "{leg} 纯润色条目非高影响");
+        let stale = items[0]["staleDerivatives"]
+            .as_array()
+            .expect("{leg} stale 在场");
+        assert_eq!(stale.len(), 3, "{leg} 落账 stale 三类：{stale:?}");
+        let mut normalized = items[0].clone();
+        normalized["createdAt"] = serde_json::Value::String(String::from("NORMALIZED"));
+        stale_notices_by_leg.insert(leg.to_string(), normalized);
+        // 消项恢复空表（场景二前清场；同时咬 highImpact:false 条目可被消）。
+        let (status, ack) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/impact-notices/acknowledge",
+            Some(r#"{"sourceChapter":2}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} stale 条目消项失败：{ack}");
+        assert_eq!(
+            ack["acknowledged"], 1,
+            "{leg} stale-only 条目可消（不筛 highImpact）"
+        );
+    }
+    assert_eq!(
+        stale_notices_by_leg["rust"], stale_notices_by_leg["ts"],
+        "两腿 stale-only 落账同构（createdAt 归一）"
+    );
+
     // 场景二（指纹相同恒空）：三类指纹重写为新稿真实指纹（contentFingerprint
     // =sha256 前 16 hex，两腿同算法）→ 差集空+stale 空 → result=null 两腿同
     // （已重结算的派生物不参与；纯保存维持零条目放行不弹卡）。

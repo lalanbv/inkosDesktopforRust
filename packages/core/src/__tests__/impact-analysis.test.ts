@@ -135,6 +135,32 @@ describe("impact review-round fixes（1806 审查轮）", () => {
     expect(acknowledged).toBe(1);
     expect(next.notices.map((item) => item.sourceChapter)).toEqual([8]);
   });
+
+  it("acknowledge 按章消项不筛 highImpact——1808 的 stale-only 条目（highImpact:false）同样被消", () => {
+    // R104 批三/1809 审查轮咬合：纯润色落账条目（highImpact:false + stale
+    // 非空）是 1808 新形态——approve/resync 自动消项按 sourceChapter 消全部，
+    // 不得因 highImpact:false 被跳过（若回退成只消高影响条目，本断言红）。
+    const file = parseImpactNoticesFile(
+      JSON.stringify({
+        notices: [
+          {
+            sourceChapter: 2,
+            highImpact: false,
+            entityDelta: { added: [], removed: [] },
+            entries: [],
+            staleDerivatives: [{ kind: "fact", identity: "少年 持有 玉佩", sourceChapter: 2 }],
+          },
+          { sourceChapter: 5, highImpact: true, entityDelta: { added: ["少女"], removed: [] }, entries: [] },
+        ],
+      }),
+    );
+    const { file: next, acknowledged } = acknowledgeImpactNotices(file, 2);
+    expect(acknowledged).toBe(1);
+    expect(next.notices.map((item) => item.sourceChapter)).toEqual([5]);
+    // 全部消项同样计数 stale-only 条目。
+    const all = acknowledgeImpactNotices(file, undefined);
+    expect(all.acknowledged).toBe(2);
+  });
 });
 
 // ── R104 批三/1808 号：preview 组装面（差集空不吞 stale）───────────────
