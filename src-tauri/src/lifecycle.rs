@@ -490,6 +490,9 @@ pub fn show_main_window(app: &AppHandle) {
             height: 800.0,
             min_size: None,
             policy: crate::shell_nav::WindowPolicy::Main,
+            // 1803 号：与 setup 主窗同视觉（Overlay + 隐藏标题）。
+            title_bar_style: tauri::TitleBarStyle::Overlay,
+            hidden_title: true,
         },
     ) {
         Ok(_) => eprintln!("[lifecycle] show_main_window: 主窗口已重建"),
@@ -588,6 +591,57 @@ pub fn install_signal_hooks(cleanup: Arc<dyn Fn() + Send + Sync>) {
     drop(cleanup);
 }
 
+// =====================================================================
+// 1803 号：单实例 flock 后备守卫（竞态双实例家族的根除面）
+// =====================================================================
+//
+// tauri-plugin-single-instance 2.5.5 的 macOS 实现分两步：先 connect
+// `/tmp/<identifier>_si.sock`（成功=转发+exit），connect NotFound/Refused 则
+// 「自称单例」删 socket 重 bind。两个实例几乎同时启动时双方都走自称分支，
+// 后 bind 的一方 EEXIST 后仅 error 日志「launching normally」照常跑——
+// 双窗口、双引擎抢端口（一方 bind 失败即死、另一方探测误命中死者的端口）、
+// 监督 watcher 互踩，最终把窗口留在 ERR_CONNECTION_REFUSED 错误页上
+// （2026-12-06/07 会话日志逐次双 spawn 实证）。插件健康路径保留不动，
+// 本守卫兜住竞态/残留分支：flock(LOCK_EX|LOCK_NB) 由 OS 在进程死亡
+// （含 SIGKILL）时自动释放——不存在「陈旧锁文件」，崩溃安全。
+//
+// 竞态语义：setup 里 A/B 两实例先后尝试，恰一个拿到锁；未拿到的一方
+// exit(0)，**任一时刻至多一个完整实例**。拿到锁的未必是先启动的那个
+// （调度序），但这正是想要的不变量——谁是单例无关紧要，唯一性才要紧。
+
+/// 尝试独占 app 级锁文件；成功返回守卫句柄（调用方须持有到进程结束，
+/// 句柄 drop 即释放）；失败=他实例持锁（`ErrorKind::WouldBlock`）。
+///
+/// Windows：single-instance 插件走命名互斥量（无此竞态），本守卫仅落盘
+/// 打开、不额外加锁（恒成功）——平台后备面收窄到实证出事的 Unix。
+#[cfg(unix)]
+pub fn try_acquire_app_lock(lock_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(lock_path)?;
+    // 独占 + 非阻塞：他实例已持锁 → EWOULDBLOCK，不得等待。
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
+/// Windows 形态：仅确保锁文件所在目录可用，不加锁（见函数族文档）。
+#[cfg(windows)]
+pub fn try_acquire_app_lock(lock_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(lock_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +675,44 @@ mod tests {
     fn sidecar_state_new_is_empty() {
         let state = SidecarState::new();
         assert!(state.take().is_none());
+    }
+
+    /// 1803 号：flock 单实例守卫——首个获取成功、并发第二获取被拒、释放后
+    /// 可再获取（独占生命周期三面）。同进程内两次独立 `open` 产生两个独立
+    /// open-file-description，flock 语义下互斥成立（fcntl 锁才是按进程忽略），
+    /// 故无需真双进程即可验证。
+    ///
+    /// 重获取带 1s 有界重试：全量套件并行时，邻近测试的 `Command` spawn 有
+    /// fork→exec 窗口——子进程 exec 前继承了本描述的 fd（fork 继承共享同一
+    /// open-file-description），锁随描述存活到 exec（Rust std 全 fd O_CLOEXEC）
+    /// 才释放。这是时序窗口非语义缺陷（生产面 setup 在任何 spawn 之前取锁）；
+    /// 轮询越过窗口即可确定性验证「释放后可获取」。
+    #[test]
+    fn app_lock_exclusive_until_released() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("single-instance.lock");
+
+        let first = try_acquire_app_lock(&lock_path).expect("首个获取应成功");
+        let second = try_acquire_app_lock(&lock_path);
+        assert!(second.is_err(), "持锁期间第二次获取必须被拒（独占语义）");
+        // 拒绝面是「被占」而非打开失败：文件必须已存在（首获即建）。
+        assert!(lock_path.is_file(), "锁文件应由首次获取创建");
+
+        drop(first);
+        let mut reacquired = None;
+        for _ in 0..50 {
+            match try_acquire_app_lock(&lock_path) {
+                Ok(f) => {
+                    reacquired = Some(f);
+                    break;
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        assert!(
+            reacquired.is_some(),
+            "释放后应可再次获取（fork→exec 窗口 1s 内必散）"
+        );
     }
 
     /// 用 supervisor::spawn 起一个真实新进程组子进程（sleep 30），

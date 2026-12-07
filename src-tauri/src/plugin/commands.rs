@@ -38,6 +38,9 @@ pub fn open_manager_window(app: &tauri::AppHandle) -> Result<(), String> {
             height: 560.0,
             min_size: Some((480.0, 360.0)),
             policy: crate::shell_nav::WindowPolicy::AppOnly,
+            // 1803 号：独立工具窗走常规标题栏（非主窗的 Overlay 形态）。
+            title_bar_style: tauri::TitleBarStyle::Visible,
+            hidden_title: false,
         },
     )
     .map_err(|e| format!("创建插件管理窗口失败: {e}"))?;

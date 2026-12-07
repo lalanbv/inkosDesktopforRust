@@ -68,6 +68,10 @@ pub const LOGS_DIR_NAME: &str = "logs";
 /// 最近项目持久化文件名（app_data/projects.json，M3b）。
 pub const PROJECTS_FILE_NAME: &str = "projects.json";
 
+/// 单实例 flock 后备守卫的锁文件名（app_data/single-instance.lock，1803 号）。
+/// flock 随进程死亡自动释放，文件残留无害。
+pub const SINGLE_INSTANCE_LOCK_FILE: &str = "single-instance.lock";
+
 /// 项目内 inkos 密钥目录名（`.inkos`，与 inkos `loadSecrets` 默认一致）。
 pub const SECRETS_DIR_NAME: &str = ".inkos";
 

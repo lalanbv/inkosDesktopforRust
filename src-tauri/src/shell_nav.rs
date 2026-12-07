@@ -281,11 +281,23 @@ pub struct WindowSpec {
     pub height: f64,
     pub min_size: Option<(f64, f64)>,
     pub policy: WindowPolicy,
+    /// macOS 标题栏形态（1803 号）：主窗 `Overlay`（对齐原 tauri.macos.conf.json
+    /// 声明式窗口的视觉），插件管理窗 `Visible`。声明式窗口已移除（见下），
+    /// 该视觉面改由代码创建路径携带。
+    pub title_bar_style: tauri::TitleBarStyle,
+    /// macOS 隐藏标题文字（1803 号）：主窗 true（原声明式 hiddenTitle）。
+    pub hidden_title: bool,
 }
 
 /// 统一窗口构建：导航分类/新窗口拒绝/下载两段式/关拖放处理器全部在此挂，
 /// 三个创建点（setup 主窗 / lifecycle 重建 / 插件管理窗）不得各自另起 builder
 /// （否则三类处理器静默缺位——本收敛的存在理由）。
+///
+/// 1803 号勘误：R69 收敛时 macOS 平台配置（tauri.macos.conf.json）仍声明着
+/// label="main" 的声明式窗口——Tauri 先建它（不带三类处理器），setup 里的
+/// `build_app_window` 撞名失败（"a webview with label `main` already exists"），
+/// 收敛在 macOS 真壳上长期静默缺位。现声明式窗口已删，主窗统一走本函数，
+/// Overlay/hiddenTitle 视觉由 [`WindowSpec`] 携带，行为与视觉两头不再分叉。
 pub fn build_app_window<R: Runtime>(
     app: &AppHandle<R>,
     spec: WindowSpec,
@@ -296,6 +308,8 @@ pub fn build_app_window<R: Runtime>(
     let mut builder = WebviewWindowBuilder::new(app, spec.label, spec.url)
         .title(spec.title)
         .inner_size(spec.width, spec.height)
+        .title_bar_style(spec.title_bar_style)
+        .hidden_title(spec.hidden_title)
         // v13 增补：Windows 壳内 HTML5 拖放必须关壳拖放处理器（tauri 2.12.7
         // WindowConfig.dragDropEnabled 注释原文；本仓零 tauri 拖放消费方）。
         .disable_drag_drop_handler()

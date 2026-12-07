@@ -143,6 +143,11 @@ impl SecretsWritebackState {
 #[derive(Default)]
 struct RespawnState(Mutex<supervisor::RespawnPolicy>);
 
+/// 1803 号：单实例 flock 守卫句柄托管。文件句柄必须活到进程结束——drop 即
+/// 释放锁；managed state 持有即与 app 同生命周期，无需显式清理（OS 兜底）。
+#[allow(dead_code)] // 字段持活即用途（锁随句柄存活），无读取面
+struct InstanceLockState(std::fs::File);
+
 /// 1460：本代 sidecar 健康起跑时刻（健康 uptime 计算——满
 /// [`supervisor::RESPAWN_HEALTHY_RESET`] 重置重启计数）。
 #[derive(Default)]
@@ -451,6 +456,36 @@ fn main() {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
+            // =========================================================
+            // 1803 号：单实例 flock 后备守卫——必须在任何窗口/引擎创建之前。
+            // single-instance 插件的健康路径（connect 成功→转发聚焦+exit）保留
+            // 不动；本守卫兜的是「两实例同时启动都走自称单例分支」的竞态：
+            // 后 bind socket 的一方 EEXIST 后 launching normally 照常跑，双引擎
+            // 抢端口最终把窗口留在 ERR_CONNECTION_REFUSED（1803 会话日志实证）。
+            // flock 由 OS 在进程死亡时自动释放（含 SIGKILL），无陈旧锁问题。
+            // 冲突=已有完整实例在跑：静默 exit(0)。
+            // =========================================================
+            {
+                let app_data = dirs::data_dir()
+                    .map(|d| d.join(config::APP_DATA_DIR_NAME))
+                    .unwrap_or_else(|| std::env::temp_dir().join(config::APP_DATA_DIR_NAME));
+                std::fs::create_dir_all(&app_data).ok();
+                let lock_path = app_data.join(config::SINGLE_INSTANCE_LOCK_FILE);
+                match inkos_desktop::lifecycle::try_acquire_app_lock(&lock_path) {
+                    Ok(lock_file) => {
+                        app.manage(InstanceLockState(lock_file));
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "已有 inkosDesktop 实例在运行（锁 {} 被占: {e}），本实例退出",
+                            lock_path.display()
+                        );
+                        eprintln!("[main] 已有 inkosDesktop 实例在运行（锁被占: {e}），本实例退出");
+                        std::process::exit(0);
+                    }
+                }
+            }
+
             // M6f：仅在数据库打开成功时托管项目状态。失败时前端调用 M6 命令
             // 收到 Tauri 的 "state not managed" 错误，picker 的 toggleFavorite
             // 回滚图标 + 提示用户；列表类命令（scan_projects 等）显示明确的错误。
@@ -514,9 +549,15 @@ fn main() {
                     height: 800.0,
                     min_size: None,
                     policy: inkos_desktop::shell_nav::WindowPolicy::Main,
+                    // 1803 号：对齐原 tauri.macos.conf.json 声明式窗口的视觉
+                    //（Overlay 标题栏 + 隐藏标题文字）；声明式窗口已删，主窗
+                    // 走代码创建（三类处理器不再静默缺位）。
+                    title_bar_style: tauri::TitleBarStyle::Overlay,
+                    hidden_title: true,
                 },
             ) {
                 eprintln!("[main] 主窗口创建失败: {e:#}");
+                tracing::error!("主窗口创建失败: {e:#}");
             }
 
             // =========================================================
@@ -1066,9 +1107,18 @@ fn spawn_sidecar_task(app_handle: tauri::AppHandle, project_root: PathBuf) {
                         "document.title='inkos 启动超时 ({}s)，见日志'",
                         secs
                     ));
-                    eprintln!(
-                        "[main] sidecar 在 {}s 内未健康，未导航 webview（observer 未接线）",
-                        secs
+                    // 1803 号：此前只有 eprintln（Finder 启动 stderr 丢失）+ 隐藏
+                    // 标题栏的 title 回显——用户只看到窗口停在旧页且无任何可见
+                    // 信号。失败面必须双落点：日志文件（tracing）+ 系统通知。
+                    tracing::error!(
+                        "sidecar 在 {secs}s 内未健康，未导航 webview（observer 未接线）"
+                    );
+                    notify_sidecar_event(
+                        &app_handle,
+                        &inkos_desktop::locale::pick_owned(
+                            format!("inkos 引擎在 {secs}s 内未能就绪，请查看日志或重启应用"),
+                            format!("The inkos engine failed to become healthy within {secs}s; check logs or restart the app"),
+                        ),
                     );
                 }
             }
@@ -1076,7 +1126,11 @@ fn spawn_sidecar_task(app_handle: tauri::AppHandle, project_root: PathBuf) {
                 let raw = format!("inkos 启动失败: {:#}", e).replace(['\n', '\r'], " ");
                 let literal = to_js_string_literal(&raw);
                 let _ = window.eval(format!("document.title={}", literal));
+                // 1803 号：同上——启动链中途失败（pick_free_port/AppPaths/spawn 等）
+                // 此前完全不可见且监督 watcher 尚未接线（永停旧页死端）。
+                tracing::error!("sidecar 启动失败: {e:#}");
                 eprintln!("[main] sidecar 启动失败: {e:#}");
+                notify_sidecar_event(&app_handle, &raw);
             }
         }
     });
@@ -1592,6 +1646,12 @@ fn spawn_supervision_watcher(
                 }
                 supervisor::SupervisionAction::Respawn { cooldown, attempt } => {
                     // 死亡判定+允许重启：通知（第 n 次）→ 冷却 → 清场 → 重跑整链。
+                    // 1803 号：eprintln 之外补 tracing 落盘（Finder 启动 stderr
+                    // 不可达，respawn 时间线必须进日志文件才可事后取证）。
+                    tracing::warn!(
+                        "sidecar 死亡判定：port={port} 连续 {} 次探测失败，冷却后第 {attempt} 次重启",
+                        supervisor::RESUPERVISE_FAILURE_THRESHOLD
+                    );
                     eprintln!(
                         "[main] sidecar 死亡判定：port={port} 连续 {} 次探测失败",
                         supervisor::RESUPERVISE_FAILURE_THRESHOLD
@@ -1610,6 +1670,8 @@ fn spawn_supervision_watcher(
                 }
                 supervisor::SupervisionAction::Halt => {
                     // 上限：通知 + title 回显，停监督（用户重启 app 是唯一恢复路径）。
+                    // 1803 号：同 Respawn 臂——落日志文件。
+                    tracing::error!("sidecar 死亡判定且重启达上限（{port}），停止自动重启");
                     eprintln!("[main] sidecar 死亡判定且重启达上限，停止自动重启");
                     let msg = inkos_desktop::locale::pick(
                         "inkos 引擎多次退出，已停止自动重启。请检查日志或重启应用。",
@@ -1764,6 +1826,7 @@ const _: fn() = || {
     assert_send_sync::<SecretsWritebackState>();
     assert_send_sync::<LaunchState>();
     assert_send_sync::<UpdaterState>();
+    assert_send_sync::<InstanceLockState>();
 };
 
 /// 1741 号：渲染进程诊断命令的 **IPC 层**活体验证——经 Tauri 自己的 IPC 分发面
