@@ -4014,18 +4014,23 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.post("/api/v1/books/:id/chapters/:num/impact-preview", async (c) => {
     const id = c.req.param("id");
     const num = parseInt(c.req.param("num"), 10);
-    const body = await c.req.json<{ content?: unknown; versionId?: unknown }>().catch(() => ({}) as { content?: unknown; versionId?: unknown });
+    const body = await c.req.json<{ content?: unknown; versionId?: unknown; mode?: unknown }>().catch(() => ({}) as { content?: unknown; versionId?: unknown; mode?: unknown });
     if (!Number.isInteger(num) || num < 1) {
       return c.json({ error: "Invalid chapter number" }, 400);
     }
-    if (typeof body.content !== "string" && typeof body.versionId !== "string") {
+    // R104 批四/1810 号：mode="static"=重写发起前的静态依赖提示——oldContent
+    // 置空，差集=（body.content ?? 盘上正文）的实体全集，五类判定与精确档
+    // 照常（newContent 基准=正文指纹）；只读预览不落账。content/versionId
+    // 双缺省仅 static 模式允许（正文基准=盘上正文）。
+    const isStatic = body.mode === "static";
+    if (!isStatic && typeof body.content !== "string" && typeof body.versionId !== "string") {
       return c.json({ error: "impact preview requires content or versionId" }, 400);
     }
     try {
       let newContent: string;
       if (typeof body.content === "string") {
         newContent = body.content;
-      } else {
+      } else if (typeof body.versionId === "string") {
         try {
           newContent = await readChapterVersion(state.bookDir(id), num, body.versionId as string);
         } catch (error) {
@@ -4033,10 +4038,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           // 恢复路由同码同文族）。
           return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
         }
+      } else {
+        const disk = await readChapterDiskContent(id, num);
+        if (disk === null) {
+          return c.json({ error: `Chapter ${num} not found.` }, 404);
+        }
+        newContent = disk;
       }
-      const oldContent = await readChapterDiskContent(id, num);
-      if (oldContent === null) {
-        return c.json({ error: `Chapter ${num} not found.` }, 404);
+      let oldContent: string | null = "";
+      if (!isStatic) {
+        oldContent = await readChapterDiskContent(id, num);
+        if (oldContent === null) {
+          return c.json({ error: `Chapter ${num} not found.` }, 404);
+        }
       }
       const index = await state.loadChapterIndex(id);
       const analysis = await computeChapterImpactPreview(state.bookDir(id), num, oldContent, newContent, index);

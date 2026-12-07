@@ -623,6 +623,9 @@ const strings = {
   "impact.staleOnlyTitle": { zh: "正文已改动，以下派生记录已过期", en: "The text changed; these derived records are now stale" },
   "impact.staleTitle": { zh: "以下派生记录基于旧稿，已过期（重审通过或状态重同步后自动消除）", en: "These derived records are based on the old text and are stale (cleared after re-approval or resync)" },
   "impact.kindRoster": { zh: "名册", en: "Roster" },
+  // R104 批四/1810 号：重写发起前静态依赖提示。
+  "impact.rewriteTitle": { zh: "重写将重算本章正文，以下内容可能受影响", en: "Rewriting recalculates this chapter; the following may be affected" },
+  "impact.confirmRewrite": { zh: "仍要重写", en: "Rewrite anyway" },
 
   // Daemon Control
   "daemon.title": { zh: "守护进程控制", en: "Daemon Control" },

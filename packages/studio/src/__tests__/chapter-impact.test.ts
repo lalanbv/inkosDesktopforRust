@@ -161,6 +161,60 @@ describe("chapter impact preview + notices（R104 批一/1805 号）", () => {
     ]);
   });
 
+  // R104 批四/1810 号：mode="static"——重写发起前静态依赖提示。oldContent
+  // 置空 → 差集=正文实体全集（把正文所有实体当作受影响面），五类判定与
+  // 精确档照常；只读预览不落账。
+  it("static 模式：差集=正文实体全集的静态依赖面（显式 content）", async () => {
+    const resp = await req("POST", "/api/v1/books/b1/chapters/3/impact-preview", {
+      mode: "static",
+      content: CHAPTER3,
+    });
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as {
+      ok: boolean;
+      result: { highImpact: boolean; entityDelta: { added: string[]; removed: string[] }; entries: ImpactEntryLike[]; staleDerivatives: unknown[] };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.result.highImpact).toBe(true);
+    // 差集=正文实体全集（不是新旧稿差集）：added=全部命中实体、removed 恒空。
+    expect(body.result.entityDelta).toEqual({ added: ["林动"], removed: [] });
+    // 五类判定以全集为受影响面逐章判定（evidence 的 summary 命中序=全集序）。
+    expect(body.result.entries).toEqual([
+      { chapter: 5, reasons: [
+        { code: "fact", evidence: "林动 持有 石珠" },
+        { code: "summary", evidence: "林动" },
+        { code: "search-hit", evidence: "林动" },
+      ] },
+      { chapter: 6, reasons: [{ code: "fact", evidence: "林动 持有 石珠" }] },
+      { chapter: 7, reasons: [
+        { code: "fact", evidence: "林动 持有 石珠" },
+        { code: "hook", evidence: "hook-1" },
+        { code: "search-hit", evidence: "林动" },
+      ] },
+    ]);
+    // 夹具书无结构化状态指纹 → 存量无指纹不参与精确档（stale 恒空）。
+    expect(body.result.staleDerivatives).toEqual([]);
+  });
+
+  it("static 模式：content/versionId 双缺省=盘上正文基准；非 static 双缺省仍 400", async () => {
+    const staticResp = await req("POST", "/api/v1/books/b1/chapters/3/impact-preview", {
+      mode: "static",
+    });
+    expect(staticResp.status).toBe(200);
+    const staticBody = (await staticResp.json()) as {
+      result: { highImpact: boolean; entityDelta: { added: string[]; removed: string[] } };
+    };
+    // 盘上章 3=CHAPTER3（本用例先于入口拦截用例执行，盘面未被改写）。
+    expect(staticBody.result.highImpact).toBe(true);
+    expect(staticBody.result.entityDelta).toEqual({ added: ["林动"], removed: [] });
+
+    const missing = await req("POST", "/api/v1/books/b1/chapters/3/impact-preview", {});
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as { error: string }).error).toBe(
+      "impact preview requires content or versionId",
+    );
+  });
+
   it("入口拦截：保存落 notices + 已知悉消项持久化（重读文件确认）", async () => {
     // 差集为空的保存不落任何清单文件（纯润色零 I/O 快路径）。
     await req("PUT", "/api/v1/books/b1/chapters/3", {

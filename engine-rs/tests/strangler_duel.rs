@@ -8819,6 +8819,58 @@ async fn impact_preview_duel() {
         "两腿 stale-only 落账同构（createdAt 归一）"
     );
 
+    // 场景一 C（static 静态依赖面，1810）：POST {mode:"static"} 双缺省=盘上
+    // 正文基准（场景一 B PUT 后盘上=少女攥紧版）→ oldContent 置空、差集=
+    // 正文实体全集（[少女]）→ 五类判定全走 + stale 三条（指纹仍占位失配）
+    // 两腿全等。非 static 双缺省仍 400（契约不变）。
+    let mut static_results = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/impact-preview",
+            Some(r#"{"mode":"static"}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} static 预览失败：{body}");
+        let result = body["result"]
+            .as_object()
+            .expect("{leg} static result 在场");
+        assert_eq!(result["highImpact"], true, "{leg} 全集差集=高影响");
+        assert_eq!(
+            result["entityDelta"]["added"],
+            serde_json::json!(["少女"]),
+            "{leg} static added=正文实体全集"
+        );
+        let entries = result["entries"].as_array().unwrap();
+        assert!(!entries.is_empty(), "{leg} 五类判定以全集驱动有条目");
+        assert_eq!(
+            result["staleDerivatives"].as_array().map(Vec::len),
+            Some(3),
+            "{leg} static stale 三条"
+        );
+        static_results.insert(leg.to_string(), body["result"].clone());
+
+        let (bad_status, bad_body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/impact-preview",
+            Some(r#"{}"#),
+        )
+        .await;
+        assert_eq!(bad_status, 400, "{leg} 非 static 双缺省仍 400：{bad_body}");
+        assert_eq!(
+            bad_body["error"], "impact preview requires content or versionId",
+            "{leg} 400 同文"
+        );
+    }
+    assert_eq!(
+        static_results["rust"], static_results["ts"],
+        "两腿 static 静态依赖面全等"
+    );
+
     // 场景二（指纹相同恒空）：三类指纹重写为新稿真实指纹（contentFingerprint
     // =sha256 前 16 hex，两腿同算法）→ 差集空+stale 空 → result=null 两腿同
     // （已重结算的派生物不参与；纯保存维持零条目放行不弹卡）。

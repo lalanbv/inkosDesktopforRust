@@ -127,6 +127,8 @@ export function ChapterWorkspacePanel({
   const [pendingDelete, setPendingDelete] = useState(false);
   // R104 批一/1805 号：恢复前影响预览（确认框展示期可见）+ 本章待处理清单。
   const [restoreImpact, setRestoreImpact] = useState<ImpactPreviewShape | null>(null);
+  // R104 批四/1810 号：重写发起前静态依赖提示卡数据面。
+  const [rewritePreview, setRewritePreview] = useState<ImpactPreviewShape | null>(null);
   const [impactNotices, setImpactNotices] = useState<ReadonlyArray<ImpactNoticeItem>>([]);
   // 版本预览/比较请求序号守卫：防连点多版本乱序覆盖，及切章/卸载后陈旧响应写回。
   const previewSeqRef = useRef(0);
@@ -218,6 +220,33 @@ export function ChapterWorkspacePanel({
     await Promise.all([refetch(), Promise.resolve(onChapterChanged())]);
     setNotice(t("reader.rewriteComplete"));
   });
+
+  // R104 批四/1810 号：重写发起前静态依赖提示——先打 static 预览（差集=
+  // 正文实体全集），有受影响章或过期派生物时弹卡确认（best-effort：预览
+  // 失败/零条目直接发起，与保存入口的「预览失败不阻断」同语义）。
+  const requestRewrite = async () => {
+    setRewritePreview(null);
+    try {
+      const res = await fetchJson<unknown>(`/books/${bookId}/chapters/${chapterNumber}/impact-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "static" }),
+      });
+      const candidate = (res as { result?: unknown } | null)?.result;
+      if (candidate && typeof candidate === "object") {
+        const result = candidate as ImpactPreviewShape & { highImpact?: unknown };
+        const hasEntries = (result.entries ?? []).length > 0;
+        const hasStale = (result.staleDerivatives ?? []).length > 0;
+        if (result.highImpact === true || hasEntries || hasStale) {
+          setRewritePreview(result);
+          return;
+        }
+      }
+    } catch {
+      // 预览失败不阻断重写（best-effort）。
+    }
+    void rewrite();
+  };
 
   const drawInspiration = () => runAction("inspiration", async () => {
     const result = await fetchJson<InspirationResult>(`${path}/inspiration`, {
@@ -406,7 +435,7 @@ export function ChapterWorkspacePanel({
             </button>
             <button
               type="button"
-              onClick={() => void rewrite()}
+              onClick={() => void requestRewrite()}
               disabled={busy !== null}
               className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-xs font-bold text-primary-foreground shadow-sm transition hover:brightness-105 disabled:opacity-50"
             >
@@ -570,6 +599,66 @@ export function ChapterWorkspacePanel({
               {versionPreview.content}
             </pre>
           )}
+        </div>
+      )}
+
+      {/* R104 批四/1810 号：重写发起前静态依赖提示卡（差集=正文实体全集；
+       * 确认后照旧发起重写——预览只读不落账）。 */}
+      {rewritePreview && (
+        <div
+          data-testid="rewrite-preview-card"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs space-y-2"
+        >
+          <div className="font-medium text-amber-600 dark:text-amber-400">{t("impact.rewriteTitle")}</div>
+          <ul className="space-y-1">
+            {(rewritePreview.entries ?? []).map((entry) => (
+              <li key={entry.chapter} className="text-muted-foreground">
+                <span className="text-foreground">{t("impact.chapterLabel")} {entry.chapter}</span>
+                {" "}
+                {(entry.reasons ?? []).map((reason) => {
+                  const key = IMPACT_REASON_KEYS[reason.code ?? ""] ?? "impact.reasonFact";
+                  return `${t(key)}${reason.evidence ? `：${reason.evidence}` : ""}`;
+                }).join("；")}
+              </li>
+            ))}
+          </ul>
+          {(rewritePreview.staleDerivatives?.length ?? 0) > 0 && (
+            <div className="space-y-1" data-testid="rewrite-preview-stale-list">
+              <div className="font-medium text-amber-600 dark:text-amber-400">
+                {t("impact.staleTitle")}
+              </div>
+              <ul className="space-y-1">
+                {(rewritePreview.staleDerivatives ?? []).map((derivative, index) => (
+                  <li
+                    key={`${derivative.kind ?? "unknown"}-${derivative.identity ?? index}`}
+                    className="text-muted-foreground"
+                  >
+                    {t(IMPACT_KIND_KEYS[derivative.kind ?? ""] ?? "impact.kindRoster")}
+                    {derivative.identity ? `：${derivative.identity}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex gap-2 justify-end">
+            <button
+              type="button"
+              data-testid="rewrite-preview-cancel"
+              onClick={() => setRewritePreview(null)}
+              className="px-3 py-1.5 rounded-md border border-border text-muted-foreground text-xs cursor-pointer"
+            >
+              {t("impact.cancel")}
+            </button>
+            <button
+              type="button"
+              data-testid="rewrite-preview-confirm"
+              onClick={() => { setRewritePreview(null); void rewrite(); }}
+              disabled={busy !== null}
+              className="px-3 py-1.5 rounded-md bg-primary text-primary-foreground text-xs cursor-pointer disabled:opacity-50"
+            >
+              {t("impact.confirmRewrite")}
+            </button>
+          </div>
         </div>
       )}
 

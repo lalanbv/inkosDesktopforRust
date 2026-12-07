@@ -2280,34 +2280,29 @@ pub async fn post_impact_preview(
     let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     let has_content = parsed.get("content").and_then(Value::as_str).is_some();
     let version_id = parsed.get("versionId").and_then(Value::as_str);
-    if !has_content && version_id.is_none() {
+    // R104 批四/1810 号：mode="static"=重写发起前的静态依赖提示——oldContent
+    // 置空，差集=（body.content ?? 盘上正文）的实体全集，五类判定与精确档
+    // 照常；只读预览不落账。content/versionId 双缺省仅 static 模式允许。
+    let is_static = parsed.get("mode").and_then(Value::as_str) == Some("static");
+    if !is_static && !has_content && version_id.is_none() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "impact preview requires content or versionId" })),
         )
             .into_response();
     }
+    let book_dir = runtime.state.book_dir(&book_id);
+    let chapters_dir = book_dir.join("chapters");
     let new_content = if has_content {
         parsed
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string()
-    } else {
+    } else if let Some(version) = version_id {
         let store = FsStateStore;
-        let book_dir = runtime
-            .state
-            .book_dir(&book_id)
-            .to_string_lossy()
-            .into_owned();
-        match read_chapter_version(
-            &store,
-            &book_dir,
-            number as u32,
-            version_id.unwrap_or_default(),
-        )
-        .await
-        {
+        let book_dir_str = book_dir.to_string_lossy().into_owned();
+        match read_chapter_version(&store, &book_dir_str, number as u32, version).await {
             Ok(content) => content,
             // 版本查找失败（非法版本 id/缺文件）= 资源不存在 → 404（与版本
             // 恢复路由同码同文族）。
@@ -2319,24 +2314,52 @@ pub async fn post_impact_preview(
                     .into_response()
             }
         }
+    } else {
+        // static 双缺省：正文基准=盘上正文。
+        let Some(file_name) =
+            crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, number as u32)
+                .await
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("Chapter {number} not found.") })),
+            )
+                .into_response();
+        };
+        match tokio::fs::read_to_string(chapters_dir.join(&file_name)).await {
+            Ok(content) => content,
+            Err(_) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": format!("Chapter {number} not found.") })),
+                )
+                    .into_response()
+            }
+        }
     };
-    let book_dir = runtime.state.book_dir(&book_id);
-    let chapters_dir = book_dir.join("chapters");
-    let Some(file_name) =
-        crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, number as u32).await
-    else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Chapter {number} not found.") })),
-        )
-            .into_response();
-    };
-    let Ok(old_content) = tokio::fs::read_to_string(chapters_dir.join(&file_name)).await else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Chapter {number} not found.") })),
-        )
-            .into_response();
+    let old_content = if is_static {
+        String::new()
+    } else {
+        let Some(file_name) =
+            crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, number as u32)
+                .await
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("Chapter {number} not found.") })),
+            )
+                .into_response();
+        };
+        match tokio::fs::read_to_string(chapters_dir.join(&file_name)).await {
+            Ok(content) => content,
+            Err(_) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": format!("Chapter {number} not found.") })),
+                )
+                    .into_response()
+            }
+        }
     };
     let index = match runtime.state.load_chapter_index(&book_id).await {
         Ok(index) => index,
