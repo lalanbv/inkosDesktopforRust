@@ -639,6 +639,20 @@ fn books_domain_router(
             "/api/v1/books/{id}/chapters/{num}/annotations/trash/{annotationId}",
             delete(books_state_routes::delete_trashed_annotation).with_state(books.clone()),
         )
+        // R104 批一/1805 号：定稿重开影响清单（TS 同契约——预览只读 +
+        // 未处理清单 + 「已知悉」消项；入口拦截落盘在 chapter-replace 事务内）。
+        .route(
+            "/api/v1/books/{id}/chapters/{num}/impact-preview",
+            post(books_state_routes::post_impact_preview).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/impact-notices",
+            get(books_state_routes::get_impact_notices).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/impact-notices/acknowledge",
+            post(books_state_routes::post_impact_notices_acknowledge).with_state(books.clone()),
+        )
         // R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳；TS 同契约）。
         .route(
             "/api/v1/books/{id}/chapters/{num}/annotations/revise",

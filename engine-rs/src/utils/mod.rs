@@ -58,6 +58,7 @@ pub mod hook_policy;
 pub mod hook_promotion;
 pub mod hook_stale_detection;
 pub mod hybrid_memory_selector;
+pub mod impact_analysis;
 pub mod info_gap_ledger;
 pub mod jsonl_ledger;
 pub mod language;

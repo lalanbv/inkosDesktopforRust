@@ -1,0 +1,587 @@
+//! R104 批一（1805 号）：定稿重开影响清单——确定性下游波及计算。
+//!
+//! 与 packages/core/src/utils/impact-analysis.ts 逐值同构，共享 golden
+//! packages/core/src/__tests__/golden/impact-vectors.json 双端同读。
+//!
+//! - 第零道门：实体差集（规范名+别名字面命中，去重后码点序）为空=纯润色
+//!   零条目直接放行（highImpact=false）——即便下游有登记依据。
+//! - 差集非空=高影响，对每个下游章按五类依据判定：fact（来源章或生效区间
+//!   落在此章，章归属判定不筛实体——未失效事实覆盖全部已入域下游章）、
+//!   hook（起始/推进章）、info-gap（登记章且新稿关键词命中）、summary
+//!   （章摘要列命中差集实体）、search-hit（调用方注入）。
+//! - reasons 固定序 fact→hook→info-gap→summary→search-hit；entries 按章升序。
+//! - 边车读写面（未处理清单 impact-notices.json 书级 + 已被替换的定稿
+//!   chapter-NNNN.approved-superseded.json 按章族）只提供文件名与宽松解析，
+//!   I/O 由路由层执行。
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactEntityRef {
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactFact {
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    pub valid_from_chapter: i64,
+    pub valid_until_chapter: Option<i64>,
+    pub source_chapter: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactHookRecord {
+    pub hook_id: String,
+    pub start_chapter: i64,
+    pub last_advanced_chapter: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactInfoGapRef {
+    pub id: String,
+    pub registered_at: i64,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactSummaryRow {
+    pub chapter: i64,
+    #[serde(default)]
+    pub characters: String,
+    #[serde(default)]
+    pub hook_activity: String,
+    #[serde(default)]
+    pub events: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactSearchHit {
+    pub chapter: i64,
+    #[serde(default)]
+    pub matches: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImpactReasonCode {
+    #[serde(rename = "fact")]
+    Fact,
+    #[serde(rename = "hook")]
+    Hook,
+    #[serde(rename = "info-gap")]
+    InfoGap,
+    #[serde(rename = "summary")]
+    Summary,
+    #[serde(rename = "search-hit")]
+    SearchHit,
+}
+
+impl ImpactReasonCode {
+    fn order(self) -> u8 {
+        match self {
+            ImpactReasonCode::Fact => 0,
+            ImpactReasonCode::Hook => 1,
+            ImpactReasonCode::InfoGap => 2,
+            ImpactReasonCode::Summary => 3,
+            ImpactReasonCode::SearchHit => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactReason {
+    pub code: ImpactReasonCode,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactEntry {
+    pub chapter: i64,
+    pub reasons: Vec<ImpactReason>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactEntityDelta {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactAnalysisResult {
+    pub high_impact: bool,
+    pub entity_delta: ImpactEntityDelta,
+    pub entries: Vec<ImpactEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactAnalysisInput {
+    pub chapter_number: i64,
+    pub old_content: String,
+    pub new_content: String,
+    #[serde(default)]
+    pub entities: Vec<ImpactEntityRef>,
+    #[serde(default)]
+    pub facts: Vec<ImpactFact>,
+    #[serde(default)]
+    pub hooks: Vec<ImpactHookRecord>,
+    #[serde(default)]
+    pub info_gaps: Vec<ImpactInfoGapRef>,
+    #[serde(default)]
+    pub summaries: Vec<ImpactSummaryRow>,
+    #[serde(default)]
+    pub search_hits: Vec<ImpactSearchHit>,
+}
+
+/// 内容命中名册实体：规范名或任一别名子串命中即计该规范名；输出唯一、码点序
+/// （BTreeSet=字节序，与 TS 默认 sort 的码元序在 ASCII 闭集一致——1684 口径）。
+pub fn entity_hit_names(content: &str, entities: &[ImpactEntityRef]) -> Vec<String> {
+    let mut hits: BTreeSet<String> = BTreeSet::new();
+    for entity in entities {
+        if entity.name.is_empty() {
+            continue;
+        }
+        if content.contains(entity.name.as_str()) {
+            hits.insert(entity.name.clone());
+            continue;
+        }
+        if entity
+            .aliases
+            .iter()
+            .any(|alias| !alias.is_empty() && content.contains(alias.as_str()))
+        {
+            hits.insert(entity.name.clone());
+        }
+    }
+    hits.into_iter().collect()
+}
+
+fn fact_covered_by_chapter(fact: &ImpactFact, chapter: i64) -> bool {
+    if fact.source_chapter == chapter {
+        return true;
+    }
+    if fact.valid_from_chapter > chapter {
+        return false;
+    }
+    match fact.valid_until_chapter {
+        None => true,
+        Some(until) => chapter <= until,
+    }
+}
+
+/// 影响清单计算（确定性，无 LLM）。判定语义与 TS computeImpactAnalysis 逐字同构。
+pub fn compute_impact_analysis(input: &ImpactAnalysisInput) -> ImpactAnalysisResult {
+    let old_hits = entity_hit_names(&input.old_content, &input.entities);
+    let new_hits = entity_hit_names(&input.new_content, &input.entities);
+    let added: Vec<String> = new_hits
+        .iter()
+        .filter(|n| !old_hits.contains(n))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = old_hits
+        .iter()
+        .filter(|n| !new_hits.contains(n))
+        .cloned()
+        .collect();
+
+    if added.is_empty() && removed.is_empty() {
+        return ImpactAnalysisResult {
+            high_impact: false,
+            entity_delta: ImpactEntityDelta {
+                added: Vec::new(),
+                removed: Vec::new(),
+            },
+            entries: Vec::new(),
+        };
+    }
+
+    let mut domains: BTreeSet<i64> = BTreeSet::new();
+    for fact in &input.facts {
+        if fact.source_chapter > input.chapter_number {
+            domains.insert(fact.source_chapter);
+        }
+        // 有限生效区间与下游的交集逐章入域（判定域=有依据归属的章）。
+        if let Some(until) = fact.valid_until_chapter {
+            let start = fact.valid_from_chapter.max(input.chapter_number + 1);
+            let mut c = start;
+            while c <= until {
+                domains.insert(c);
+                c += 1;
+            }
+        }
+    }
+    for hook in &input.hooks {
+        if hook.start_chapter > input.chapter_number {
+            domains.insert(hook.start_chapter);
+        }
+        if hook.last_advanced_chapter > input.chapter_number {
+            domains.insert(hook.last_advanced_chapter);
+        }
+    }
+    for gap in &input.info_gaps {
+        if gap.registered_at > input.chapter_number {
+            domains.insert(gap.registered_at);
+        }
+    }
+    for summary in &input.summaries {
+        if summary.chapter > input.chapter_number {
+            domains.insert(summary.chapter);
+        }
+    }
+    for hit in &input.search_hits {
+        if hit.chapter > input.chapter_number {
+            domains.insert(hit.chapter);
+        }
+    }
+
+    let matches_delta_entity = |text: &str| -> Option<String> {
+        added
+            .iter()
+            .chain(removed.iter())
+            .find(|name| text.contains(name.as_str()))
+            .cloned()
+    };
+
+    let mut entries: Vec<ImpactEntry> = Vec::new();
+    for chapter in domains {
+        let mut reasons: Vec<ImpactReason> = Vec::new();
+
+        for fact in &input.facts {
+            // 章归属判定不筛实体（差集只做第零道门与高影响标志）。
+            if !fact_covered_by_chapter(fact, chapter) {
+                continue;
+            }
+            reasons.push(ImpactReason {
+                code: ImpactReasonCode::Fact,
+                evidence: format!("{} {} {}", fact.subject, fact.predicate, fact.object),
+            });
+        }
+        for hook in &input.hooks {
+            if hook.start_chapter <= 0 {
+                continue;
+            }
+            if hook.start_chapter != chapter && hook.last_advanced_chapter != chapter {
+                continue;
+            }
+            reasons.push(ImpactReason {
+                code: ImpactReasonCode::Hook,
+                evidence: hook.hook_id.clone(),
+            });
+        }
+        for gap in &input.info_gaps {
+            if gap.registered_at != chapter {
+                continue;
+            }
+            let keyword = gap.keywords.iter().find(|candidate| {
+                !candidate.is_empty() && input.new_content.contains(candidate.as_str())
+            });
+            if let Some(keyword) = keyword {
+                reasons.push(ImpactReason {
+                    code: ImpactReasonCode::InfoGap,
+                    evidence: keyword.clone(),
+                });
+            }
+        }
+        for summary in &input.summaries {
+            if summary.chapter != chapter {
+                continue;
+            }
+            let columns = [&summary.characters, &summary.hook_activity, &summary.events];
+            let evidence = columns
+                .iter()
+                .find_map(|column| matches_delta_entity(column));
+            if let Some(evidence) = evidence {
+                reasons.push(ImpactReason {
+                    code: ImpactReasonCode::Summary,
+                    evidence,
+                });
+            }
+        }
+        for hit in &input.search_hits {
+            if hit.chapter != chapter || hit.matches.is_empty() {
+                continue;
+            }
+            reasons.push(ImpactReason {
+                code: ImpactReasonCode::SearchHit,
+                evidence: hit.matches.join(", "),
+            });
+        }
+
+        if reasons.is_empty() {
+            continue;
+        }
+        reasons.sort_by_key(|reason| reason.code.order());
+        entries.push(ImpactEntry { chapter, reasons });
+    }
+
+    ImpactAnalysisResult {
+        high_impact: true,
+        entity_delta: ImpactEntityDelta { added, removed },
+        entries,
+    }
+}
+
+// ── 未处理清单边车（书级，无章前缀——结构操作不跟走） ──────────────────
+
+pub const IMPACT_NOTICES_FILE_NAME: &str = "impact-notices.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactNotice {
+    pub source_chapter: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub high_impact: bool,
+    #[serde(default)]
+    pub entity_delta: ImpactEntityDelta,
+    #[serde(default)]
+    pub entries: Vec<ImpactEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImpactNoticeFile {
+    pub version: u32,
+    pub notices: Vec<ImpactNotice>,
+}
+
+pub fn impact_notices_relative_path() -> String {
+    "story/runtime/impact-notices.json".to_string()
+}
+
+pub fn default_impact_notices_file() -> ImpactNoticeFile {
+    ImpactNoticeFile {
+        version: 1,
+        notices: Vec::new(),
+    }
+}
+
+/// 宽松读：坏 JSON/缺键/形态不符兜默认空表。
+pub fn parse_impact_notices_file(text: &str) -> ImpactNoticeFile {
+    serde_json::from_str::<ImpactNoticeFile>(text).unwrap_or_else(|_| default_impact_notices_file())
+}
+
+/// 同章重改覆盖旧通知（upsert 按 sourceChapter），其余章保持原序。
+pub fn upsert_impact_notice(file: &ImpactNoticeFile, notice: ImpactNotice) -> ImpactNoticeFile {
+    let mut notices: Vec<ImpactNotice> = Vec::with_capacity(file.notices.len() + 1);
+    let mut replaced = false;
+    for item in &file.notices {
+        if item.source_chapter == notice.source_chapter {
+            notices.push(notice.clone());
+            replaced = true;
+        } else {
+            notices.push(item.clone());
+        }
+    }
+    if !replaced {
+        notices.push(notice);
+    }
+    ImpactNoticeFile {
+        version: 1,
+        notices,
+    }
+}
+
+/// 「已知悉」：移除单章（指定 sourceChapter）或全部；返回移除数。
+pub fn acknowledge_impact_notices(
+    file: &ImpactNoticeFile,
+    source_chapter: Option<i64>,
+) -> (ImpactNoticeFile, usize) {
+    match source_chapter {
+        None => {
+            let acknowledged = file.notices.len();
+            (default_impact_notices_file(), acknowledged)
+        }
+        Some(chapter) => {
+            let before = file.notices.len();
+            let notices: Vec<ImpactNotice> = file
+                .notices
+                .iter()
+                .filter(|item| item.source_chapter != chapter)
+                .cloned()
+                .collect();
+            let acknowledged = before - notices.len();
+            (
+                ImpactNoticeFile {
+                    version: 1,
+                    notices,
+                },
+                acknowledged,
+            )
+        }
+    }
+}
+
+// ── 「已被替换的定稿」标签边车（按章族，结构操作整族跟走） ─────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedSupersededFile {
+    pub version: u32,
+    pub chapter: i64,
+    pub version_ids: Vec<String>,
+}
+
+pub fn approved_superseded_file_name(chapter: i64) -> String {
+    format!("chapter-{:04}.approved-superseded.json", chapter)
+}
+
+pub fn approved_superseded_relative_path(chapter: i64) -> String {
+    format!("story/runtime/{}", approved_superseded_file_name(chapter))
+}
+
+pub fn default_approved_superseded_file(chapter: i64) -> ApprovedSupersededFile {
+    ApprovedSupersededFile {
+        version: 1,
+        chapter,
+        version_ids: Vec::new(),
+    }
+}
+
+/// 宽松读：坏 JSON/缺键/形态不符兜默认空表。
+pub fn parse_approved_superseded_file(text: &str, chapter: i64) -> ApprovedSupersededFile {
+    serde_json::from_str::<ApprovedSupersededFile>(text)
+        .unwrap_or_else(|_| default_approved_superseded_file(chapter))
+}
+
+/// 去重追加被替换定稿的版本 id（重复替换同版本幂等）。
+pub fn append_approved_superseded_version(
+    file: &ApprovedSupersededFile,
+    version_id: &str,
+) -> ApprovedSupersededFile {
+    if file.version_ids.iter().any(|id| id == version_id) {
+        return file.clone();
+    }
+    let mut version_ids = file.version_ids.clone();
+    version_ids.push(version_id.to_string());
+    ApprovedSupersededFile {
+        version: 1,
+        chapter: file.chapter,
+        version_ids,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entity(name: &str) -> ImpactEntityRef {
+        ImpactEntityRef {
+            name: name.to_string(),
+            aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn golden_impact_vectors_match() {
+        let raw = include_str!("../../../packages/core/src/__tests__/golden/impact-vectors.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        for case in doc["compute"].as_array().unwrap() {
+            let input: ImpactAnalysisInput = serde_json::from_value(case["input"].clone()).unwrap();
+            let got = compute_impact_analysis(&input);
+            let got_value = serde_json::to_value(&got).unwrap();
+            assert_eq!(
+                got_value,
+                case["expected"],
+                "golden vector {} mismatch",
+                case["name"].as_str().unwrap_or("?")
+            );
+        }
+    }
+
+    #[test]
+    fn entity_hits_dedupe_and_sort() {
+        let entities = vec![entity("林动"), entity("应欢欢")];
+        assert_eq!(
+            entity_hit_names("林少爷与应欢欢同行", &[]),
+            Vec::<String>::new()
+        );
+        let with_alias = vec![ImpactEntityRef {
+            name: "林动".to_string(),
+            aliases: vec!["林少爷".to_string()],
+        }];
+        assert_eq!(
+            entity_hit_names("林少爷与应欢欢同行", &with_alias),
+            vec!["林动".to_string()]
+        );
+        let _ = entities;
+    }
+
+    #[test]
+    fn polish_no_delta_short_circuits() {
+        let input = ImpactAnalysisInput {
+            chapter_number: 3,
+            old_content: "甲握着佩剑。乙在殿外。".to_string(),
+            new_content: "甲缓缓握紧佩剑。乙仍在殿外。".to_string(),
+            entities: vec![entity("甲"), entity("乙")],
+            facts: vec![ImpactFact {
+                subject: "乙".to_string(),
+                predicate: "持有".to_string(),
+                object: "令牌".to_string(),
+                valid_from_chapter: 5,
+                valid_until_chapter: None,
+                source_chapter: 5,
+            }],
+            hooks: Vec::new(),
+            info_gaps: Vec::new(),
+            summaries: Vec::new(),
+            search_hits: Vec::new(),
+        };
+        let got = compute_impact_analysis(&input);
+        assert!(!got.high_impact);
+        assert!(got.entries.is_empty());
+    }
+
+    #[test]
+    fn notices_upsert_and_acknowledge() {
+        let file = default_impact_notices_file();
+        let notice = ImpactNotice {
+            source_chapter: 3,
+            created_at: "2026-12-08T00:00:00Z".to_string(),
+            high_impact: true,
+            entity_delta: ImpactEntityDelta {
+                added: vec!["乙".to_string()],
+                removed: vec!["甲".to_string()],
+            },
+            entries: Vec::new(),
+        };
+        let file = upsert_impact_notice(&file, notice);
+        assert_eq!(file.notices.len(), 1);
+        let (file, acknowledged) = acknowledge_impact_notices(&file, Some(3));
+        assert_eq!(acknowledged, 1);
+        assert!(file.notices.is_empty());
+        let loose = parse_impact_notices_file("not json");
+        assert!(loose.notices.is_empty());
+    }
+
+    #[test]
+    fn approved_superseded_append_dedupe_and_file_name() {
+        let file = default_approved_superseded_file(3);
+        let file = append_approved_superseded_version(&file, "v1");
+        let file = append_approved_superseded_version(&file, "v1");
+        assert_eq!(file.version_ids, vec!["v1".to_string()]);
+        assert_eq!(
+            approved_superseded_file_name(3),
+            "chapter-0003.approved-superseded.json"
+        );
+        let loose = parse_approved_superseded_file("broken", 5);
+        assert_eq!(loose.chapter, 5);
+        assert!(loose.version_ids.is_empty());
+    }
+}

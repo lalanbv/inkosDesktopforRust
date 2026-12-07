@@ -8541,3 +8541,162 @@ async fn annotation_replies_trash_duel() {
         "1803 批注回复+回收站对跑：回复递增/删除两腿同构；删除迁入 trash、恢复成功状态保留；撞 id 409 同码同文一个不移；trash 单项清除与清空两腿同构"
     );
 }
+
+/// R104 批一/1805 号：定稿重开影响清单对跑——预览五类两腿 result 全等
+/// （验收原样：改第 2 章把「少年」换成「少女」，下游章 4 事实/章摘要/正文
+/// 命中与章 5 伏笔推进被标出）、入口拦截落未处理清单两腿同构（createdAt
+/// 归一后全等）、已知悉消项两腿同构。夹具 story 五文件双树直写（1803 教训：
+/// works/books 两腿各在各的树；spawn 之后 create_dir_all 兜父目录）。
+#[tokio::test]
+async fn impact_preview_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_with_chapters(
+        &root,
+        &llm,
+        &[("0002_云涌", "云涌", "云海翻涌不息，少年握紧了拳。")],
+    );
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    // ── 双树 story 夹具（预览输入面；两腿各在各的树）──────────────
+    let roster = "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 少年\n- aliases:\n- kind: character\n- registeredAt: 1\n\n## entity-2\n- name: 少女\n- aliases:\n- kind: character\n- registeredAt: 2\n";
+    let current_state = "# 当前状态\n\n> 当前章节: 4\n\n| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |\n| --- | --- | --- | --- | --- | --- |\n| 少女 | 持有 | 玉佩 | 4 |  | 4 |\n";
+    let hooks = "# 伏笔\n\n| hook_id | start_chapter | type | status | last_advanced | expected_payoff | notes |\n| --- | --- | --- | --- | --- | --- | --- |\n| hook-1 | 1 | promise | open | 5 | 玉佩来历 | 祖传玉佩 |\n";
+    let info_gaps = "# 信息差账本（Info Gaps）\n\n## gap-1\n- secret: 身世\n- knows: 少年\n- readerKnows: false\n- registeredAt: 5\n- keywords: 玉佩\n";
+    let summaries = "# 章节摘要\n\n| 4 | 交接 | 少女 | 接过玉佩 |  |  | 平静 | 常规 | 2 | 3 |\n| 5 | 推进 | 少女 | 玉佩异动 |  |  | 紧张 | 转折 | 4 | 5 |\n";
+    let chapter4 = "# 第4章 交接\n\n少女接过玉佩，转身下山。";
+    let chapter5 = "# 第5章 推进\n\n少女在山道上疾行。";
+    let index = r#"[{"number":2,"title":"云涌","status":"approved","wordCount":12,"createdAt":"2026-12-08T00:00:00.000Z","updatedAt":"2026-12-08T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]},{"number":4,"title":"交接","status":"approved","wordCount":11,"createdAt":"2026-12-08T00:00:00.000Z","updatedAt":"2026-12-08T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]},{"number":5,"title":"推进","status":"approved","wordCount":10,"createdAt":"2026-12-08T00:00:00.000Z","updatedAt":"2026-12-08T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]}]"#;
+    for tree in [
+        root.join("books").join("b1"),
+        root.join("works").join("b1").join("source"),
+    ] {
+        let chapters_dir = tree.join("chapters");
+        std::fs::create_dir_all(&chapters_dir).unwrap();
+        std::fs::create_dir_all(tree.join("story")).unwrap();
+        std::fs::write(chapters_dir.join("0004_交接.md"), chapter4).unwrap();
+        std::fs::write(chapters_dir.join("0005_推进.md"), chapter5).unwrap();
+        std::fs::write(chapters_dir.join("index.json"), index).unwrap();
+        std::fs::write(tree.join("story").join("entity_roster.md"), roster).unwrap();
+        std::fs::write(tree.join("story").join("current_state.md"), current_state).unwrap();
+        std::fs::write(tree.join("story").join("pending_hooks.md"), hooks).unwrap();
+        std::fs::write(tree.join("story").join("info_gaps.md"), info_gaps).unwrap();
+        std::fs::write(tree.join("story").join("chapter_summaries.md"), summaries).unwrap();
+    }
+
+    // 差集场景：少年→少女（added=[少女] removed=[少年]）。
+    let preview_body = r##"{"content":"# 第2章 云涌\n\n云海翻涌不息，少女握紧了拳。"}"##;
+    let mut results = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/chapters/2/impact-preview",
+            Some(preview_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 预览失败：{body}");
+        assert_eq!(body["ok"], true, "{leg} 预览 ok");
+        assert_eq!(body["result"]["highImpact"], true, "{leg} 高影响");
+        assert_eq!(
+            body["result"]["entityDelta"]["added"][0], "少女",
+            "{leg} added"
+        );
+        assert_eq!(
+            body["result"]["entityDelta"]["removed"][0], "少年",
+            "{leg} removed"
+        );
+        let entries = body["result"]["entries"].as_array().unwrap();
+        let chapters: Vec<i64> = entries
+            .iter()
+            .map(|entry| entry["chapter"].as_i64().unwrap())
+            .collect();
+        assert_eq!(chapters, vec![4, 5], "{leg} 下游章集合");
+        assert_eq!(entries[0]["reasons"][0]["code"], "fact", "{leg} 章4 fact");
+        assert_eq!(
+            entries[0]["reasons"][0]["evidence"], "少女 持有 玉佩",
+            "{leg} 章4 fact 证据"
+        );
+        assert_eq!(
+            entries[0]["reasons"][1]["code"], "summary",
+            "{leg} 章4 summary"
+        );
+        assert_eq!(
+            entries[0]["reasons"][2]["code"], "search-hit",
+            "{leg} 章4 search-hit"
+        );
+        assert_eq!(entries[1]["reasons"][0]["code"], "fact", "{leg} 章5 fact");
+        assert_eq!(entries[1]["reasons"][1]["code"], "hook", "{leg} 章5 hook");
+        assert_eq!(
+            entries[1]["reasons"][1]["evidence"], "hook-1",
+            "{leg} 章5 hook 证据"
+        );
+        assert_eq!(
+            entries[1]["reasons"][2]["code"], "summary",
+            "{leg} 章5 summary"
+        );
+        results.insert(leg.to_string(), body["result"].clone());
+    }
+    assert_eq!(
+        results["rust"], results["ts"],
+        "两腿预览 result 全等（清单逐字一致）"
+    );
+
+    // 入口拦截：PUT 保存 → 未处理清单两腿同构（createdAt 归一）。
+    let mut notices_by_leg = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PUT,
+            "/api/v1/books/b1/chapters/2",
+            Some(preview_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 保存失败：{body}");
+        let (_, notices) = get_json(base, "/api/v1/books/b1/impact-notices").await;
+        let items = notices["notices"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{leg} 清单一条");
+        assert_eq!(items[0]["sourceChapter"], 2, "{leg} 被改章");
+        assert_eq!(items[0]["highImpact"], true, "{leg} highImpact");
+        let mut normalized = items[0].clone();
+        normalized["createdAt"] = serde_json::Value::String(String::from("NORMALIZED"));
+        notices_by_leg.insert(leg.to_string(), normalized);
+    }
+    assert_eq!(
+        notices_by_leg["rust"], notices_by_leg["ts"],
+        "两腿未处理清单同构（createdAt 归一）"
+    );
+
+    // 已知悉消项两腿同构。
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/b1/impact-notices/acknowledge",
+            Some(r#"{"sourceChapter":2}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 已知悉失败：{body}");
+        assert_eq!(body["acknowledged"], 1, "{leg} 移除数");
+        let (_, notices) = get_json(base, "/api/v1/books/b1/impact-notices").await;
+        assert_eq!(
+            notices["notices"].as_array().map(Vec::len),
+            Some(0),
+            "{leg} 消项后清空"
+        );
+    }
+
+    eprintln!(
+        "1805 影响清单对跑：预览五类两腿 result 全等；保存落未处理清单同构；已知悉消项两腿同构"
+    );
+}

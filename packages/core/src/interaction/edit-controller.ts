@@ -1,4 +1,4 @@
-import { access, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { findChapterFileByNumber } from "../utils/chapter-files.js";
 import type { ChapterMeta } from "../models/chapter.js";
@@ -9,6 +9,21 @@ import {
 import { classifyTruthAuthority, normalizeTruthFileName, type TruthAuthority } from "./truth-authority.js";
 import { writeTextAtomic } from "../utils/atomic-write.js";
 import { appendWritingLog } from "../utils/writing-log-store.js";
+import {
+  acknowledgeImpactNotices,
+  appendApprovedSupersededVersion,
+  approvedSupersededRelativePath,
+  computeImpactAnalysis,
+  entityHitNames,
+  impactNoticesRelativePath,
+  parseApprovedSupersededFile,
+  parseImpactNoticesFile,
+  upsertImpactNotice,
+  type ImpactSearchHit,
+} from "../utils/impact-analysis.js";
+import { parseEntityRoster } from "../utils/entity-roster.js";
+import { parseChapterSummariesMarkdown, parseCurrentStateFacts, parsePendingHooksMarkdown } from "../utils/story-markdown.js";
+import { parseInfoGapsMarkdown } from "../utils/info-gap-ledger.js";
 
 export type EditRequest =
   | {
@@ -302,6 +317,9 @@ async function clearChapterRuntimeFiles(root: string, chapterNumber: number): Pr
       // R103 批三/1803：回收站边车同族幸存（删除的批注可恢复——静默删除
       // 与 1800「保存删光批注」同类）。
       && file !== `chapter-${paddedChapter}.annotation-trash.json`
+      // R104 批一/1805：「已被替换的定稿」标签边车第四次同族补行（版本
+      // 历史展示数据，章替换后仍需展示；版本 id 集合不受正文重写影响）。
+      && file !== `chapter-${paddedChapter}.approved-superseded.json`
     ));
   await Promise.all(runtimeFiles.map(async (file) => {
     try {
@@ -361,7 +379,7 @@ async function executeChapterReplace(
   if (replacementContent === previousContent) {
     throw new Error(`Chapter ${request.chapterNumber} already has the supplied content.`);
   }
-  await archiveChapterVersion(
+  const archived = await archiveChapterVersion(
     root,
     request.chapterNumber,
     previousContent,
@@ -382,6 +400,11 @@ async function executeChapterReplace(
     after,
   );
   await deps.saveChapterIndex(request.bookId, updatedIndex);
+  // R104 批一/1805 号：已定稿（approved）被替换 → 版本历史「已被替换的
+  // 定稿」标签边车；入口拦截 → 高影响差集落未处理清单边车（人工保存/
+  // 版本恢复/代理整章替换三入口经本事务自动全覆盖）。
+  await recordApprovedSuperseded(root, request.chapterNumber, previousIndex, archived.id);
+  await recordChapterImpact(root, request.chapterNumber, previousContent, replacementContent, previousIndex);
   if (before !== after) {
     await appendWritingLog(root, [{
       ts: new Date().toISOString(),
@@ -463,6 +486,133 @@ function replaceChapterTargetText(content: string, targetText: string, replaceme
     throw new Error("Target text appears more than once; provide a unique exact excerpt.");
   }
   return `${content.slice(0, first)}${replacementText}${content.slice(first + targetText.length)}`;
+}
+
+// ── R104 批一/1805 号：定稿重开影响清单（深化三 §3.2 + 深化四 §5.3 启发档） ──
+
+/**
+ * 读盘上五类依据 + 对差集实体逐下游章正文命中注入检索面 → 影响清单计算
+ * （预览端点与入口拦截共用；差集空=纯润色时只读名册一个文件即返回 null，
+ * 零 I/O 快路径）。
+ */
+export async function computeChapterImpactPreview(
+  root: string,
+  chapterNumber: number,
+  oldContent: string,
+  newContent: string,
+  index: ReadonlyArray<ChapterMeta>,
+): Promise<ReturnType<typeof computeImpactAnalysis> | null> {
+  const readText = async (...segments: ReadonlyArray<string>): Promise<string> => {
+    try {
+      return await readFile(join(root, ...segments), "utf-8");
+    } catch {
+      return "";
+    }
+  };
+  const entities = parseEntityRoster(await readText("story", "entity_roster.md"));
+  const oldHits = entityHitNames(oldContent, entities);
+  const newHits = entityHitNames(newContent, entities);
+  const added = newHits.filter((name) => !oldHits.includes(name));
+  const removed = oldHits.filter((name) => !newHits.includes(name));
+  if (added.length === 0 && removed.length === 0) return null;
+
+  // 检索命中注入（施工图「检索命中由调用方注入」）：对差集实体逐下游章
+  // 正文做字面命中。
+  const searchHits: ImpactSearchHit[] = [];
+  const chapterFiles = await readdir(join(root, "chapters")).catch(() => [] as string[]);
+  for (const row of index) {
+    if (row.number <= chapterNumber) continue;
+    const match = findChapterFileByNumber(chapterFiles, row.number);
+    if (!match) continue;
+    let text: string;
+    try {
+      text = await readFile(join(root, "chapters", match), "utf-8");
+    } catch {
+      continue;
+    }
+    const matches = [...added, ...removed].filter((name) => text.includes(name));
+    if (matches.length > 0) searchHits.push({ chapter: row.number, matches });
+  }
+
+  const facts = parseCurrentStateFacts(await readText("story", "current_state.md"), chapterNumber);
+  const hooks = parsePendingHooksMarkdown(await readText("story", "pending_hooks.md"));
+  const infoGaps = parseInfoGapsMarkdown(await readText("story", "info_gaps.md"));
+  const summaries = parseChapterSummariesMarkdown(await readText("story", "chapter_summaries.md"));
+
+  return computeImpactAnalysis({
+    chapterNumber,
+    oldContent,
+    newContent,
+    entities,
+    facts,
+    hooks,
+    infoGaps,
+    summaries,
+    searchHits,
+  });
+}
+
+/**
+ * 入口拦截：差集非空（高影响）时把影响清单 upsert 进未处理清单边车
+ * `story/runtime/impact-notices.json`（按被改章覆盖）。chapter-replace
+ * 事务统一拦截 → 人工保存/版本恢复/代理整章替换三入口自动全覆盖；
+ * 修订/重写链在各自回写段另挂。审计面 best-effort：清单落盘失败不 fail
+ * 保存事务（appendWritingLog 同族先例）。
+ */
+export async function recordChapterImpact(
+  root: string,
+  chapterNumber: number,
+  oldContent: string,
+  newContent: string,
+  index: ReadonlyArray<ChapterMeta>,
+): Promise<void> {
+  try {
+    const analysis = await computeChapterImpactPreview(root, chapterNumber, oldContent, newContent, index);
+    if (!analysis?.highImpact) return;
+    const readText = async (...segments: ReadonlyArray<string>): Promise<string> => {
+      try {
+        return await readFile(join(root, ...segments), "utf-8");
+      } catch {
+        return "";
+      }
+    };
+    const file = parseImpactNoticesFile(await readText("story", "runtime", "impact-notices.json"));
+    const next = upsertImpactNotice(file, {
+      sourceChapter: chapterNumber,
+      createdAt: new Date().toISOString(),
+      highImpact: analysis.highImpact,
+      entityDelta: analysis.entityDelta,
+      entries: analysis.entries,
+    });
+    await mkdir(join(root, "story", "runtime"), { recursive: true });
+    await writeTextAtomic(join(root, impactNoticesRelativePath()), `${JSON.stringify(next, null, 2)}\n`);
+  } catch {
+    // best-effort（与 appendWritingLog 同族）。
+  }
+}
+
+/**
+ * 「已被替换的定稿」标签（深化三 §3.2.5）：替换前盘上章状态为 approved
+ * 时，把本次归档的版本 id 记入 `chapter-NNNN.approved-superseded.json`
+ * 边车（版本来源枚举不变，只做展示层标签）。best-effort。
+ */
+async function recordApprovedSuperseded(
+  root: string,
+  chapterNumber: number,
+  index: ReadonlyArray<ChapterMeta>,
+  versionId: string,
+): Promise<void> {
+  try {
+    const status = index.find((chapter) => chapter.number === chapterNumber)?.status;
+    if (status !== "approved") return;
+    const path = join(root, approvedSupersededRelativePath(chapterNumber));
+    const raw = await readFile(path, "utf-8").catch(() => "");
+    const next = appendApprovedSupersededVersion(parseApprovedSupersededFile(raw, chapterNumber), versionId);
+    await mkdir(join(root, "story", "runtime"), { recursive: true });
+    await writeTextAtomic(path, `${JSON.stringify(next, null, 2)}\n`);
+  } catch {
+    // best-effort。
+  }
 }
 
 export async function executeEditTransaction(

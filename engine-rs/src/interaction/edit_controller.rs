@@ -62,7 +62,7 @@ pub async fn execute_chapter_replace(
         .map_err(|e| e.to_string())?;
 
     let book_dir = root.to_string_lossy().into_owned();
-    archive_chapter_version(
+    let archived = archive_chapter_version(
         &FsStateStore,
         &book_dir,
         chapter_number,
@@ -88,6 +88,9 @@ pub async fn execute_chapter_replace(
         .load_chapter_index(book_id)
         .await
         .map_err(|e| e.to_string())?;
+    // R104 批一：approved 判定必须在 manual-review 标记覆盖状态前快照
+    // （标记把目标章状态覆写为 audit-failed）。
+    let pre_status_index = index.clone();
     // R51/1653 号：日产出账本——编辑保存记 wordCount 净变化（Δ≠0；结构
     // 操作/纯保存零变化不记，施工图 §2.2）。
     let previous_word_count = index
@@ -106,6 +109,22 @@ pub async fn execute_chapter_replace(
         .save_chapter_index(book_id, &updated_index)
         .await
         .map_err(|e| e.to_string())?;
+    // R104 批一/1805 号：已定稿（approved）被替换 → 版本历史「已被替换的
+    // 定稿」标签边车；入口拦截 → 高影响差集落未处理清单边车（人工保存/
+    // 版本恢复/代理整章替换三入口经本事务自动全覆盖）。注意旧稿状态判定
+    // 用 updated_index 无效（状态已被标记覆盖）——approved 判定必须在
+    // 标记前快照；此处传 updated_index 仅作检索面下游章集合（number 全集
+    // 不变，status 无关）。
+    record_approved_superseded(&root, chapter_number, &pre_status_index, &archived.id).await;
+    record_chapter_impact(
+        &root,
+        i64::from(chapter_number),
+        &previous_content,
+        &normalized,
+        &updated_index,
+        now_iso,
+    )
+    .await;
     crate::utils::writing_log::record_word_count_delta(
         &root,
         chapter_number,
@@ -599,6 +618,9 @@ async fn clear_chapter_runtime_files(root: &Path, chapter_number: u32) -> Vec<St
         // R103 批三/1803：回收站边车同族幸存（删除的批注可恢复——静默
         // 删除与 1800「保存删光批注」同类）。
         format!("{prefix}annotation-trash.json"),
+        // R104 批一/1805：「已被替换的定稿」标签边车第四次同族补行（版本
+        // 历史展示数据，章替换后仍需展示；版本 id 集合不受正文重写影响）。
+        format!("{prefix}approved-superseded.json"),
     ];
     let runtime_dir = root.join("story").join("runtime");
     let mut removed = Vec::new();
@@ -612,6 +634,253 @@ async fn clear_chapter_runtime_files(root: &Path, chapter_number: u32) -> Vec<St
         }
     }
     removed
+}
+
+// ── R104 批一/1805 号：定稿重开影响清单（深化三 §3.2 + 深化四 §5.3 启发档）──
+
+/// 读书内文件（缺失/失败兜空串）。
+async fn read_book_text(root: &Path, relative: &str) -> String {
+    tokio::fs::read_to_string(root.join(relative))
+        .await
+        .unwrap_or_default()
+}
+
+/// 读盘上五类依据 + 对差集实体逐下游章正文命中注入检索面 → 影响清单计算
+/// （预览端点与入口拦截共用；差集空=纯润色时只读名册一个文件即返回 None，
+/// 零 I/O 快路径）。对齐 TS `computeChapterImpactPreview`。
+pub async fn compute_chapter_impact_preview(
+    root: &Path,
+    chapter_number: i64,
+    old_content: &str,
+    new_content: &str,
+    index: &[ChapterMeta],
+) -> Option<crate::utils::impact_analysis::ImpactAnalysisResult> {
+    let roster_markdown = read_book_text(root, "story/entity_roster.md").await;
+    let entities: Vec<crate::utils::impact_analysis::ImpactEntityRef> =
+        crate::utils::entity_roster::parse_entity_roster(&roster_markdown)
+            .into_iter()
+            .map(|entity| crate::utils::impact_analysis::ImpactEntityRef {
+                name: entity.name,
+                aliases: entity.aliases,
+            })
+            .collect();
+    let old_hits = crate::utils::impact_analysis::entity_hit_names(old_content, &entities);
+    let new_hits = crate::utils::impact_analysis::entity_hit_names(new_content, &entities);
+    let added: Vec<String> = new_hits
+        .iter()
+        .filter(|n| !old_hits.contains(n))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = old_hits
+        .iter()
+        .filter(|n| !new_hits.contains(n))
+        .cloned()
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+
+    // 检索命中注入（施工图「检索命中由调用方注入」）：对差集实体逐下游章
+    // 正文做字面命中。
+    let chapters_dir = root.join("chapters");
+    let mut search_hits: Vec<crate::utils::impact_analysis::ImpactSearchHit> = Vec::new();
+    for meta in index {
+        let number = i64::from(meta.number);
+        if number <= chapter_number {
+            continue;
+        }
+        let Some(file_name) =
+            crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, meta.number).await
+        else {
+            continue;
+        };
+        let Ok(text) = tokio::fs::read_to_string(chapters_dir.join(&file_name)).await else {
+            continue;
+        };
+        let matches: Vec<String> = added
+            .iter()
+            .chain(removed.iter())
+            .filter(|name| text.contains(name.as_str()))
+            .cloned()
+            .collect();
+        if !matches.is_empty() {
+            search_hits.push(crate::utils::impact_analysis::ImpactSearchHit {
+                chapter: number,
+                matches,
+            });
+        }
+    }
+
+    let facts: Vec<crate::utils::impact_analysis::ImpactFact> =
+        crate::utils::story_markdown::parse_current_state_facts(
+            &read_book_text(root, "story/current_state.md").await,
+            chapter_number,
+        )
+        .into_iter()
+        .map(|fact| crate::utils::impact_analysis::ImpactFact {
+            subject: fact.subject,
+            predicate: fact.predicate,
+            object: fact.object,
+            valid_from_chapter: fact.valid_from_chapter,
+            valid_until_chapter: fact.valid_until_chapter,
+            source_chapter: fact.source_chapter,
+        })
+        .collect();
+    let hooks: Vec<crate::utils::impact_analysis::ImpactHookRecord> =
+        crate::utils::story_markdown::parse_pending_hooks_markdown(
+            &read_book_text(root, "story/pending_hooks.md").await,
+        )
+        .into_iter()
+        .map(|hook| crate::utils::impact_analysis::ImpactHookRecord {
+            hook_id: hook.hook_id,
+            start_chapter: i64::from(hook.start_chapter),
+            last_advanced_chapter: i64::from(hook.last_advanced_chapter),
+        })
+        .collect();
+    let info_gaps: Vec<crate::utils::impact_analysis::ImpactInfoGapRef> =
+        crate::utils::info_gap_ledger::parse_info_gaps_markdown(
+            &read_book_text(root, "story/info_gaps.md").await,
+        )
+        .into_iter()
+        .map(|gap| crate::utils::impact_analysis::ImpactInfoGapRef {
+            id: gap.id,
+            registered_at: gap.registered_at,
+            keywords: gap.keywords,
+        })
+        .collect();
+    let summaries: Vec<crate::utils::impact_analysis::ImpactSummaryRow> =
+        crate::utils::story_markdown::parse_chapter_summaries_markdown(
+            &read_book_text(root, "story/chapter_summaries.md").await,
+        )
+        .into_iter()
+        .map(|summary| crate::utils::impact_analysis::ImpactSummaryRow {
+            chapter: summary.chapter,
+            characters: summary.characters,
+            hook_activity: summary.hook_activity,
+            events: summary.events,
+        })
+        .collect();
+
+    let input = crate::utils::impact_analysis::ImpactAnalysisInput {
+        chapter_number,
+        old_content: old_content.to_string(),
+        new_content: new_content.to_string(),
+        entities,
+        facts,
+        hooks,
+        info_gaps,
+        summaries,
+        search_hits,
+    };
+    Some(crate::utils::impact_analysis::compute_impact_analysis(
+        &input,
+    ))
+}
+
+/// 入口拦截：差集非空（高影响）时把影响清单 upsert 进未处理清单边车
+/// `story/runtime/impact-notices.json`（按被改章覆盖）。chapter-replace
+/// 事务统一拦截 → 人工保存/版本恢复/代理整章替换三入口自动全覆盖；修订/
+/// 重写链在各自回写段另挂。纯润色只读名册一个文件即返回（零 I/O 快路径）。
+/// 审计面 best-effort：清单落盘失败不 fail 保存事务（writing_log 同族）。
+pub(crate) async fn record_chapter_impact(
+    root: &Path,
+    chapter_number: i64,
+    old_content: &str,
+    new_content: &str,
+    index: &[ChapterMeta],
+    now_iso: &str,
+) {
+    let result: Result<(), String> = async {
+        let Some(analysis) =
+            compute_chapter_impact_preview(root, chapter_number, old_content, new_content, index)
+                .await
+        else {
+            return Ok(());
+        };
+        if !analysis.high_impact {
+            return Ok(());
+        }
+        let notices_raw = read_book_text(root, "story/runtime/impact-notices.json").await;
+        let file = crate::utils::impact_analysis::parse_impact_notices_file(&notices_raw);
+        let next = crate::utils::impact_analysis::upsert_impact_notice(
+            &file,
+            crate::utils::impact_analysis::ImpactNotice {
+                source_chapter: chapter_number,
+                created_at: now_iso.to_string(),
+                high_impact: analysis.high_impact,
+                entity_delta: analysis.entity_delta,
+                entries: analysis.entries,
+            },
+        );
+        let serialized = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?
+        );
+        let runtime_dir = root.join("story").join("runtime");
+        tokio::fs::create_dir_all(&runtime_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::utils::atomic_file_set::write_file_atomic(
+            &runtime_dir.join(crate::utils::impact_analysis::IMPACT_NOTICES_FILE_NAME),
+            &serialized,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::debug!(target: "edit_controller", error = %error, "impact notices upsert skipped (best-effort)");
+    }
+}
+
+/// 「已被替换的定稿」标签（深化三 §3.2.5）：替换前盘上章状态为 approved
+/// 时，把本次归档的版本 id 记入 `chapter-NNNN.approved-superseded.json`
+/// 边车（版本来源枚举不变，只做展示层标签）。best-effort。
+async fn record_approved_superseded(
+    root: &Path,
+    chapter_number: u32,
+    index: &[ChapterMeta],
+    version_id: &str,
+) {
+    let result: Result<(), String> = async {
+        let approved = index
+            .iter()
+            .find(|meta| meta.number == chapter_number)
+            .is_some_and(|meta| meta.status == ChapterStatus::Approved);
+        if !approved {
+            return Ok(());
+        }
+        let chapter_i64 = i64::from(chapter_number);
+        let raw = read_book_text(
+            root,
+            &crate::utils::impact_analysis::approved_superseded_relative_path(chapter_i64),
+        )
+        .await;
+        let file = crate::utils::impact_analysis::parse_approved_superseded_file(&raw, chapter_i64);
+        let next =
+            crate::utils::impact_analysis::append_approved_superseded_version(&file, version_id);
+        let serialized = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?
+        );
+        let runtime_dir = root.join("story").join("runtime");
+        tokio::fs::create_dir_all(&runtime_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::utils::atomic_file_set::write_file_atomic(
+            &runtime_dir
+                .join(crate::utils::impact_analysis::approved_superseded_file_name(chapter_i64)),
+            &serialized,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::debug!(target: "edit_controller", error = %error, "approved superseded tag skipped (best-effort)");
+    }
 }
 
 /// 索引标记：状态 → audit-failed、updatedAt、wordCount 覆写、去重后追加

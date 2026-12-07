@@ -601,6 +601,24 @@ const strings = {
   "annotations.trashDelete": { zh: "彻底删除", en: "Delete forever" },
   "annotations.trashPurge": { zh: "清空回收站", en: "Empty trash" },
 
+  // R104 批一/1805 号：定稿重开影响清单（ChapterReader 保存确认卡 +
+  // ChapterWorkspacePanel 版本标签与本章待处理清单）。
+  "impact.previewTitle": { zh: "这次修改将影响以下内容，确认保存？", en: "This change affects the following. Save anyway?" },
+  "impact.entityAdded": { zh: "新增实体", en: "Added entities" },
+  "impact.entityRemoved": { zh: "移除实体", en: "Removed entities" },
+  "impact.chapterLabel": { zh: "受影响章节", en: "Affected chapter" },
+  "impact.reasonFact": { zh: "事实", en: "Fact" },
+  "impact.reasonHook": { zh: "伏笔", en: "Foreshadowing" },
+  "impact.reasonInfoGap": { zh: "信息差", en: "Info gap" },
+  "impact.reasonSummary": { zh: "章摘要", en: "Summary" },
+  "impact.reasonSearchHit": { zh: "正文提及", en: "Text mention" },
+  "impact.cancel": { zh: "返回修改", en: "Keep editing" },
+  "impact.confirmSave": { zh: "仍要保存", en: "Save anyway" },
+  "impact.noticesTitle": { zh: "定稿改动待处理", en: "Pending impact notices" },
+  "impact.acknowledge": { zh: "已知悉", en: "Acknowledge" },
+  "impact.acknowledgeAll": { zh: "全部已知悉", en: "Acknowledge all" },
+  "impact.supersededApproved": { zh: "已被替换的定稿", en: "Superseded final" },
+
   // Daemon Control
   "daemon.title": { zh: "守护进程控制", en: "Daemon Control" },
   "daemon.running": { zh: "运行中", en: "Running" },

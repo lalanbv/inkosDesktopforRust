@@ -495,11 +495,35 @@ export {
 export {
   executeEditTransaction,
   planEditTransaction,
+  computeChapterImpactPreview,
+  recordChapterImpact,
   type EditRequest,
   type EditExecutionDeps,
   type ExecutedEditTransaction,
   type PlannedEditTransaction,
 } from "./interaction/edit-controller.js";
+// ── R104 批一/1805 号：定稿重开影响清单（engine-rs impact_analysis.rs 镜像）──
+export {
+  acknowledgeImpactNotices,
+  appendApprovedSupersededVersion,
+  approvedSupersededFileName,
+  approvedSupersededRelativePath,
+  computeImpactAnalysis,
+  entityHitNames,
+  IMPACT_NOTICES_FILE_NAME,
+  impactNoticesRelativePath,
+  parseApprovedSupersededFile,
+  parseImpactNoticesFile,
+  upsertImpactNotice,
+  type ApprovedSupersededFile,
+  type ImpactAnalysisInput,
+  type ImpactAnalysisResult,
+  type ImpactEntry,
+  type ImpactEntityDelta,
+  type ImpactNotice,
+  type ImpactNoticeFile,
+  type ImpactReason,
+} from "./utils/impact-analysis.js";
 export {
   SHORT_FICTION_DEFAULT_CHAPTERS,
   SHORT_FICTION_DEFAULT_COVER_SIZE,

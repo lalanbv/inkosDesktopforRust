@@ -1360,12 +1360,17 @@ pub(crate) async fn run_revise_chain(
         }
     }
 
-    // 索引回写：目标章状态/字数/审计问题；下游章 needs-revision + 重审提示。
+    // 索引回写：目标章状态/字数/审计问题；下游章 R104 批一/1805 号起改写
+    // 2.0 观测形态（与 TS 修订链逐字同形同文 `upstream-revision` 观测），
+    // 旧 status=needs-revision 只读兼容——读面仍认，新写不再降级状态位；
+    // audit_issues 里的旧提示串仍然清掉（历史遗留不重演）。
     let passed = effective_post.audit_result.passed;
-    let downstream_notice = if language == crate::utils::language::WritingLanguage::En {
-        format!("[warning] Chapter {chapter_number} changed; re-review this downstream chapter for continuity.")
+    let downstream_notice_text = if language == crate::utils::language::WritingLanguage::En {
+        format!(
+            "Chapter {chapter_number} changed; re-review this downstream chapter for continuity."
+        )
     } else {
-        format!("[warning] 第{chapter_number}章已重写，请重新检查本章与前文的连续性。")
+        format!("第{chapter_number}章已重写，请重新检查本章与前文的连续性。")
     };
     let now = crate::utils::utc_time::utc_now_iso();
     let mut updated_index = index.clone();
@@ -1391,13 +1396,26 @@ pub(crate) async fn run_revise_chain(
                 })
                 .collect();
         } else if slot.number > chapter_number {
-            slot.status = crate::models::chapter::ChapterStatus::NeedsRevision;
             slot.updated_at = now.clone();
+            slot.observations
+                .retain(|observation| observation.code != "upstream-revision");
+            slot.observations
+                .push(crate::models::observation::Observation {
+                    code: "upstream-revision".to_string(),
+                    summary: downstream_notice_text.clone(),
+                    review_question: None,
+                    evidence: Vec::new(),
+                    category: None,
+                    assessment: None,
+                    scope: None,
+                    target_hash: None,
+                    target: None,
+                    source_refs: None,
+                });
             slot.audit_issues.retain(|issue| {
                 !issue.contains("re-review this downstream chapter")
                     && !issue.contains("请重新检查本章与前文")
             });
-            slot.audit_issues.push(downstream_notice.clone());
         }
     }
     runtime
@@ -1405,6 +1423,19 @@ pub(crate) async fn run_revise_chain(
         .save_chapter_index(book_id, &updated_index)
         .await
         .map_err(|e| internal(e.to_string()))?;
+
+    // R104 批一/1805 号：修订链入口拦截——旧稿 vs 修订终稿差集落未处理
+    // 清单边车（best-effort）。坐标系与 TS 同构：双侧剥标题正文
+    // （strip_title_line / revised_content），标题跨腿不参与命中。
+    crate::interaction::edit_controller::record_chapter_impact(
+        &book_dir,
+        i64::from(chapter_number),
+        &content,
+        &revise_output.revised_content,
+        &index,
+        &now,
+    )
+    .await;
 
     Ok(ReviseChainResult {
         chapter_number,

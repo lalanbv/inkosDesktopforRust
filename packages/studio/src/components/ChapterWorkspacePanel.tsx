@@ -8,7 +8,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { TFunction } from "../hooks/use-i18n";
+import type { StringKey, TFunction } from "../hooks/use-i18n";
 import { fetchJson, useApi } from "../hooks/use-api";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SelectiveDiffReview } from "./SelectiveDiffReview";
@@ -22,6 +22,8 @@ interface ChapterVersion {
   readonly source: "manual" | "agent" | "revision" | "regeneration" | "restore" | "structure";
   readonly createdAt: string;
   readonly characterCount: number;
+  // R104 批一/1805 号：「已被替换的定稿」展示标签（服务端从边车合并）。
+  readonly supersededApproved?: boolean;
 }
 
 interface ChapterWorkspace {
@@ -41,6 +43,39 @@ interface InspirationResult {
 }
 
 type BusyAction = "save" | "rewrite" | "inspiration" | "restore" | "delete" | "apply-merged" | null;
+
+// R104 批一/1805 号：影响原因码 → i18n 键（StringKey 静态索引；未知码回退 fact）。
+const IMPACT_REASON_KEYS: Record<string, StringKey> = {
+  fact: "impact.reasonFact",
+  hook: "impact.reasonHook",
+  "info-gap": "impact.reasonInfoGap",
+  summary: "impact.reasonSummary",
+  "search-hit": "impact.reasonSearchHit",
+};
+
+interface ImpactNoticeItem {
+  readonly sourceChapter: number;
+  readonly createdAt?: string;
+  readonly entityDelta?: { readonly added?: ReadonlyArray<string>; readonly removed?: ReadonlyArray<string> };
+  readonly entries?: ReadonlyArray<{
+    readonly chapter: number;
+    readonly reasons?: ReadonlyArray<{ readonly code?: string; readonly evidence?: string }>;
+  }>;
+}
+
+interface ImpactPreviewShape {
+  readonly entityDelta?: { readonly added?: ReadonlyArray<string>; readonly removed?: ReadonlyArray<string> };
+  readonly entries?: ReadonlyArray<{
+    readonly chapter: number;
+    readonly reasons?: ReadonlyArray<{ readonly code?: string; readonly evidence?: string }>;
+  }>;
+}
+
+// 响应形态守卫（1802/1803 定律）：任意响应形态派生空表，mock 兜底 {} 不咬穿。
+const asNoticeItems = (value: unknown): ReadonlyArray<ImpactNoticeItem> => {
+  const items = (value as { notices?: unknown } | null)?.notices;
+  return Array.isArray(items) ? (items as ReadonlyArray<ImpactNoticeItem>) : [];
+};
 
 export function ChapterWorkspacePanel({
   bookId,
@@ -70,12 +105,46 @@ export function ChapterWorkspacePanel({
   // 1650 号：恢复/删除确认弹层状态（React ConfirmDialog）。
   const [pendingRestore, setPendingRestore] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState(false);
+  // R104 批一/1805 号：恢复前影响预览（确认框展示期可见）+ 本章待处理清单。
+  const [restoreImpact, setRestoreImpact] = useState<ImpactPreviewShape | null>(null);
+  const [impactNotices, setImpactNotices] = useState<ReadonlyArray<ImpactNoticeItem>>([]);
   // 版本预览/比较请求序号守卫：防连点多版本乱序覆盖，及切章/卸载后陈旧响应写回。
   const previewSeqRef = useRef(0);
 
   useEffect(() => {
     if (data) setBrief(data.brief);
   }, [data]);
+
+  // R104 批一：本章待处理清单（书级边车按 sourceChapter 过滤）+ 形态守卫。
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetchJson<unknown>(`/books/${bookId}/impact-notices`);
+        if (alive) {
+          setImpactNotices(asNoticeItems(res).filter((item) => item.sourceChapter === chapterNumber));
+        }
+      } catch {
+        if (alive) setImpactNotices([]);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [bookId, chapterNumber]);
+
+  const acknowledgeNotice = (sourceChapter: number | undefined) => {
+    void runAction("restore", async () => {
+      await fetchJson(`/books/${bookId}/impact-notices/acknowledge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sourceChapter === undefined ? {} : { sourceChapter }),
+      });
+      const res = await fetchJson<unknown>(`/books/${bookId}/impact-notices`);
+      setImpactNotices(asNoticeItems(res).filter((item) => item.sourceChapter === chapterNumber));
+      setNotice(t("reader.saved"));
+    });
+  };
 
   useEffect(() => {
     previewSeqRef.current += 1;
@@ -198,6 +267,28 @@ export function ChapterWorkspacePanel({
     // 1650 号：wry 壳内 window.confirm 恒 false（原实现=恢复按钮永取消）
     // ——改 React ConfirmDialog 待确认后再执行。
     setPendingRestore(versionId);
+    setRestoreImpact(null);
+    // R104 批一：恢复前影响预览——高影响时在确认框上方展示清单（预览失败
+    // 静默走原确认流，不阻断）。
+    void (async () => {
+      try {
+        const res = await fetchJson<unknown>(
+          `/books/${bookId}/chapters/${chapterNumber}/impact-preview`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ versionId }),
+          },
+        );
+        const candidate = (res as { result?: unknown } | null)?.result;
+        if (candidate && typeof candidate === "object") {
+          const result = candidate as ImpactPreviewShape & { highImpact?: unknown };
+          if (result.highImpact === true) setRestoreImpact(result);
+        }
+      } catch {
+        // best-effort。
+      }
+    })();
   };
 
   const performRestore = (versionId: string) => {
@@ -353,6 +444,14 @@ export function ChapterWorkspacePanel({
               >
                 <div className="text-xs text-muted-foreground">
                   <span className="font-bold text-foreground">{version.source}</span>
+                  {version.supersededApproved && (
+                    <span
+                      data-testid="superseded-approved-badge"
+                      className="mx-2 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400"
+                    >
+                      {t("impact.supersededApproved")}
+                    </span>
+                  )}
                   <span className="mx-2 text-border">·</span>
                   {new Date(version.createdAt).toLocaleString()}
                   <span className="mx-2 text-border">·</span>
@@ -441,6 +540,72 @@ export function ChapterWorkspacePanel({
             </pre>
           )}
         </div>
+      )}
+
+      {/* R104 批一/1805 号：恢复前影响清单（确认框展示期可见）。 */}
+      {pendingRestore !== null && restoreImpact && (
+        <div
+          data-testid="restore-impact-card"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs space-y-2"
+        >
+          <div className="font-medium text-amber-600 dark:text-amber-400">{t("impact.previewTitle")}</div>
+          <ul className="space-y-1">
+            {(restoreImpact.entries ?? []).map((entry) => (
+              <li key={entry.chapter} className="text-muted-foreground">
+                <span className="text-foreground">{t("impact.chapterLabel")} {entry.chapter}</span>
+                {" "}
+                {(entry.reasons ?? []).map((reason) => {
+                  const key = IMPACT_REASON_KEYS[reason.code ?? ""] ?? "impact.reasonFact";
+                  return `${t(key)}${reason.evidence ? `：${reason.evidence}` : ""}`;
+                }).join("；")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* R104 批一/1805 号：本章待处理清单（「已知悉」消项持久化）。 */}
+      {impactNotices.length > 0 && (
+        <details className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3" data-testid="impact-notices-region">
+          <summary className="cursor-pointer text-sm font-bold text-amber-600 dark:text-amber-400">
+            {t("impact.noticesTitle")} ({impactNotices.length})
+          </summary>
+          <ul className="mt-3 space-y-2">
+            {impactNotices.map((item) => (
+              <li key={item.sourceChapter} className="flex items-start justify-between gap-3 text-xs">
+                <div className="text-muted-foreground">
+                  <span className="text-foreground">{t("impact.chapterLabel")} {item.sourceChapter}</span>
+                  {(item.entries ?? []).map((entry) => (
+                    <div key={entry.chapter}>
+                      {t("impact.chapterLabel")} {entry.chapter}:{" "}
+                      {(entry.reasons ?? []).map((reason) => {
+                        const key = IMPACT_REASON_KEYS[reason.code ?? ""] ?? "impact.reasonFact";
+                        return `${t(key)}${reason.evidence ? `：${reason.evidence}` : ""}`;
+                      }).join("；")}
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  data-testid="impact-acknowledge"
+                  onClick={() => acknowledgeNotice(item.sourceChapter)}
+                  disabled={busy !== null}
+                  className="shrink-0 rounded-lg border border-border px-2.5 py-1 font-bold text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+                >
+                  {t("impact.acknowledge")}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            onClick={() => acknowledgeNotice(undefined)}
+            disabled={busy !== null}
+            className="mt-3 rounded-lg px-2.5 py-1 text-xs font-bold text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+          >
+            {t("impact.acknowledgeAll")}
+          </button>
+        </details>
       )}
 
       {/* 1650 号：恢复/删除确认弹层（壳内原生 confirm 恒 false）。 */}

@@ -789,6 +789,13 @@ struct WorkspaceVersionEntry {
     created_at: String,
     id: String,
     source: &'static str,
+    // R104 批一/1805 号：「已被替换的定稿」展示标签（替换前盘上章状态
+    // approved 的版本 id 由事务层记入边车，此处只读合并；缺省不落键）。
+    #[serde(
+        rename = "supersededApproved",
+        skip_serializing_if = "std::option::Option::is_none"
+    )]
+    superseded_approved: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -835,6 +842,17 @@ pub async fn chapter_workspace(
         Err(error) => return internal_error(error).into_response(),
     };
     let latest = index.iter().map(|m| m.number).max().unwrap_or(0);
+    // R104 批一/1805 号：「已被替换的定稿」标签边车只读合并（宽松读兜默认）。
+    let superseded_raw = tokio::fs::read_to_string(join_path(
+        &book_dir,
+        &crate::utils::impact_analysis::approved_superseded_relative_path(i64::from(number)),
+    ))
+    .await
+    .unwrap_or_default();
+    let superseded_file = crate::utils::impact_analysis::parse_approved_superseded_file(
+        &superseded_raw,
+        i64::from(number),
+    );
     let entries = versions
         .iter()
         .map(|v| WorkspaceVersionEntry {
@@ -843,6 +861,11 @@ pub async fn chapter_workspace(
             created_at: v.created_at.clone(),
             id: v.id.clone(),
             source: v.source.as_id_segment(),
+            superseded_approved: if superseded_file.version_ids.iter().any(|id| id == &v.id) {
+                Some(true)
+            } else {
+                None
+            },
         })
         .collect();
     (
@@ -2158,6 +2181,212 @@ pub async fn delete_trashed_annotation(
         StatusCode::OK,
         Json(json!({ "ok": true, "revision": trash.revision, "removedId": annotation_id })),
     )
+}
+
+// ── R104 批一/1805 号：定稿重开影响清单（深化三 §3.2 + 深化四 §5.3 启发档）──
+//
+// POST /books/{id}/chapters/{num}/impact-preview   只读预览（改前确认框数据源）
+// GET  /books/{id}/impact-notices                  未处理清单（宽松读）
+// POST /books/{id}/impact-notices/acknowledge      「已知悉」消项
+//
+// 入口拦截落盘在 core execute_chapter_replace 事务内（人工保存/版本恢复/代理
+// 整章替换三入口自动全覆盖，修订/重写链在各自回写段另挂）；计算单源 =
+// crate::interaction::edit_controller::compute_chapter_impact_preview。
+
+async fn read_impact_notices_file(
+    book_dir: &std::path::Path,
+) -> crate::utils::impact_analysis::ImpactNoticeFile {
+    match tokio::fs::read_to_string(
+        book_dir
+            .join("story")
+            .join("runtime")
+            .join(crate::utils::impact_analysis::IMPACT_NOTICES_FILE_NAME),
+    )
+    .await
+    {
+        Ok(text) => crate::utils::impact_analysis::parse_impact_notices_file(&text),
+        Err(_) => crate::utils::impact_analysis::default_impact_notices_file(),
+    }
+}
+
+async fn write_impact_notices_file(
+    book_dir: &std::path::Path,
+    file: &crate::utils::impact_analysis::ImpactNoticeFile,
+) -> Result<(), String> {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(crate::utils::impact_analysis::IMPACT_NOTICES_FILE_NAME);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("Failed to create runtime directory: {error}"))?;
+    }
+    let mut serialized = serde_json::to_string_pretty(file)
+        .map_err(|error| format!("Failed to serialize impact notices: {error}"))?;
+    serialized.push('\n');
+    crate::utils::atomic_file_set::write_file_atomic(&path, &serialized)
+        .await
+        .map_err(|error| format!("Failed to write impact notices: {error}"))
+}
+
+pub async fn post_impact_preview(
+    State(runtime): State<BooksRuntime>,
+    Path((book_id, chapter)): Path<(String, String)>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let Some(number) = ts_parse_int(&chapter).filter(|n| *n >= 1) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid chapter number" })),
+        )
+            .into_response();
+    };
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let has_content = parsed.get("content").and_then(Value::as_str).is_some();
+    let version_id = parsed.get("versionId").and_then(Value::as_str);
+    if !has_content && version_id.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "impact preview requires content or versionId" })),
+        )
+            .into_response();
+    }
+    let new_content = if has_content {
+        parsed
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    } else {
+        let store = FsStateStore;
+        let book_dir = runtime
+            .state
+            .book_dir(&book_id)
+            .to_string_lossy()
+            .into_owned();
+        match read_chapter_version(
+            &store,
+            &book_dir,
+            number as u32,
+            version_id.unwrap_or_default(),
+        )
+        .await
+        {
+            Ok(content) => content,
+            // 版本查找失败（非法版本 id/缺文件）= 资源不存在 → 404（与版本
+            // 恢复路由同码同文族）。
+            Err(error) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": error.to_string() })),
+                )
+                    .into_response()
+            }
+        }
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let chapters_dir = book_dir.join("chapters");
+    let Some(file_name) =
+        crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, number as u32).await
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {number} not found.") })),
+        )
+            .into_response();
+    };
+    let Ok(old_content) = tokio::fs::read_to_string(chapters_dir.join(&file_name)).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Chapter {number} not found.") })),
+        )
+            .into_response();
+    };
+    let index = match runtime.state.load_chapter_index(&book_id).await {
+        Ok(index) => index,
+        Err(error) => return internal_error(error).into_response(),
+    };
+    let analysis = crate::interaction::edit_controller::compute_chapter_impact_preview(
+        &book_dir,
+        number,
+        &old_content,
+        &new_content,
+        &index,
+    )
+    .await;
+    let result = analysis.unwrap_or(crate::utils::impact_analysis::ImpactAnalysisResult {
+        high_impact: false,
+        entity_delta: crate::utils::impact_analysis::ImpactEntityDelta {
+            added: Vec::new(),
+            removed: Vec::new(),
+        },
+        entries: Vec::new(),
+    });
+    let result_value = match serde_json::to_value(&result) {
+        Ok(value) => value,
+        Err(error) => return internal_error(error.to_string()).into_response(),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "chapterNumber": number,
+            "result": result_value,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn get_impact_notices(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+) -> impl IntoResponse {
+    let book_dir = runtime.state.book_dir(&book_id);
+    let file = read_impact_notices_file(&book_dir).await;
+    (
+        StatusCode::OK,
+        Json(
+            json!({ "ok": true, "notices": serde_json::to_value(&file.notices).unwrap_or_else(|_| json!([])) }),
+        ),
+    )
+}
+
+pub async fn post_impact_notices_acknowledge(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let source_chapter = match parsed.get("sourceChapter") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_i64() {
+            Some(chapter) => Some(chapter),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "sourceChapter must be an integer chapter number" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let file = read_impact_notices_file(&book_dir).await;
+    let (next, acknowledged) =
+        crate::utils::impact_analysis::acknowledge_impact_notices(&file, source_chapter);
+    if acknowledged > 0 {
+        if let Err(error) = write_impact_notices_file(&book_dir, &next).await {
+            return internal_error(error).into_response();
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "acknowledged": acknowledged })),
+    )
+        .into_response()
 }
 
 // ── R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳）────────
@@ -4457,6 +4686,24 @@ mod tests {
                 "/api/v1/books/{id}/versions/prune",
                 axum::routing::post(versions_prune),
             )
+            // R104 批一/1805 号：影响清单三路由 + workspace（R91 教训：被测
+            // 路由真实注册，否则 405 假红）。
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/impact-preview",
+                axum::routing::post(post_impact_preview),
+            )
+            .route(
+                "/api/v1/books/{id}/impact-notices",
+                axum::routing::get(get_impact_notices),
+            )
+            .route(
+                "/api/v1/books/{id}/impact-notices/acknowledge",
+                axum::routing::post(post_impact_notices_acknowledge),
+            )
+            .route(
+                "/api/v1/books/{id}/chapters/{num}/workspace",
+                axum::routing::get(chapter_workspace),
+            )
             .route("/api/v1/books/{id}/truth", axum::routing::get(truth_list))
             .route(
                 "/api/v1/books/{id}/timeline",
@@ -5090,6 +5337,210 @@ mod tests {
         let body = json_body(response).await;
         assert_eq!(body["items"][0]["location"]["status"], "missing");
         assert_eq!(body["items"][0]["location"]["start"], 14);
+    }
+
+    /// R104 批一/1805 号：定稿重开影响清单活体（TS chapter-impact 同水位
+    /// 镜像）——预览 400/404/纯润色/高影响五类（验收原样）、入口拦截落
+    /// 未处理清单 + 已知悉消项持久化（重读文件）、approved 定稿被替换的
+    /// 「已被替换的定稿」标签边车与 workspace 徽标。
+    #[tokio::test]
+    async fn impact_preview_route_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let base = dir.path().join("books").join("b1");
+        std::fs::write(
+            base.join("chapters").join("0003_对峙.md"),
+            "# 第3章 对峙\n\n林动握着石珠站在崖边。",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("chapters").join("0005_现身.md"),
+            "# 第5章 现身\n\n林动亮出石珠。皇室的徽记一闪而过。",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("chapters").join("0007_推进.md"),
+            "# 第7章 推进\n\n林动继续赶路。",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("chapters").join("index.json"),
+            r#"[{"number":3,"title":"对峙","status":"approved","wordCount":12,"createdAt":"2026-12-08T00:00:00.000Z","updatedAt":"2026-12-08T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]},{"number":5,"title":"现身","status":"approved","wordCount":14,"createdAt":"2026-12-08T00:00:00.000Z","updatedAt":"2026-12-08T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]},{"number":7,"title":"推进","status":"approved","wordCount":11,"createdAt":"2026-12-08T00:00:00.000Z","updatedAt":"2026-12-08T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]}]"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(base.join("story")).unwrap();
+        std::fs::write(
+            base.join("story").join("entity_roster.md"),
+            "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 林动\n- aliases: 林少爷\n- kind: character\n- registeredAt: 1\n\n## entity-2\n- name: 应欢欢\n- aliases:\n- kind: character\n- registeredAt: 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("story").join("current_state.md"),
+            "# 当前状态\n\n> 当前章节: 5\n\n| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |\n| --- | --- | --- | --- | --- | --- |\n| 林动 | 持有 | 石珠 | 5 |  | 5 |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("story").join("pending_hooks.md"),
+            "# 伏笔\n\n| hook_id | start_chapter | type | status | last_advanced | expected_payoff | notes |\n| --- | --- | --- | --- | --- | --- | --- |\n| hook-1 | 2 | promise | open | 7 | 石珠之谜 | 上古石珠 |\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("story").join("info_gaps.md"),
+            "# 信息差账本（Info Gaps）\n\n## gap-1\n- secret: 主角身世\n- knows: 林动\n- readerKnows: false\n- registeredAt: 6\n- keywords: 皇室\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("story").join("chapter_summaries.md"),
+            "# 章节摘要\n\n| 5 | 现身 | 林动、应欢欢 | 亮出石珠 |  |  | 紧张 | 转折 | 4 | 5 |\n",
+        )
+        .unwrap();
+
+        // ── 预览 400 双端同文 / 404 ─────────────────────────────
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/3/impact-preview",
+                Some("{}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_body(response).await;
+        assert_eq!(
+            body["error"],
+            "impact preview requires content or versionId"
+        );
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/9/impact-preview",
+                Some(r#"{"content":"任意"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_body(response).await["error"], "Chapter 9 not found.");
+
+        // 纯润色：差集空 → 高影响 false、entries 空放行。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/3/impact-preview",
+                Some(r##"{"content":"# 第3章 对峙\n\n林动静静握着石珠站在崖边。"}"##),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["result"]["highImpact"], false);
+        assert_eq!(body["result"]["entries"].as_array().unwrap().len(), 0);
+
+        // 高影响（验收原样）：林动→应欢欢；五类与检索命中注入。
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/chapters/3/impact-preview",
+                Some(r##"{"content":"# 第3章 对峙\n\n应欢欢握着石珠站在崖边。"}"##),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["result"]["highImpact"], true);
+        assert_eq!(body["result"]["entityDelta"]["added"][0], "应欢欢");
+        assert_eq!(body["result"]["entityDelta"]["removed"][0], "林动");
+        let entries = body["result"]["entries"].as_array().unwrap();
+        let chapters: Vec<i64> = entries
+            .iter()
+            .map(|entry| entry["chapter"].as_i64().unwrap())
+            .collect();
+        assert_eq!(chapters, vec![5, 6, 7]);
+        assert_eq!(entries[0]["reasons"][0]["code"], "fact");
+        assert_eq!(entries[0]["reasons"][0]["evidence"], "林动 持有 石珠");
+        assert_eq!(entries[0]["reasons"][1]["code"], "summary");
+        assert_eq!(entries[0]["reasons"][1]["evidence"], "应欢欢");
+        assert_eq!(entries[0]["reasons"][2]["code"], "search-hit");
+        assert_eq!(entries[1]["reasons"][0]["code"], "fact");
+        assert_eq!(entries[2]["reasons"][1]["code"], "hook");
+        assert_eq!(entries[2]["reasons"][1]["evidence"], "hook-1");
+        assert_eq!(entries[2]["reasons"][2]["code"], "search-hit");
+
+        // ── 入口拦截：保存落 notices + 已知悉消项持久化 ─────────
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PUT",
+                "/api/v1/books/b1/chapters/3",
+                Some(r##"{"content":"# 第3章 对峙\n\n应欢欢握着石珠站在崖边。"}"##),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request("GET", "/api/v1/books/b1/impact-notices", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["notices"].as_array().unwrap().len(), 1);
+        assert_eq!(body["notices"][0]["sourceChapter"], 3);
+        assert_eq!(body["notices"][0]["highImpact"], true);
+        let entry_chapters: Vec<i64> = body["notices"][0]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["chapter"].as_i64().unwrap())
+            .collect();
+        assert_eq!(entry_chapters, vec![5, 6, 7]);
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "POST",
+                "/api/v1/books/b1/impact-notices/acknowledge",
+                Some(r#"{"sourceChapter":3}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["acknowledged"], 1);
+        // 消项持久化：重读边车文件确认 notices 已移除。
+        let notices_raw = tokio::fs::read_to_string(
+            base.join("story")
+                .join("runtime")
+                .join("impact-notices.json"),
+        )
+        .await
+        .unwrap();
+        let notices: Value = serde_json::from_str(&notices_raw).unwrap();
+        assert_eq!(notices["notices"].as_array().unwrap().len(), 0);
+
+        // ── approved 定稿被替换：标签边车 + workspace 徽标 ──────
+        // （上一节 PUT 已归档一次版本——替换前章状态 approved。）
+        let tag_raw = tokio::fs::read_to_string(
+            base.join("story")
+                .join("runtime")
+                .join("chapter-0003.approved-superseded.json"),
+        )
+        .await
+        .unwrap();
+        let tag: Value = serde_json::from_str(&tag_raw).unwrap();
+        let version_ids = tag["versionIds"].as_array().unwrap();
+        assert_eq!(version_ids.len(), 1);
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "GET",
+                "/api/v1/books/b1/chapters/3/workspace",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(body["versions"][0]["id"], version_ids[0]);
+        assert_eq!(body["versions"][0]["supersededApproved"], true);
     }
 
     /// 1801 审查轮 F：并发互斥行为级验证（C 修复的自证）——同一 router 两

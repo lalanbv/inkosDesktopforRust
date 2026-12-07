@@ -12,7 +12,16 @@ import { saveLastPosition } from "../lib/last-position";
 import { takeChapterFocus } from "../lib/chapter-focus";
 import { fetchJson, postApi, useApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
-import type { TFunction } from "../hooks/use-i18n";
+import type { StringKey, TFunction } from "../hooks/use-i18n";
+
+// R104 批一/1805 号：影响原因码 → i18n 键（StringKey 静态索引；未知码回退 fact）。
+const IMPACT_REASON_KEYS: Record<string, StringKey> = {
+  fact: "impact.reasonFact",
+  hook: "impact.reasonHook",
+  "info-gap": "impact.reasonInfoGap",
+  summary: "impact.reasonSummary",
+  "search-hit": "impact.reasonSearchHit",
+};
 import { useColors } from "../hooks/use-colors";
 import { Skeleton } from "../components/ui/skeleton";
 import { EntityHighlightOverlay, EDITOR_TYPOGRAPHY_CLASS } from "../components/EntityHighlightOverlay";
@@ -114,6 +123,19 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
   const [editContent, setEditContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [splitting, setSplitting] = useState(false);
+  // R104 批一/1805 号：保存前影响预览确认（差集非空=高影响时弹卡；纯润色
+  // 直接保存不出噪声）。响应形态守卫（1802/1803 定律）：任意响应形态派生
+  // 零条目，mock 兜底 {} 不再咬穿渲染面。
+  interface ImpactPreviewResult {
+    readonly highImpact: boolean;
+    readonly entityDelta?: { readonly added?: ReadonlyArray<string>; readonly removed?: ReadonlyArray<string> };
+    readonly entries?: ReadonlyArray<{
+      readonly chapter: number;
+      readonly reasons?: ReadonlyArray<{ readonly code?: string; readonly evidence?: string }>;
+    }>;
+  }
+  const [impactPreview, setImpactPreview] = useState<ImpactPreviewResult | null>(null);
+  const [impactChecking, setImpactChecking] = useState(false);
   // 1651 号：壳内 alert 静默——拆分/保存提示改页内可见文本。
   const [readerNotice, setReaderNotice] = useState("");
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
@@ -400,7 +422,34 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
     return unregister;
   }, [editing, bookId, chapterNumber]);
 
-  const handleSave = async () => {
+  // R104 批一/1805 号：保存按钮 → 先影响预览（差集非空=高影响弹卡）→
+  // 确认后照旧 PUT。纯润色（预览失败/零条目）直接保存不出噪声。
+  const requestSave = async () => {
+    setImpactChecking(true);
+    try {
+      const res = await fetchJson<unknown>(`/books/${bookId}/chapters/${chapterNumber}/impact-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: editContent }),
+      });
+      const candidate = (res as { result?: unknown } | null)?.result;
+      if (candidate && typeof candidate === "object") {
+        const result = candidate as ImpactPreviewResult;
+        if (result.highImpact === true) {
+          setImpactPreview(result);
+          return;
+        }
+      }
+    } catch {
+      // 预览失败不阻断保存（best-effort）。
+    } finally {
+      setImpactChecking(false);
+    }
+    await performSave();
+  };
+
+  const performSave = async () => {
+    setImpactPreview(null);
     setSaving(true);
     try {
       await fetchJson(`/books/${bookId}/chapters/${chapterNumber}`, {
@@ -569,8 +618,8 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
                 {t("annotations.add")}
               </button>
               <button
-                onClick={handleSave}
-                disabled={saving}
+                onClick={requestSave}
+                disabled={saving || impactChecking}
                 className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-primary text-primary-foreground rounded-xl hover:scale-105 active:scale-95 transition-all shadow-sm disabled:opacity-50"
               >
                 {saving ? <div className="w-3.5 h-3.5 border-2 border-primary-foreground/20 border-t-primary-foreground rounded-full animate-spin" /> : <Save size={14} />}
@@ -689,6 +738,58 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
                     className="px-3 py-1.5 rounded-md border border-border text-muted-foreground text-xs cursor-pointer"
                   >
                     {t("reader.draftDiscard")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {impactPreview && (
+              <div
+                data-testid="impact-preview-card"
+                className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs space-y-2"
+              >
+                <div className="font-medium text-amber-600 dark:text-amber-400">
+                  {t("impact.previewTitle")}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(impactPreview.entityDelta?.added ?? []).map((name) => (
+                    <span key={`added-${name}`} className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                      +{name}
+                    </span>
+                  ))}
+                  {(impactPreview.entityDelta?.removed ?? []).map((name) => (
+                    <span key={`removed-${name}`} className="px-1.5 py-0.5 rounded bg-destructive/10 text-destructive">
+                      −{name}
+                    </span>
+                  ))}
+                </div>
+                <ul className="space-y-1">
+                  {(impactPreview.entries ?? []).map((entry) => (
+                    <li key={entry.chapter} className="text-muted-foreground">
+                      <span className="text-foreground">{t("impact.chapterLabel")} {entry.chapter}</span>
+                      {" "}
+                      {(entry.reasons ?? []).map((reason) => {
+                        const key = IMPACT_REASON_KEYS[reason.code ?? ""] ?? "impact.reasonFact";
+                        return `${t(key)}${reason.evidence ? `：${reason.evidence}` : ""}`;
+                      }).join("；")}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-2 justify-end">
+                  <button
+                    type="button"
+                    data-testid="impact-cancel"
+                    onClick={() => setImpactPreview(null)}
+                    className="px-3 py-1.5 rounded-md border border-border text-muted-foreground text-xs cursor-pointer"
+                  >
+                    {t("impact.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="impact-confirm"
+                    onClick={() => void performSave()}
+                    className="px-3 py-1.5 rounded-md bg-primary text-primary-foreground text-xs cursor-pointer"
+                  >
+                    {t("impact.confirmSave")}
                   </button>
                 </div>
               </div>

@@ -25,6 +25,7 @@ import { RadarAgent } from "../agents/radar.js";
 import type { RadarSource } from "../agents/radar-source.js";
 import { StateManager } from "../state/manager.js";
 import { archiveChapterVersion, readChapterUserBrief } from "../state/chapter-workspace.js";
+import { recordChapterImpact } from "../interaction/edit-controller.js";
 import { dispatchNotification, dispatchWebhookEvent } from "../notify/dispatcher.js";
 import type { WebhookEvent } from "../notify/webhook.js";
 import type { AgentContext } from "../agents/base.js";
@@ -1498,6 +1499,12 @@ export class PipelineRunner {
             },
           ],
         });
+      }
+
+      // R104 批一/1805 号：修订链入口拦截——旧稿 vs 修订终稿差集落未处理
+      // 清单边车（best-effort，与事务层 recordChapterImpact 同一落点）。
+      if (changed) {
+        await recordChapterImpact(bookDir, targetChapter, content, revisedContent, index);
       }
 
       // Re-snapshot

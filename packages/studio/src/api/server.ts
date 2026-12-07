@@ -265,6 +265,16 @@ import { BranchTargetNotFoundError, branchBookSession, deriveSessionBranchPoints
 } from "@actalk/inkos-core";
 import { normalizeTrashRetentionDays } from "@actalk/inkos-core";
 import { analyzeSensitiveWords } from "@actalk/inkos-core";
+// R104 批一/1805 号：定稿重开影响清单（engine-rs impact_analysis.rs 镜像）。
+import {
+  acknowledgeImpactNotices,
+  approvedSupersededRelativePath,
+  computeChapterImpactPreview,
+  impactNoticesRelativePath,
+  parseApprovedSupersededFile,
+  parseImpactNoticesFile,
+  upsertImpactNotice,
+} from "@actalk/inkos-core";
 import { BUILTIN_PROMPT_PACKS, BUILTIN_PROMPTS } from "@actalk/inkos-core/prompts/builtin-prompts-data";
 import { access, appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
@@ -3511,11 +3521,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         state.loadChapterIndex(id),
       ]);
       const latestChapter = index.reduce((latest, chapter) => Math.max(latest, chapter.number), 0);
+      // R104 批一/1805 号：版本历史「已被替换的定稿」展示标签（深化三 §3.2.5
+      // ——替换前盘上章状态 approved 的版本 id 集合由事务层记入边车，此处只
+      // 读合并；版本来源枚举不变）。
+      const supersededRaw = await readFile(join(bookDir, approvedSupersededRelativePath(num)), "utf-8").catch(() => "");
+      const supersededIds = parseApprovedSupersededFile(supersededRaw, num).versionIds;
+      const taggedVersions = versions.map((version) => (
+        supersededIds.includes(version.id) ? { ...version, supersededApproved: true } : version
+      ));
       return c.json({
         chapterNumber: num,
         brief,
         plan,
-        versions,
+        versions: taggedVersions,
         canDelete: num === latestChapter,
       });
     } catch (e) {
@@ -3985,6 +4003,93 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const num = Number.parseInt(raw, 10);
     return Number.isInteger(num) && num >= 1 ? num : null;
   };
+
+  // ── R104 批一/1805 号：定稿重开影响清单（深化三 §3.2 + 深化四 §5.3 启发
+  // 档）。预览只读（改前确认框数据源；body 带 content 新稿或 versionId 回滚
+  // 目标稿，旧稿=盘上正文；检索命中由 computeChapterImpactPreview 注入）；
+  // 未处理清单书级边车 story/runtime/impact-notices.json（入口拦截在 core
+  // executeChapterReplace 事务内落盘——人工保存/版本恢复/代理整章替换三入
+  // 口自动全覆盖，修订/重写链在各自回写段另挂）+「已知悉」消项。
+  app.post("/api/v1/books/:id/chapters/:num/impact-preview", async (c) => {
+    const id = c.req.param("id");
+    const num = parseInt(c.req.param("num"), 10);
+    const body = await c.req.json<{ content?: unknown; versionId?: unknown }>().catch(() => ({}) as { content?: unknown; versionId?: unknown });
+    if (!Number.isInteger(num) || num < 1) {
+      return c.json({ error: "Invalid chapter number" }, 400);
+    }
+    if (typeof body.content !== "string" && typeof body.versionId !== "string") {
+      return c.json({ error: "impact preview requires content or versionId" }, 400);
+    }
+    try {
+      let newContent: string;
+      if (typeof body.content === "string") {
+        newContent = body.content;
+      } else {
+        try {
+          newContent = await readChapterVersion(state.bookDir(id), num, body.versionId as string);
+        } catch (error) {
+          // 版本查找失败（非法版本 id/缺文件）= 资源不存在 → 404（与版本
+          // 恢复路由同码同文族）。
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
+        }
+      }
+      const oldContent = await readChapterDiskContent(id, num);
+      if (oldContent === null) {
+        return c.json({ error: `Chapter ${num} not found.` }, 404);
+      }
+      const index = await state.loadChapterIndex(id);
+      const analysis = await computeChapterImpactPreview(state.bookDir(id), num, oldContent, newContent, index);
+      return c.json({
+        ok: true,
+        chapterNumber: num,
+        // 差集空（纯润色）时派生零条目形态（第零道门：确认框不出现）。
+        result: analysis ?? { highImpact: false, entityDelta: { added: [], removed: [] }, entries: [] },
+      });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  });
+
+  // GET 未处理清单（宽松读兜默认空表——坏 JSON/缺键不出 500）。
+  app.get("/api/v1/books/:id/impact-notices", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const text = await readFile(join(state.bookDir(id), impactNoticesRelativePath()), "utf-8").catch(() => "");
+      const file = parseImpactNoticesFile(text);
+      return c.json({ ok: true, notices: file.notices });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  });
+
+  // POST「已知悉」消项：body {sourceChapter?} 缺省=全部；返回移除数。
+  app.post("/api/v1/books/:id/impact-notices/acknowledge", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json<{ sourceChapter?: unknown }>().catch(() => ({}) as { sourceChapter?: unknown });
+    if (
+      body.sourceChapter !== undefined &&
+      (typeof body.sourceChapter !== "number" || !Number.isInteger(body.sourceChapter))
+    ) {
+      return c.json({ error: "sourceChapter must be an integer chapter number" }, 400);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const path = join(state.bookDir(id), impactNoticesRelativePath());
+      const text = await readFile(path, "utf-8").catch(() => "");
+      const { file, acknowledged } = acknowledgeImpactNotices(
+        parseImpactNoticesFile(text),
+        body.sourceChapter as number | undefined,
+      );
+      if (acknowledged > 0) {
+        await writeTextAtomic(path, `${JSON.stringify(file, null, 2)}\n`);
+      }
+      return c.json({ ok: true, acknowledged });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    } finally {
+      await releaseLock();
+    }
+  });
 
   const annotationRevisionConflict = (
     file: AnnotationFile,

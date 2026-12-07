@@ -1,0 +1,524 @@
+{
+ "_header": "定稿重开影响清单共享向量（R104 批一/1805 号，深化三 §3.2+深化四 §5.3 启发档）。唯一事实源本文件；TS 断言 core __tests__/impact-analysis.test.ts，Rust 差分 tests/golden_impact_diff.rs。判定：entityHitNames=规范名或别名字面命中（去重后规范名按码点序）；实体差集（old−new/new−old）为空=纯润色零条目放行（highImpact=false，即便下游有登记依据——第零道门）；差集非空=高影响，对每个下游章 c>chapterNumber 五类判定：fact=sourceChapter===c 或 validFrom<=c<=(validUntil??∞)〔章归属判定不筛实体——未失效事实覆盖全部下游章〕、hook=startChapter===c 或 lastAdvancedChapter===c（startChapter>0，不筛实体）、info-gap=registeredAt===c 且新稿命中任一关键词、summary=第 c 章 characters/hookActivity/events 列命中差集实体〔added 在前 removed 在后取首个命中〕、search-hit=调用方注入的 {chapter,matches}（路由层对差集实体逐章正文命中后注入）；reasons 固定序 fact→hook→info-gap→summary→search-hit，entries 按章升序；evidence：fact=`subject predicate object` 空格连、hook=hookId、info-gap=首个命中关键词、summary=首个命中实体名、search-hit=matches 连 ', '。确认框判定=highImpact（差集空时 entries 恒空）。排序向量用 ASCII 闭集（1684 口径：非 ASCII 码元/字节序边界已定性接受）。",
+ "compute": [
+  {
+   "name": "sword-handoff-downstream-flagged",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "甲握着佩剑，独自面对山门。风从谷底吹上来。",
+    "newContent": "乙握着佩剑，独自面对山门。风从谷底吹上来。",
+    "entities": [
+     {
+      "name": "甲",
+      "aliases": []
+     },
+     {
+      "name": "乙",
+      "aliases": [
+       "乙儿"
+      ]
+     }
+    ],
+    "facts": [
+     {
+      "subject": "乙",
+      "predicate": "持有",
+      "object": "佩剑",
+      "validFromChapter": 5,
+      "validUntilChapter": null,
+      "sourceChapter": 5
+     }
+    ],
+    "hooks": [
+     {
+      "hookId": "hook-1",
+      "startChapter": 2,
+      "lastAdvancedChapter": 7
+     }
+    ],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": []
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "乙"
+     ],
+     "removed": [
+      "甲"
+     ]
+    },
+    "entries": [
+     {
+      "chapter": 5,
+      "reasons": [
+       {
+        "code": "fact",
+        "evidence": "乙 持有 佩剑"
+       }
+      ]
+     },
+     {
+      "chapter": 7,
+      "reasons": [
+       {
+        "code": "fact",
+        "evidence": "乙 持有 佩剑"
+       },
+       {
+        "code": "hook",
+        "evidence": "hook-1"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "polish-no-delta-no-entries",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "甲握着佩剑。乙在殿外等候。",
+    "newContent": "甲缓缓握紧佩剑。乙仍在殿外静静等候。",
+    "entities": [
+     {
+      "name": "甲",
+      "aliases": []
+     },
+     {
+      "name": "乙",
+      "aliases": []
+     }
+    ],
+    "facts": [
+     {
+      "subject": "乙",
+      "predicate": "持有",
+      "object": "令牌",
+      "validFromChapter": 5,
+      "validUntilChapter": null,
+      "sourceChapter": 5
+     }
+    ],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": []
+   },
+   "expected": {
+    "highImpact": false,
+    "entityDelta": {
+     "added": [],
+     "removed": []
+    },
+    "entries": []
+   }
+  },
+  {
+   "name": "rename-downstream-summary-stale",
+   "input": {
+    "chapterNumber": 2,
+    "oldContent": "林动推开石门，眼底一片沉静。",
+    "newContent": "林少爷推开石门，眼底一片沉静。",
+    "entities": [
+     {
+      "name": "林动",
+      "aliases": []
+     },
+     {
+      "name": "林少爷",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [
+     {
+      "chapter": 6,
+      "characters": "林动、王胖",
+      "hookActivity": "",
+      "events": "石殿初探"
+     }
+    ],
+    "searchHits": []
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "林少爷"
+     ],
+     "removed": [
+      "林动"
+     ]
+    },
+    "entries": [
+     {
+      "chapter": 6,
+      "reasons": [
+       {
+        "code": "summary",
+        "evidence": "林动"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "info-gap-keyword-in-new-content",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "少年在祠堂里翻看族谱。",
+    "newContent": "少年在祠堂里翻看族谱，皇室的徽记赫然在列。",
+    "entities": [
+     {
+      "name": "少年",
+      "aliases": []
+     },
+     {
+      "name": "皇室",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [
+     {
+      "id": "gap-1",
+      "registeredAt": 6,
+      "keywords": [
+       "皇室",
+       "前朝"
+      ]
+     }
+    ],
+    "summaries": [],
+    "searchHits": []
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "皇室"
+     ],
+     "removed": []
+    },
+    "entries": [
+     {
+      "chapter": 6,
+      "reasons": [
+       {
+        "code": "info-gap",
+        "evidence": "皇室"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "fact-validity-window-bounds",
+   "input": {
+    "chapterNumber": 3,
+    "oldContent": "甲立下誓言。",
+    "newContent": "誓言化作灰烬，甲转身离去。",
+    "entities": [
+     {
+      "name": "甲",
+      "aliases": []
+     },
+     {
+      "name": "灰烬",
+      "aliases": []
+     }
+    ],
+    "facts": [
+     {
+      "subject": "甲",
+      "predicate": "镇守",
+      "object": "北关",
+      "validFromChapter": 2,
+      "validUntilChapter": 6,
+      "sourceChapter": 2
+     }
+    ],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": []
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "灰烬"
+     ],
+     "removed": []
+    },
+    "entries": [
+     {
+      "chapter": 4,
+      "reasons": [
+       {
+        "code": "fact",
+        "evidence": "甲 镇守 北关"
+       }
+      ]
+     },
+     {
+      "chapter": 5,
+      "reasons": [
+       {
+        "code": "fact",
+        "evidence": "甲 镇守 北关"
+       }
+      ]
+     },
+     {
+      "chapter": 6,
+      "reasons": [
+       {
+        "code": "fact",
+        "evidence": "甲 镇守 北关"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "search-hits-injected",
+   "input": {
+    "chapterNumber": 2,
+    "oldContent": "林动驻足崖边。",
+    "newContent": "林动一跃而下。",
+    "entities": [
+     {
+      "name": "林动",
+      "aliases": []
+     },
+     {
+      "name": "应欢欢",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": [
+     {
+      "chapter": 9,
+      "matches": [
+       "林动"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "highImpact": false,
+    "entityDelta": {
+     "added": [],
+     "removed": []
+    },
+    "entries": []
+   }
+  },
+  {
+   "name": "search-hits-consumed-on-delta",
+   "input": {
+    "chapterNumber": 2,
+    "oldContent": "林动驻足崖边。应欢欢在后山等候。",
+    "newContent": "林动一跃而下。",
+    "entities": [
+     {
+      "name": "林动",
+      "aliases": []
+     },
+     {
+      "name": "应欢欢",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": [
+     {
+      "chapter": 9,
+      "matches": [
+       "林动",
+       "应欢欢"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [],
+     "removed": [
+      "应欢欢"
+     ]
+    },
+    "entries": [
+     {
+      "chapter": 9,
+      "reasons": [
+       {
+        "code": "search-hit",
+        "evidence": "林动, 应欢欢"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "delta-ordering-and-reason-order",
+   "input": {
+    "chapterNumber": 1,
+    "oldContent": "Alice 与 bob 同行。carol 断后。",
+    "newContent": "Alice 与 bob 同行。dave 断后。",
+    "entities": [
+     {
+      "name": "Alice",
+      "aliases": []
+     },
+     {
+      "name": "bob",
+      "aliases": []
+     },
+     {
+      "name": "carol",
+      "aliases": []
+     },
+     {
+      "name": "dave",
+      "aliases": []
+     }
+    ],
+    "facts": [
+     {
+      "subject": "dave",
+      "predicate": "驻守",
+      "object": "谷口",
+      "validFromChapter": 4,
+      "validUntilChapter": null,
+      "sourceChapter": 4
+     }
+    ],
+    "hooks": [
+     {
+      "hookId": "hook-a",
+      "startChapter": 4,
+      "lastAdvancedChapter": 4
+     }
+    ],
+    "infoGaps": [
+     {
+      "id": "gap-2",
+      "registeredAt": 4,
+      "keywords": [
+       "dave"
+      ]
+     }
+    ],
+    "summaries": [
+     {
+      "chapter": 4,
+      "characters": "dave",
+      "hookActivity": "hook-a",
+      "events": ""
+     }
+    ],
+    "searchHits": [
+     {
+      "chapter": 4,
+      "matches": [
+       "dave"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "dave"
+     ],
+     "removed": [
+      "carol"
+     ]
+    },
+    "entries": [
+     {
+      "chapter": 4,
+      "reasons": [
+       {
+        "code": "fact",
+        "evidence": "dave 驻守 谷口"
+       },
+       {
+        "code": "hook",
+        "evidence": "hook-a"
+       },
+       {
+        "code": "info-gap",
+        "evidence": "dave"
+       },
+       {
+        "code": "summary",
+        "evidence": "dave"
+       },
+       {
+        "code": "search-hit",
+        "evidence": "dave"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "rename-high-impact-empty-entries",
+   "input": {
+    "chapterNumber": 2,
+    "oldContent": "青衫客立在桥头。",
+    "newContent": "灰袍人立在桥头。",
+    "entities": [
+     {
+      "name": "青衫客",
+      "aliases": []
+     },
+     {
+      "name": "灰袍人",
+      "aliases": []
+     }
+    ],
+    "facts": [],
+    "hooks": [],
+    "infoGaps": [],
+    "summaries": [],
+    "searchHits": []
+   },
+   "expected": {
+    "highImpact": true,
+    "entityDelta": {
+     "added": [
+      "灰袍人"
+     ],
+     "removed": [
+      "青衫客"
+     ]
+    },
+    "entries": []
+   }
+  }
+ ]
+}
