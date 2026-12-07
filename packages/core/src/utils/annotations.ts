@@ -251,6 +251,63 @@ export function annotateView(
   return { items, staleCount };
 }
 
+// ── 宽松读（1799 审查轮 A：与 Rust serde 严格形态+兜底同语义）────
+
+/**
+ * 按章边车宽松读：JSON 解析失败或**任何必需键形态不符**时兜默认空表
+ * （与 Rust `serde_json::from_str::<AnnotationFile>().unwrap_or_else(默认)`
+ * 同语义——此前 TS 侧只兜解析异常，形态错误（items 非数组/条目缺 anchor）
+ * 会把 TypeError 一路送进 GET 变 500，而 Rust 侧兜住=跨腿不对称）。
+ * version/chapter 只查类型不查值（与 Rust u32 同宽，向前兼容）。
+ */
+export function parseAnnotationsFile(text: string, chapter: number): AnnotationFile {
+  const fallback = (): AnnotationFile => ({ version: 1, revision: 0, chapter, items: [] });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return fallback();
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return fallback();
+  const file = parsed as Record<string, unknown>;
+  if (typeof file.version !== "number" || typeof file.revision !== "number") return fallback();
+  if (typeof file.chapter !== "number") return fallback();
+  if (!Array.isArray(file.items)) return fallback();
+  for (const raw of file.items) {
+    if (!isWellFormedAnnotationItem(raw)) return fallback();
+  }
+  return parsed as AnnotationFile;
+}
+
+/** 条目形态守卫（与 Rust AnnotationItem serde 必需键同集；多余键容忍）。 */
+function isWellFormedAnnotationItem(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.id !== "string" || typeof item.content !== "string") return false;
+  if (item.status !== "pending" && item.status !== "resolved") return false;
+  if (typeof item.basedOnHash !== "string" || typeof item.createdAt !== "string") return false;
+  if (item.resolvedAt !== null && typeof item.resolvedAt !== "string") return false;
+  if (item.resolution !== null && !isWellFormedResolution(item.resolution)) return false;
+  return isWellFormedAnchor(item.anchor);
+}
+
+function isWellFormedResolution(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  return typeof (raw as Record<string, unknown>).mode === "string";
+}
+
+function isWellFormedAnchor(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  const anchor = raw as Record<string, unknown>;
+  return (
+    typeof anchor.quote === "string"
+    && typeof anchor.prefix === "string"
+    && typeof anchor.suffix === "string"
+    && typeof anchor.start === "number"
+    && typeof anchor.end === "number"
+  );
+}
+
 // ── 写入校验（POST/PATCH 共用；错误消息双端同文）─────────────
 
 /** 校验失败原因（message 双端同文；由向量/集成测试锁死）。 */

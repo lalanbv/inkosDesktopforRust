@@ -1015,6 +1015,10 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // R109/1796 号：进度事件单次发射面（节奏 30s→10s + 首字信号后高频）——
     // 13 纯 CPU：serde Value 树 + sessionId 注入 + tracker 锁内记账 + 入队。
     ("task_progress/emission_face", 15),
+    // R103 批一/1799 审查轮：批注读取面派生（50KB 正文 × 30 条混合锚态）——
+    // 正文一次 encode + 逐条四级定位（修复前每条全量重 encode=N 次正文分配）。
+    // 实测 473（≈15.8 allocs/条：锚串 encode×3 + hits 短向量 + item.clone）。
+    ("annotation/locate_view_30x50k", 480),
 ];
 
 /// 工作负载跑 5 次取最小分配（次数，字节数）。
@@ -1360,6 +1364,65 @@ fn bench_task_progress(c: &mut Criterion) {
     group.finish();
 }
 
+/// R103 批一/1799 审查轮：批注读取面派生基准（GET /annotations 服务端成本）。
+/// 场景 = 50KB 正文 × 30 条混合锚态批注（exact / shifted / missing 各 10 条）
+/// ——annotate_view 逐条四级重定位 + stale 派生。0GC 关键面：正文一次 encode
+/// 复用（审查轮修复：此前每条走 locate_anchor 公共入口 = N 次正文全量 Vec）。
+fn bench_annotation_locate(c: &mut Criterion) {
+    let mut group = c.benchmark_group("annotation");
+    group.sample_size(30);
+    let id = "annotation/locate_view_30x50k";
+
+    let paragraph = "夜色渐深。他握紧了手中的剑，指节发白。远处的灯火忽明忽暗。";
+    let content = paragraph.repeat(550);
+    let anchor = |quote: &str, prefix: &str, suffix: &str| {
+        inkos_engine::utils::annotations::AnnotationAnchor {
+            quote: quote.to_string(),
+            prefix: prefix.to_string(),
+            suffix: suffix.to_string(),
+            start: 16,
+            end: 22,
+        }
+    };
+    let mut items = Vec::with_capacity(30);
+    for i in 0..30 {
+        let quote_anchor = match i % 3 {
+            // exact：引文逐字在正文（重复段 → start 最近命中形态）。
+            0 => anchor("夜色渐深。", "", "他握紧了手中的剑"),
+            // shifted：引文中段被改写（「的剑」→「那柄剑」），前后文夹窗口。
+            1 => anchor("他握紧了手中的剑，指节发白", "夜色渐深。", "。远处的灯火"),
+            // missing：引文不在正文，前后文也失配 → 四级全扫最坏形态。
+            _ => anchor("她摇醒了沉睡的古钟，钟声传遍", "暮色四合。", "晨光初现"),
+        };
+        items.push(inkos_engine::utils::annotations::AnnotationItem {
+            id: format!("a-{i:06}"),
+            status: inkos_engine::utils::annotations::AnnotationStatus::Pending,
+            content: "节奏可以再紧一点".to_string(),
+            anchor: quote_anchor,
+            based_on_hash: "0123456789abcdef".to_string(),
+            created_at: "2026-12-07T08:00:00.000Z".to_string(),
+            resolved_at: None,
+            resolution: None,
+        });
+    }
+    let file = inkos_engine::utils::annotations::AnnotationFile {
+        version: 1,
+        revision: 30,
+        chapter: 1,
+        items,
+    };
+
+    assert_budget(
+        id,
+        measure_min(|| inkos_engine::utils::annotations::annotate_view(&content, &file)),
+    );
+
+    group.bench_function(id, |b| {
+        b.iter(|| inkos_engine::utils::annotations::annotate_view(&content, &file));
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_sensitive_words,
@@ -1373,6 +1436,7 @@ criterion_group!(
     bench_read_chain,
     bench_book_search,
     bench_session_read_face,
-    bench_task_progress
+    bench_task_progress,
+    bench_annotation_locate
 );
 criterion_main!(benches);

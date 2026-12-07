@@ -9,6 +9,7 @@ import {
   annotationsRelativePath,
   locateAnchor,
   nextAnnotationId,
+  parseAnnotationsFile,
   validateAnnotationInput,
   type AnnotationAnchor,
 } from "../utils/annotations.js";
@@ -89,5 +90,67 @@ describe("annotation anchor 共享向量（R103 批一/1799 号）", () => {
 
   it.each(VECTORS.validate.map((v) => [v.name, v] as const))("validate %s", (_name, vector) => {
     expect(validateAnnotationInput(vector.input)).toBe(vector.expect);
+  });
+});
+
+/**
+ * 1799 审查轮 A：按章边车宽松读——解析失败或任何必需键形态不符统一兜默认
+ * 空表（与 Rust serde unwrap_or_else 同语义；此前形态错误会把 TypeError 送
+ * 进 GET 变 500，而 Rust 兜住=跨腿不对称）。
+ */
+describe("parseAnnotationsFile 宽松读（1799 审查轮 A）", () => {
+  const goodFile = {
+    version: 1,
+    revision: 2,
+    chapter: 3,
+    items: [
+      {
+        id: "a-000001",
+        status: "pending",
+        content: "节奏可以再紧一点",
+        anchor: { quote: "墨迹未干", prefix: "灯下的", suffix: "。", start: 3, end: 7 },
+        basedOnHash: "0123456789abcdef",
+        createdAt: "2026-12-07T08:00:00.000Z",
+        resolvedAt: null,
+        resolution: null,
+      },
+    ],
+  };
+
+  it("好形态原样返回", () => {
+    const file = parseAnnotationsFile(JSON.stringify(goodFile), 3);
+    expect(file.revision).toBe(2);
+    expect(file.items).toHaveLength(1);
+  });
+
+  it.each([
+    ["broken-json", "{not json"],
+    ["items-not-array", JSON.stringify({ ...goodFile, items: "x" })],
+    ["missing-revision", JSON.stringify({ version: 1, chapter: 3, items: [] })],
+    ["item-missing-anchor", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: undefined }] })],
+    ["item-anchor-quote-not-string", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], anchor: { ...goodFile.items[0]!.anchor, quote: 7 } }] })],
+    ["item-bad-status", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], status: "nope" }] })],
+    ["item-resolution-mode-not-string", JSON.stringify({ ...goodFile, items: [{ ...goodFile.items[0], resolution: { mode: 9 } }] })],
+  ])("形态不符兜默认空表（%s）", (_name, text) => {
+    const file = parseAnnotationsFile(text, 3);
+    expect(file).toEqual({ version: 1, revision: 0, chapter: 3, items: [] });
+  });
+
+  it("多余键容忍；resolvedAt 字符串与 resolution 对象放行", () => {
+    const lenient = {
+      ...goodFile,
+      extraKey: true,
+      items: [
+        {
+          ...goodFile.items[0],
+          extra: 1,
+          resolvedAt: "2026-12-07T09:00:00.000Z",
+          resolution: { mode: "manual" },
+        },
+      ],
+    };
+    const file = parseAnnotationsFile(JSON.stringify(lenient), 3);
+    expect(file.items).toHaveLength(1);
+    expect(file.revision).toBe(2);
   });
 });

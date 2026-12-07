@@ -7940,6 +7940,25 @@ async fn annotations_crud_duel() {
             "{leg} 冲突文案"
         );
 
+        // 类型不符形态（负数/字符串）同 409（1799 审查轮 B：两腿「给了值就
+        // 比较」同语义——此前 Rust Option<u32> 反序列化失败静默跳过校验）。
+        for bad in [r#""expectedRevision":-1"#, r#""expectedRevision":"99""#] {
+            let payload = format!(r#"{{"status":"resolved",{bad}}}"#);
+            let (status, body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::PATCH,
+                "/api/v1/books/b1/chapters/2/annotations/a-000001",
+                Some(payload.as_str()),
+            )
+            .await;
+            assert_eq!(status, 409, "{leg} 形态 {bad} 应 409：{body}");
+            assert_eq!(
+                body["code"], "ANNOTATION_REVISION_CONFLICT",
+                "{leg} 形态 {bad}"
+            );
+        }
+
         // PATCH 解决 → resolution.manual；revision=2。
         let (status, patched) = send_json(
             &loopback_client(),

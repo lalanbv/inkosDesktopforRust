@@ -291,7 +291,11 @@ async function clearChapterRuntimeFiles(root: string, chapterNumber: number): Pr
   }))
     .filter((file) => (
       file.startsWith(`chapter-${paddedChapter}.`)
+      // 作者持久数据不随章替换清除（R103/1800 审查轮：批注是作者数据而非
+      // 写作管线交接物——正文修改恰是失锚高发场景，「失锚不清除」语义要求
+      // 批注在保存后幸存；user-brief 同类先例）。
       && file !== `chapter-${paddedChapter}.user-brief.md`
+      && file !== `chapter-${paddedChapter}.annotations.json`
     ));
   await Promise.all(runtimeFiles.map(async (file) => {
     try {

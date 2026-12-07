@@ -183,6 +183,7 @@ import {
   annotationsFileName,
   annotationsRelativePath,
   nextAnnotationId,
+  parseAnnotationsFile,
   validateAnnotationInput,
   MAX_ANNOTATIONS_PER_CHAPTER,
   type AnnotationFile,
@@ -3930,7 +3931,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const path = join(state.bookDir(id), annotationsRelativePath(num));
     try {
       const text = await readFile(path, "utf-8");
-      return JSON.parse(text) as AnnotationFile;
+      // 宽松读走 core 纯函数（1799 审查轮 A：形态错误与解析失败统一兜默认
+      // 空表，与 Rust serde unwrap_or_else 同语义——不再把 TypeError 送进 GET）。
+      return parseAnnotationsFile(text, num);
     } catch {
       return { version: 1, revision: 0, chapter: num, items: [] };
     }

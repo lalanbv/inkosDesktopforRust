@@ -586,13 +586,20 @@ async fn find_chapter_path(root: &Path, chapter_number: u32) -> Result<PathBuf, 
 /// 相对路径列表。对齐 TS `clearChapterRuntimeFiles`（unlink 失败静默）。
 async fn clear_chapter_runtime_files(root: &Path, chapter_number: u32) -> Vec<String> {
     let padded = format!("{chapter_number:04}");
-    let keep = format!("chapter-{padded}.user-brief.md");
+    let prefix = format!("chapter-{padded}.");
+    // 作者持久数据不随章替换清除（R103/1800 审查轮：批注是作者数据而非写作
+    // 管线交接物——正文修改恰是失锚高发场景，「失锚不清除」语义要求批注在
+    // 保存后幸存；user-brief 同类先例）。
+    let keep = [
+        format!("{prefix}user-brief.md"),
+        format!("{prefix}annotations.json"),
+    ];
     let runtime_dir = root.join("story").join("runtime");
     let mut removed = Vec::new();
     if let Ok(mut entries) = tokio::fs::read_dir(&runtime_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&format!("chapter-{padded}.")) && name != keep {
+            if name.starts_with(&prefix) && !keep.contains(&name) {
                 let _ = tokio::fs::remove_file(entry.path()).await;
                 removed.push(format!("story/runtime/{name}"));
             }
@@ -683,6 +690,15 @@ mod tests {
                 .join("runtime")
                 .join("chapter-0003.user-brief.md"),
             "brief",
+        )
+        .await
+        .unwrap();
+        // R103 批一/1800 审查轮：批注边车是作者持久数据，清理须保留。
+        tokio::fs::write(
+            book.join("story")
+                .join("runtime")
+                .join("chapter-0003.annotations.json"),
+            r#"{"version":1,"revision":1,"chapter":3,"items":[]}"#,
         )
         .await
         .unwrap();
@@ -782,7 +798,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(archived, "# 第3章 旧稿\n\n旧正文。");
-        // runtime：plan 删除、user-brief 保留。
+        // runtime：plan 删除、user-brief 保留、annotations 幸存（1800 审查轮）。
         assert!(!book
             .join("story")
             .join("runtime")
@@ -792,6 +808,11 @@ mod tests {
             .join("story")
             .join("runtime")
             .join("chapter-0003.user-brief.md")
+            .exists());
+        assert!(book
+            .join("story")
+            .join("runtime")
+            .join("chapter-0003.annotations.json")
             .exists());
         // 索引：audit-failed + [warning] 注入 + updatedAt/wordCount 覆写。
         let index: Vec<ChapterMeta> = serde_json::from_str(

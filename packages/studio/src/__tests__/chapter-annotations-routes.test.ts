@@ -167,4 +167,45 @@ describe("chapter annotations CRUD（R103 批一/1799 号）", () => {
     const body = (await created.json()) as { item: { basedOnHash: string } };
     expect(body.item.basedOnHash).toBe("0123456789abcdef");
   });
+
+  it("损坏边车宽松读兜默认空表（1799 审查轮 A：形态错误不得 500）", async () => {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const runtimeDir = join(root, "works", "b1", "source", "story", "runtime");
+    await mkdir(runtimeDir, { recursive: true });
+    await writeFile(
+      join(runtimeDir, "chapter-0001.annotations.json"),
+      JSON.stringify({ version: 1, revision: 4, chapter: 1, items: "not-an-array" }),
+      "utf-8",
+    );
+    const response = await req("GET", "/api/v1/books/b1/chapters/1/annotations");
+    expect(response.status).toBe(200);
+    expect((await response.json()) as Record<string, unknown>).toMatchObject({
+      revision: 0,
+      staleCount: 0,
+    });
+    const broken = await req("POST", "/api/v1/books/b1/chapters/1/annotations", {
+      content: "重新起步",
+      quote: "林动睁开双眼",
+    });
+    expect(broken.status).toBe(201);
+    expect(((await broken.json()) as { revision: number }).revision).toBe(1);
+  });
+
+  it("expectedRevision 类型不符形态（负数/浮点/字符串）→ 409（1799 审查轮 B）", async () => {
+    await req("POST", "/api/v1/books/b1/chapters/1/annotations", {
+      content: "节奏",
+      quote: "林动睁开双眼",
+    });
+    for (const bad of [-1, 12.5, "99"]) {
+      const response = await req(
+        "PATCH",
+        "/api/v1/books/b1/chapters/1/annotations/a-000001",
+        { status: "resolved", expectedRevision: bad },
+      );
+      expect(response.status).toBe(409);
+      expect((await response.json()) as { code: string }).toMatchObject({
+        code: "ANNOTATION_REVISION_CONFLICT",
+      });
+    }
+  });
 });

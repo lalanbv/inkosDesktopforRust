@@ -705,6 +705,7 @@ export {
   annotationsRelativePath,
   locateAnchor,
   nextAnnotationId,
+  parseAnnotationsFile,
   validateAnnotationInput,
   type AnchorLocation,
   type AnchorStatus,

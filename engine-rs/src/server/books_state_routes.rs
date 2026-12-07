@@ -1438,6 +1438,29 @@ use crate::utils::annotations::{
     MAX_ANNOTATIONS_PER_CHAPTER,
 };
 
+/// 批注域 per-book 互斥（1799 审查轮补：TS 腿 POST/PATCH/DELETE 在
+/// acquireBookLock 内做边车 read-modify-write，Rust 侧此前无锁=并发双写
+/// 丢更新窗口）。与 pipeline/write_next 的锁表分立：批注边车与章文件不同
+/// 文件域，无需跨面互斥，只须批注路由族内部串行。
+fn annotation_book_locks() -> &'static tokio::sync::Mutex<
+    std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>,
+> {
+    static LOCKS: std::sync::OnceLock<
+        tokio::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>,
+        >,
+    > = std::sync::OnceLock::new();
+    LOCKS.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+async fn acquire_annotation_lock(book_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let lock = {
+        let mut locks = annotation_book_locks().lock().await;
+        locks.entry(book_id.to_string()).or_default().clone()
+    };
+    lock
+}
+
 /// 边车缺省形态（文件不存在/损坏时按空表起步——损坏不硬拒，宽松读）。
 fn default_annotations_file(chapter: u32) -> AnnotationFile {
     AnnotationFile {
@@ -1507,12 +1530,16 @@ fn chapter_number_or_error(
 }
 
 /// revision 并发校验（缺省跳过；不符 409 同码同文——TS 腿镜像）。
+/// expected 取 u64：类型不符的传参（负数/浮点，1799 审查轮 B 项）经
+/// `as_u64().unwrap_or(u64::MAX)` 落成必不等的哨兵 → 409，与 TS「给了值就
+/// 比较，不等即 409」同语义（此前 `Option<u32>` 反序列化失败会让整个 body
+/// 静默 fallback 成全 None = 校验被跳过的跨腿不对称）。
 fn revision_conflict(
     file: &AnnotationFile,
-    expected: Option<u32>,
+    expected: Option<u64>,
 ) -> Option<(StatusCode, axum::Json<serde_json::Value>)> {
     if let Some(expected) = expected {
-        if expected != file.revision {
+        if expected != u64::from(file.revision) {
             return Some((
                 StatusCode::CONFLICT,
                 Json(json!({
@@ -1628,6 +1655,9 @@ pub async fn create_annotation(
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| crate::utils::editor_draft::editor_baseline_hash(&disk_content));
+    // 1799 审查轮 C：边车 read-modify-write 全程批注域书锁（TS 腿同语义）。
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
     let mut file = read_annotations_file(&book_dir, chapter_number).await;
     if file.items.len() >= MAX_ANNOTATIONS_PER_CHAPTER {
         return (
@@ -1677,8 +1707,11 @@ pub struct AnnotationPatchBody {
     pub content: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// Value 接入（1799 审查轮 B）：类型不符的传参（负数/浮点/字符串）不再
+    /// 让整个 body 反序列化静默 fallback，而是在校验处落成必不等哨兵 → 409
+    /// （与 TS「给了值就比较，不等即 409」逐形态对齐——含字符串形态）。
     #[serde(default)]
-    pub expected_revision: Option<u32>,
+    pub expected_revision: Option<serde_json::Value>,
 }
 
 pub async fn update_annotation(
@@ -1697,9 +1730,14 @@ pub async fn update_annotation(
             status: None,
             expected_revision: None,
         });
+    let expected_revision = parsed
+        .expected_revision
+        .map(|value| value.as_u64().unwrap_or(u64::MAX));
     let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
     let mut file = read_annotations_file(&book_dir, chapter_number).await;
-    if let Some(response) = revision_conflict(&file, parsed.expected_revision) {
+    if let Some(response) = revision_conflict(&file, expected_revision) {
         return response;
     }
     let Some(index) = file.items.iter().position(|item| item.id == annotation_id) else {
@@ -1763,10 +1801,14 @@ pub async fn delete_annotation(
         Ok(value) => value,
         Err(response) => return response,
     };
+    // u64 解析：超大数字串与 TS parseInt 对齐（合法数字即比较；负数/非数字
+    // 两腿同为「跳过校验」——TS 的 ^\d+$ 门同形）。
     let expected_revision = query
         .get("expectedRevision")
-        .and_then(|value| value.parse::<u32>().ok());
+        .and_then(|value| value.parse::<u64>().ok());
     let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
     let mut file = read_annotations_file(&book_dir, chapter_number).await;
     if let Some(response) = revision_conflict(&file, expected_revision) {
         return response;
@@ -3740,6 +3782,28 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = json_body(response).await;
         assert_eq!(body["code"], "ANNOTATION_REVISION_CONFLICT");
+
+        // ⑥b 类型不符形态（负数/浮点/字符串）同样 409（1799 审查轮 B：Value
+        // 接入——此前 Option<u32> 反序列化失败会让整个 body 静默 fallback，
+        // 校验被跳过成 200 的跨腿不对称）。
+        for bad in [
+            r#""expectedRevision":-1"#,
+            r#""expectedRevision":12.5"#,
+            r#""expectedRevision":"99""#,
+        ] {
+            let payload = format!(r#"{{"status":"resolved",{bad}}}"#);
+            let response = app(runtime_for(dir.path()))
+                .oneshot(request(
+                    "PATCH",
+                    "/api/v1/books/b1/chapters/1/annotations/a-000001",
+                    Some(payload.as_str()),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT, "形态 {bad} 应 409");
+            let body = json_body(response).await;
+            assert_eq!(body["code"], "ANNOTATION_REVISION_CONFLICT", "形态 {bad}");
+        }
 
         // ⑦ PATCH 解决：resolvedAt+resolution.manual；正文改写校验同文。
         let response = app(runtime_for(dir.path()))

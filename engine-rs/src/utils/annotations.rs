@@ -197,6 +197,13 @@ fn common_suffix_length(a: &[u16], b: &[u16]) -> usize {
 /// 4. missing：全部失败——回传原区间（呈现「已失锚」，批注不清除）。
 pub fn locate_anchor(content: &str, anchor: &AnnotationAnchor) -> AnchorLocation {
     let units: Vec<u16> = content.encode_utf16().collect();
+    locate_anchor_in_units(&units, anchor)
+}
+
+/// [`locate_anchor`] 的码元域内核（0GC/1799 审查轮：批量定位面 [`annotate_view`]
+/// 一次 encode 正文后逐条复用——此前循环走公共入口会把正文重 encode N 次，
+/// 500 条批注 × 200KB 正文即 N 次全量 Vec 分配）。
+fn locate_anchor_in_units(units: &[u16], anchor: &AnnotationAnchor) -> AnchorLocation {
     let quote: Vec<u16> = anchor.quote.encode_utf16().collect();
     let anchor_start = anchor.start as usize;
     let missing = || AnchorLocation {
@@ -209,7 +216,7 @@ pub fn locate_anchor(content: &str, anchor: &AnnotationAnchor) -> AnchorLocation
     }
 
     // 1. exact：start 在正文范围内取最近命中，越界取首个。
-    let exact_hits = all_index_of(&units, &quote);
+    let exact_hits = all_index_of(units, &quote);
     if !exact_hits.is_empty() {
         let mut hit = exact_hits[0];
         if anchor_start <= units.len() {
@@ -234,8 +241,8 @@ pub fn locate_anchor(content: &str, anchor: &AnnotationAnchor) -> AnchorLocation
     let prefix_units: Vec<u16> = tail_units(&anchor.prefix, ANCHOR_PREFIX_TAIL);
     let suffix_units: Vec<u16> = head_units(&anchor.suffix, ANCHOR_SUFFIX_HEAD);
     if !prefix_units.is_empty() && !suffix_units.is_empty() {
-        let prefix_hits = all_index_of(&units, &prefix_units);
-        let suffix_hits = all_index_of(&units, &suffix_units);
+        let prefix_hits = all_index_of(units, &prefix_units);
+        let suffix_hits = all_index_of(units, &suffix_units);
         let mut best_pi = usize::MAX;
         let mut best_si = usize::MAX;
         let mut best_gap = usize::MAX;
@@ -272,7 +279,7 @@ pub fn locate_anchor(content: &str, anchor: &AnnotationAnchor) -> AnchorLocation
 
     // 3. fuzzy：引文头部恰一次命中（最后防线，宁缺勿错）。
     let fuzzy_units: Vec<u16> = head_units(&anchor.quote, ANCHOR_FUZZY_HEAD);
-    let fuzzy_hits = all_index_of(&units, &fuzzy_units);
+    let fuzzy_hits = all_index_of(units, &fuzzy_units);
     if fuzzy_hits.len() == 1 {
         let start = fuzzy_hits[0];
         let end = (start + quote.len()).min(units.len());
@@ -304,6 +311,9 @@ fn head_units(s: &str, take: usize) -> Vec<u16> {
 /// 读取面视图：逐条重定位 + stale 派生 + stale 计数（TS `annotateView` 同构）。
 pub fn annotate_view(content: &str, file: &AnnotationFile) -> (Vec<AnnotationView>, usize) {
     let current_hash = crate::utils::editor_draft::editor_baseline_hash(content);
+    // 0GC/1799 审查轮：正文一次 encode，N 条批注逐条复用码元域内核
+    // （此前每条走 locate_anchor 公共入口 = N 次正文全量 Vec 分配）。
+    let units: Vec<u16> = content.encode_utf16().collect();
     let mut stale_count = 0usize;
     let mut items = Vec::with_capacity(file.items.len());
     for item in &file.items {
@@ -311,7 +321,7 @@ pub fn annotate_view(content: &str, file: &AnnotationFile) -> (Vec<AnnotationVie
         if stale {
             stale_count += 1;
         }
-        let location = locate_anchor(content, &item.anchor);
+        let location = locate_anchor_in_units(&units, &item.anchor);
         items.push(AnnotationView {
             item: item.clone(),
             location,
