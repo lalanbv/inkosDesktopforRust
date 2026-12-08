@@ -5,7 +5,7 @@
 //! 断言：双端中性文案与遗留 abort 字面 → 中性形态；其余错误 → 失败形态。
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import { WriteStatusBanner } from "./BookDetail";
+import { WriteStatusBanner, buildRenameFoundationPayload } from "./BookDetail";
 import type { TFunction } from "../hooks/use-i18n";
 
 const t = ((key: string) => key) as TFunction;
@@ -69,5 +69,17 @@ describe("WriteStatusBanner 三态（644 号回归）", () => {
   it("无 writing/drafting/lastError → 不渲染", () => {
     const { container } = renderBanner({});
     expect(container.querySelector("div.rounded-2xl")).toBeNull();
+  });
+});
+
+describe("buildRenameFoundationPayload（1813 号 D1 回归）", () => {
+  it("产出两腿 foundation/revise 所需的 feedback 键（绝非 instruction）并对特殊字符转义", () => {
+    const zh = buildRenameFoundationPayload('  黑铁"{纪元}"  ', false);
+    expect(Object.keys(zh)).toEqual(["feedback"]);
+    expect(zh.feedback).toContain('「黑铁\\"\\{纪元\\}\\"」');
+
+    const en = buildRenameFoundationPayload("Iron {Wake}", true);
+    expect(Object.keys(en)).toEqual(["feedback"]);
+    expect(en.feedback).toContain('"Iron \\{Wake\\}"');
   });
 });

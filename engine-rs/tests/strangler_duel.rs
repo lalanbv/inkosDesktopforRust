@@ -9153,22 +9153,31 @@ async fn title_candidates_duel() {
         assert_eq!(body["book"]["id"], "b1", "{leg} id 不变");
         assert_eq!(body["book"]["title"], "新对跑书名", "{leg} trim 生效");
 
-        let (bad_status, bad_body) = send_json(
-            &loopback_client(),
-            base,
-            reqwest::Method::PUT,
-            "/api/v1/books/b1",
-            Some(r#"{"title":"   "}"#),
-        )
-        .await;
-        assert_eq!(bad_status, 400, "{leg} 空串改名应 400：{bad_body}");
-        assert_eq!(
-            bad_body["error"], "title must be a non-empty string",
-            "{leg} 空串改名 400 同文"
-        );
+        for bad_payload in [
+            r#"{"title":"   "}"#,
+            r#"{"title":null}"#,
+            r#"{"title":123}"#,
+        ] {
+            let (bad_status, bad_body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::PUT,
+                "/api/v1/books/b1",
+                Some(bad_payload),
+            )
+            .await;
+            assert_eq!(
+                bad_status, 400,
+                "{leg} 非法改名 {bad_payload} 应 400：{bad_body}"
+            );
+            assert_eq!(
+                bad_body["error"], "title must be a non-empty string",
+                "{leg} 非法改名 {bad_payload} 400 同文"
+            );
+        }
     }
 
     eprintln!(
-        "1812 R118 书名候选+改名面对跑：JSON/逐行回退/en 语言/400 校验/PUT 改名五场景两腿逐键全等"
+        "1812/1813 R118 书名候选+改名面对跑：JSON/逐行回退/en 语言/400 校验/PUT 改名（含 null/数字 400 对齐）五场景两腿逐键全等"
     );
 }

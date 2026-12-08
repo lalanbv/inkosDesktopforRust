@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 // 1008 号：BookStatus 枚举真源=core（本地手打 union 曾漂移丢 "incubating"）；
 // subpath 导入同 book-settings-draft（主入口拖 node:async_hooks 链进浏览器面）
 import type { BookStatus } from "@actalk/inkos-core/models/book";
+import { escapeForPrompt } from "@actalk/inkos-core/utils/title-candidates";
 import { formatAuditOutcome, summarizeAuditResult } from "../lib/audit-outcome";
 import { ChapterTrashPanel } from "../components/ChapterTrashPanel";
 import { VersionRetentionPanel } from "../components/VersionRetentionPanel";
@@ -75,6 +76,24 @@ interface ChapterMeta {
   readonly title: string;
   readonly status: string;
   readonly wordCount: number;
+}
+
+/**
+ * R118（1813 号 D1 修复）：改名后后台地基修订的请求载荷构造。
+ *
+ * 两腿 `POST /books/:id/foundation/revise` 均只读 `feedback` 键（1811 初版误发
+ * `instruction` 致换名重演 100% 返 400）；同时按施工图 v18 §3.3 风险对策在
+ * 嵌入提示前对新书名执行 `escapeForPrompt` 转义，并按书语言输出双语。
+ */
+export function buildRenameFoundationPayload(
+  newTitle: string,
+  isEn: boolean,
+): { readonly feedback: string } {
+  const safe = escapeForPrompt(newTitle.trim());
+  const feedback = isEn
+    ? `Book title has been renamed to "${safe}". Please revise worldview and foundation references to the title accordingly.`
+    : `书名已改为「${safe}」，请同步修订世界观设定中与书名相关的表述。`;
+  return { feedback };
 }
 
 /**
@@ -653,7 +672,9 @@ export function BookDetail({
             await fetchJson(`/books/${bookId}/foundation/revise`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ instruction: `书名已改为「${renamedTitle}」，请同步修订世界观设定中与书名相关的表述。` }),
+              body: JSON.stringify(
+                buildRenameFoundationPayload(renamedTitle, data.book.language === "en"),
+              ),
             });
           } catch (e) {
             notifyError("Foundation revision failed")(e);
@@ -1229,6 +1250,7 @@ export function BookDetail({
                 className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 w-48"
               />
               <TitleCandidatesPopover
+                key={book.id}
                 align="down"
                 initialPremise={book.title}
                 initialGenreId={book.genre}

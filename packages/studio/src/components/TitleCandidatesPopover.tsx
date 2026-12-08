@@ -89,12 +89,12 @@ export function TitleCandidatesPopover({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
-    if (!premise.trim() && initialPremise.trim()) {
+    // D3（1813 号）：面板关闭时同步外部传入的 initialPremise / initialGenreId，
+    // 防止在建书页修改草稿或切书后再次打开仍停留在旧前提。
+    if (!open) {
       setPremise(initialPremise.trim());
-    }
-    if (!genreId && initialGenreId) {
       setGenreId(initialGenreId);
+      return;
     }
     if (!genresLoaded) {
       let cancelled = false;
@@ -113,7 +113,7 @@ export function TitleCandidatesPopover({
       };
     }
     return undefined;
-  }, [open, initialPremise, initialGenreId, genresLoaded, premise, genreId]);
+  }, [open, initialPremise, initialGenreId, genresLoaded]);
 
   useEffect(() => {
     if (!open) return;

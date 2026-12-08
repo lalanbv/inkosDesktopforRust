@@ -19,6 +19,7 @@ use inkos_engine::utils::impact_analysis::{
     ImpactSummaryRow,
 };
 use inkos_engine::utils::language::WritingLanguage;
+use inkos_engine::utils::title_candidates::{escape_for_prompt, parse_title_candidates};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -1032,6 +1033,13 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // 正文一次 encode + 逐条四级定位（修复前每条全量重 encode=N 次正文分配）。
     // 实测 473（≈15.8 allocs/条：锚串 encode×3 + hits 短向量 + item.clone）。
     ("annotation/locate_view_30x50k", 480),
+    // R118/1813 审查轮 0GC：书名候选纯函数——无转义快路径 Cow::Borrowed 零分配；
+    // 流式 Visitor（零 serde_json::Value/BTreeMap + LooseStr 借用键）+ collapse_whitespace
+    // Cow 快路径将 parse_json_10 分配 115→34（−70.4%）/字节 10937→1425B（−87.0%）/
+    // 耗时 3.24→2.03µs（−37.3%），parse_line_fallback_10 分配 56→35（−37.5%）。
+    ("title_candidates/escape_clean_zero_alloc", 0), //            0  **应当零分配**
+    ("title_candidates/parse_json_10", 40),          //            34  纯 CPU：流式 Visitor
+    ("title_candidates/parse_line_fallback_10", 42), //            35  纯 CPU：逐行回退
 ];
 
 /// 工作负载跑 5 次取最小分配（次数，字节数）。
@@ -1599,6 +1607,81 @@ fn bench_impact_analysis(c: &mut Criterion) {
     group.finish();
 }
 
+/// R118（1813 号）：书名候选纯函数 0GC 基准——验证无转义快速路径零分配（Cow::Borrowed）
+/// 以及 10 条结构化 JSON 与逐行回退解析的分配与耗时上限。
+fn bench_title_candidates(c: &mut Criterion) {
+    let mut group = c.benchmark_group("title_candidates");
+    group.sample_size(20);
+
+    let clean_premise = "落魄炼丹师从废墟中拾起半卷太初丹经，在宗门倾轧与秘境异变之间步步破局";
+    assert!(
+        matches!(
+            escape_for_prompt(clean_premise),
+            std::borrow::Cow::Borrowed(_)
+        ),
+        "escape_clean 夹具自检失败：应当走零分配 Borrowed 快路径"
+    );
+    group.bench_function("escape_clean_zero_alloc", |b| {
+        iter_budgeted(b, "title_candidates/escape_clean_zero_alloc", || {
+            std::hint::black_box(escape_for_prompt(std::hint::black_box(clean_premise)))
+        })
+    });
+
+    let json_raw = serde_json::json!({
+        "candidates": [
+            { "title": "《烬火长明》", "positioning": "末世废土，小人物点燃最后灯塔" },
+            { "title": "烬火长明", "positioning": "重复标题应被跳过" },
+            { "title": "星海遗钟", "positioning": "硬科幻文明考古悬疑" },
+            { "title": "渊海铸星", "positioning": "深海工业与星辰魔法碰撞" },
+            { "title": "青铜纪年", "positioning": "架空历史蒸汽权谋" },
+            { "title": "白塔余烬", "positioning": "双主角文明复兴长篇" },
+            { "title": "苍穹折翼", "positioning": "天空城邦冒险史诗" },
+            { "title": "太初丹录", "positioning": "凡人流丹道逆袭" },
+            { "title": "孤城无名", "positioning": "边塞群像冷硬武侠" },
+            { "title": "镜渊行者", "positioning": "双世界镜像规则怪谈" },
+            { "title": "赤铁星河", "positioning": "星际舰队硬核战争" }
+        ]
+    })
+    .to_string();
+    assert_eq!(
+        parse_title_candidates(&json_raw, 10).len(),
+        10,
+        "parse_json_10 夹具自检失败：应去重后满 10 条"
+    );
+    group.bench_function("parse_json_10", |b| {
+        iter_budgeted(b, "title_candidates/parse_json_10", || {
+            std::hint::black_box(parse_title_candidates(std::hint::black_box(&json_raw), 10))
+        })
+    });
+
+    let line_raw = [
+        "1. 《烬火长明》 —— 末世废土，小人物点燃最后灯塔",
+        "2. 烬火长明 —— 重复标题应被跳过",
+        "3. 星海遗钟：硬科幻文明考古悬疑",
+        "4. 渊海铸星 - 深海工业与星辰魔法碰撞",
+        "5. 青铜纪年 | 架空历史蒸汽权谋",
+        "6. 白塔余烬：双主角文明复兴长篇",
+        "7. 苍穹折翼 —— 天空城邦冒险史诗",
+        "8. 太初丹录：凡人流丹道逆袭",
+        "9. 孤城无名 | 边塞群像冷硬武侠",
+        "10. 镜渊行者 —— 双世界镜像规则怪谈",
+        "11. 赤铁星河：星际舰队硬核战争",
+    ]
+    .join("\n");
+    assert_eq!(
+        parse_title_candidates(&line_raw, 10).len(),
+        10,
+        "parse_line_fallback_10 夹具自检失败：应逐行解析去重后满 10 条"
+    );
+    group.bench_function("parse_line_fallback_10", |b| {
+        iter_budgeted(b, "title_candidates/parse_line_fallback_10", || {
+            std::hint::black_box(parse_title_candidates(std::hint::black_box(&line_raw), 10))
+        })
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_sensitive_words,
@@ -1614,6 +1697,7 @@ criterion_group!(
     bench_session_read_face,
     bench_task_progress,
     bench_annotation_locate,
-    bench_impact_analysis
+    bench_impact_analysis,
+    bench_title_candidates
 );
 criterion_main!(benches);

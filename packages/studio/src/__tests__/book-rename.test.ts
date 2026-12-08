@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioServer } from "../api/server.js";
+import { buildRenameFoundationPayload } from "../pages/BookDetail.js";
 
 // R118/1811 号：书名改名面（PUT /api/v1/books/:id 的 title 键）——trim 后
 // 非空落盘 book.json（id/目录名不变=无幽灵树）；空串/纯空白 400 同文同码
@@ -73,11 +74,26 @@ describe("PUT books/:id title 改名面（R118/1811 号）", () => {
     expect(body.book.targetChapters).toBe(300);
   });
 
-  it("非字符串 title（number）同 400（TS typeof 守卫）", async () => {
-    const res = await req("PUT", "/api/v1/books/b1", { title: 42 });
+  it("非字符串 title（number/null）同 400（TS typeof 守卫）", async () => {
+    for (const bad of [42, null]) {
+      const res = await req("PUT", "/api/v1/books/b1", { title: bad });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "title must be a non-empty string",
+      );
+    }
+  });
+
+  it("1813 D1 端到端咬合：BookDetail 换名重演载荷直打 foundation/revise 必过入参校验（绝非 feedback is required）", async () => {
+    const payload = buildRenameFoundationPayload('镜花"{新月}"', false);
+    const res = await req("POST", "/api/v1/books/b1/foundation/revise", payload);
+    const body = (await res.json()) as { error?: unknown };
+    // 夹具未配 inkos.json，合法载荷应跳过 feedback 校验并进入 LLM 配置层（400 LLM_CONFIG_ERROR）；
+    // 若载荷退回 1811 初版的 { instruction }，此处会被 "feedback is required" 立即咬红。
+    expect(body.error).not.toBe("feedback is required");
     expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toBe(
-      "title must be a non-empty string",
-    );
+    expect(body).toEqual({
+      error: { code: "LLM_CONFIG_ERROR", message: expect.any(String) },
+    });
   });
 });

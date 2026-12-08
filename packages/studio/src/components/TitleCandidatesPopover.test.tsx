@@ -110,4 +110,57 @@ describe("TitleCandidatesPopover (R118/1812)", () => {
     expect(enWithExisting).toContain('Title: "Iron \\{Wake\\}" (Frontier epic)');
     expect(enWithExisting).toContain("Protagonist is a courier");
   });
+
+  it("syncs premise when initialPremise changes while closed and resets state across key change (1813 D3)", async () => {
+    fetchJsonMock.mockImplementation(async (path: string) => {
+      if (path === "/genres") return { genres: [] };
+      if (path === "/books/title-candidates") {
+        return { candidates: [{ title: "旧书候选", positioning: "旧书定位" }] };
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    const { rerender } = render(
+      <TitleCandidatesPopover
+        key="book-a"
+        onSelectTitle={vi.fn()}
+        initialPremise="前提甲"
+        t={identityT}
+        isZh
+      />,
+    );
+
+    // 面板处于关闭态，外部前提变化后再点开应同步到最新前提
+    rerender(
+      <TitleCandidatesPopover
+        key="book-a"
+        onSelectTitle={vi.fn()}
+        initialPremise="前提乙"
+        t={identityT}
+        isZh
+      />,
+    );
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    expect((screen.getByTestId("title-candidates-premise") as HTMLTextAreaElement).value).toBe("前提乙");
+
+    // 生成候选后切书（key 变化），旧候选列表必须彻底清零且前提重置为新书
+    fireEvent.click(screen.getByTestId("title-candidates-generate"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("title-candidate-item")).toHaveLength(1);
+    });
+
+    rerender(
+      <TitleCandidatesPopover
+        key="book-b"
+        onSelectTitle={vi.fn()}
+        initialPremise="书B前提"
+        t={identityT}
+        isZh
+      />,
+    );
+    expect(screen.queryByTestId("title-candidates-panel")).toBeNull();
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    expect((screen.getByTestId("title-candidates-premise") as HTMLTextAreaElement).value).toBe("书B前提");
+    expect(screen.queryByTestId("title-candidates-list")).toBeNull();
+  });
 });

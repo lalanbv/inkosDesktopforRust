@@ -358,10 +358,11 @@ pub struct UpdateBookBody {
     /// R51/1654 号：截止日（YYYY-MM-DD）——同 double Option 语义。
     #[serde(default, deserialize_with = "deserialize_double_option_string")]
     pub deadline: Option<Option<String>>,
-    /// R118/1811 号：书名改名面——trim 后非空才生效，空串/纯空白 400（TS
-    /// 同文同码）。书 id（目录名）保持不变=无幽灵树风险（建书时已派生）。
-    #[serde(default)]
-    pub title: Option<String>,
+    /// R118/1811 号 + 1813 D2 修复：书名改名面——double Option<Value> 区分
+    /// 「缺省（不动）」与「null / 非字符串 / 空或纯空白（全部 400 同文同码）」，
+    /// 对齐 TS `server.ts` 读盘前校验，消掉 null 静默 200 与 123 返 422 分叉。
+    #[serde(default, deserialize_with = "deserialize_double_option_value")]
+    pub title: Option<Option<Value>>,
 }
 
 fn deserialize_double_option_value<'de, D>(
@@ -399,6 +400,18 @@ pub async fn update_book(
     Path(book_id): Path<String>,
     Json(body): Json<UpdateBookBody>,
 ) -> impl IntoResponse {
+    // R118/1811 号 + 1813 D2 修复：读盘前先校验 title（对齐 TS server.ts）：
+    // 键缺省=不动；null / 非字符串 / 空串 / 纯空白 统一 400 同文同码。
+    let validated_title: Option<String> = match body.title.as_ref() {
+        None => None,
+        Some(Some(Value::String(s))) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "title must be a non-empty string" })),
+            );
+        }
+    };
     let mut book = match runtime.state.load_book_config(&book_id).await {
         Ok(book) => book,
         Err(error) => {
@@ -435,16 +448,8 @@ pub async fn update_book(
     if let Some(value) = body.deadline.as_ref() {
         book.deadline = value.clone().filter(|deadline| !deadline.is_empty());
     }
-    // R118/1811 号：书名改名面（trim 后非空才生效；空串/纯空白 400 同文同码）。
-    if let Some(title) = body.title.as_deref() {
-        let trimmed = title.trim();
-        if trimmed.is_empty() {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "title must be a non-empty string" })),
-            );
-        }
-        book.title = trimmed.to_string();
+    if let Some(title) = validated_title {
+        book.title = title;
     }
     book.updated_at = utc_now_iso();
     match runtime.state.save_book_config(&book_id, &book).await {
@@ -6414,6 +6419,28 @@ mod tests {
         let raw =
             std::fs::read_to_string(dir.path().join("books").join("b1").join("book.json")).unwrap();
         assert!(raw.contains("镜花新月"));
+
+        // 1813 D2 回归：null / 非字符串 / 不存在书的非法 title 均先于读盘返 400 同文同码。
+        for (uri, payload) in [
+            ("/api/v1/books/b1", r#"{"title":null}"#),
+            ("/api/v1/books/b1", r#"{"title":123}"#),
+            ("/api/v1/books/ghost", r#"{"title":""}"#),
+        ] {
+            let response = app(runtime_for(dir.path()))
+                .oneshot(request("PUT", uri, Some(payload)))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "uri={uri} payload={payload}"
+            );
+            let parsed = json_body(response).await;
+            assert_eq!(
+                parsed["error"], "title must be a non-empty string",
+                "uri={uri} payload={payload}"
+            );
+        }
     }
 
     #[tokio::test]

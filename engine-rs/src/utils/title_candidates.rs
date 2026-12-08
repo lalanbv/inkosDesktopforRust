@@ -11,9 +11,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fmt;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const DEFAULT_TITLE_CANDIDATE_COUNT: usize = 10;
 pub const MAX_TITLE_CANDIDATE_COUNT: usize = 20;
@@ -193,15 +194,38 @@ const WRAP_PAIRS: [(&str, &str); 11] = [
 
 const POSITIONING_QUOTE_PAIRS: [(&str, &str); 2] = [("\"", "\""), ("“", "”")];
 
-fn collapse_whitespace(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for (idx, part) in raw.split_whitespace().enumerate() {
+/// 折叠连续空白与换行/制表符为单空格并去除首尾空白。
+/// 若原串已规范（绝大多数书名与定位），直接返回 `Cow::Borrowed` 零堆分配。
+fn collapse_whitespace(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed("");
+    }
+    let mut prev_space = false;
+    let mut needs_alloc = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if ch != ' ' || prev_space {
+                needs_alloc = true;
+                break;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    if !needs_alloc {
+        return Cow::Borrowed(trimmed);
+    }
+
+    let mut out = String::with_capacity(trimmed.len());
+    for (idx, part) in trimmed.split_whitespace().enumerate() {
         if idx > 0 {
             out.push(' ');
         }
         out.push_str(part);
     }
-    out
+    Cow::Owned(out)
 }
 
 fn strip_wrapping_pairs(raw: &str) -> &str {
@@ -236,15 +260,21 @@ fn clean_title(raw: &str) -> Option<String> {
     let unwrapped = strip_wrapping_pairs(&collapsed);
     let capped = truncate_code_points(unwrapped, MAX_TITLE_LENGTH).trim();
     if capped.is_empty() {
-        None
-    } else {
-        Some(capped.to_string())
+        return None;
+    }
+    let capped_len = capped.len();
+    match collapsed {
+        Cow::Owned(owned) if capped_len == owned.len() => Some(owned),
+        _ => Some(capped.to_string()),
     }
 }
 
 fn clean_positioning(raw: &str) -> String {
     let collapsed = collapse_whitespace(raw);
-    let mut current = collapsed.as_str();
+    if collapsed.is_empty() {
+        return String::new();
+    }
+    let mut current = collapsed.as_ref();
     for &(open, close) in &POSITIONING_QUOTE_PAIRS {
         if current.len() > open.len() + close.len()
             && current.starts_with(open)
@@ -257,9 +287,12 @@ fn clean_positioning(raw: &str) -> String {
             }
         }
     }
-    truncate_code_points(current, MAX_POSITIONING_LENGTH)
-        .trim()
-        .to_string()
+    let capped = truncate_code_points(current, MAX_POSITIONING_LENGTH).trim();
+    let capped_len = capped.len();
+    match collapsed {
+        Cow::Owned(owned) if capped_len == owned.len() => owned,
+        _ => capped.to_string(),
+    }
 }
 
 fn is_dedup_skip_punct(ch: char) -> bool {
@@ -367,7 +400,285 @@ fn extract_delimited_slice(raw: &str, open: char, close: char) -> Option<&str> {
     Some(&raw[start..=end])
 }
 
-fn parse_json_value(raw: &str) -> Option<Value> {
+/// 宽容字符串字段反序列化：string 零分配借用（无转义时），其余类型一律 `IgnoredAny` 吞为 None。
+struct LooseStr<'de>(Option<Cow<'de, str>>);
+
+impl<'de> Deserialize<'de> for LooseStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LooseStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any json value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(LooseStr(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LooseStr(Some(Cow::Owned(v.to_string()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LooseStr(Some(Cow::Owned(v))))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LooseStr(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LooseStr(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LooseStr(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LooseStr(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LooseStr(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LooseStr(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LooseStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LooseStr(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// 单条候选的流式提取结果（字段均借用输入切片，零 Value/BTreeMap 分配）。
+enum RawEntry<'de> {
+    Pair(Cow<'de, str>, Cow<'de, str>),
+    Skip,
+}
+
+impl<'de> Deserialize<'de> for RawEntry<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = RawEntry<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("title candidate string or object")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(RawEntry::Pair(Cow::Borrowed(v), Cow::Borrowed("")))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(RawEntry::Pair(Cow::Owned(v.to_string()), Cow::Borrowed("")))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(RawEntry::Pair(Cow::Owned(v), Cow::Borrowed("")))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut title: Option<Cow<'de, str>> = None;
+                let mut name: Option<Cow<'de, str>> = None;
+                let mut positioning: Option<Cow<'de, str>> = None;
+                let mut tagline: Option<Cow<'de, str>> = None;
+                let mut hook: Option<Cow<'de, str>> = None;
+                let mut description: Option<Cow<'de, str>> = None;
+                let mut reason: Option<Cow<'de, str>> = None;
+
+                while let Some(LooseStr(key_opt)) = map.next_key::<LooseStr<'de>>()? {
+                    match key_opt.as_deref() {
+                        Some("title") => title = map.next_value::<LooseStr<'de>>()?.0,
+                        Some("name") => name = map.next_value::<LooseStr<'de>>()?.0,
+                        Some("positioning") => positioning = map.next_value::<LooseStr<'de>>()?.0,
+                        Some("tagline") => tagline = map.next_value::<LooseStr<'de>>()?.0,
+                        Some("hook") => hook = map.next_value::<LooseStr<'de>>()?.0,
+                        Some("description") => description = map.next_value::<LooseStr<'de>>()?.0,
+                        Some("reason") => reason = map.next_value::<LooseStr<'de>>()?.0,
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                let raw_title = title.or(name).unwrap_or(Cow::Borrowed(""));
+                let raw_pos = positioning
+                    .or(tagline)
+                    .or(hook)
+                    .or(description)
+                    .or(reason)
+                    .unwrap_or(Cow::Borrowed(""));
+                Ok(RawEntry::Pair(raw_title, raw_pos))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(RawEntry::Skip)
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(RawEntry::Skip)
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(RawEntry::Skip)
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(RawEntry::Skip)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawEntry::Skip)
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawEntry::Skip)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawEntry::Skip)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// 流式消费 JSON 数组，直接清洗、去重并达到 `limit` 后跳过剩余元素（零中间数组）。
+struct CandidateSeqSeed {
+    limit: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for CandidateSeqSeed {
+    type Value = Option<Vec<TitleCandidate>>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct V {
+            limit: usize,
+        }
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<Vec<TitleCandidate>>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional candidate array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let cap = self.limit.min(seq.size_hint().unwrap_or(self.limit));
+                let mut out = Vec::with_capacity(cap);
+                let mut seen = HashSet::with_capacity(cap);
+                while let Some(entry) = seq.next_element::<RawEntry<'de>>()? {
+                    if let RawEntry::Pair(raw_title, raw_pos) = entry {
+                        push_candidate(&mut out, &mut seen, &raw_title, &raw_pos, self.limit);
+                    }
+                    if out.len() >= self.limit {
+                        while seq.next_element::<IgnoredAny>()?.is_some() {}
+                        break;
+                    }
+                }
+                Ok(Some(out))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+        deserializer.deserialize_any(V { limit: self.limit })
+    }
+}
+
+/// 顶层流式解析种子：支持顶层数组 `[...]` 或对象 `{"candidates"|"titles"|"items": [...]}`，
+/// 其余字段零分配跳过，完全消除 `serde_json::Value` 树物化。
+struct RootPayloadSeed {
+    limit: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for RootPayloadSeed {
+    type Value = Vec<TitleCandidate>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct V {
+            limit: usize,
+        }
+        impl<'de> Visitor<'de> for V {
+            type Value = Vec<TitleCandidate>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("json array or object with candidates")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let cap = self.limit.min(seq.size_hint().unwrap_or(self.limit));
+                let mut out = Vec::with_capacity(cap);
+                let mut seen = HashSet::with_capacity(cap);
+                while let Some(entry) = seq.next_element::<RawEntry<'de>>()? {
+                    if let RawEntry::Pair(raw_title, raw_pos) = entry {
+                        push_candidate(&mut out, &mut seen, &raw_title, &raw_pos, self.limit);
+                    }
+                    if out.len() >= self.limit {
+                        while seq.next_element::<IgnoredAny>()?.is_some() {}
+                        break;
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut candidates: Option<Vec<TitleCandidate>> = None;
+                let mut titles: Option<Vec<TitleCandidate>> = None;
+                let mut items: Option<Vec<TitleCandidate>> = None;
+
+                while let Some(LooseStr(key_opt)) = map.next_key::<LooseStr<'de>>()? {
+                    match key_opt.as_deref() {
+                        Some("candidates") => {
+                            candidates =
+                                map.next_value_seed(CandidateSeqSeed { limit: self.limit })?;
+                        }
+                        Some("titles") => {
+                            titles = map.next_value_seed(CandidateSeqSeed { limit: self.limit })?;
+                        }
+                        Some("items") => {
+                            items = map.next_value_seed(CandidateSeqSeed { limit: self.limit })?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(candidates.or(titles).or(items).unwrap_or_default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+        }
+        deserializer.deserialize_any(V { limit: self.limit })
+    }
+}
+
+fn parse_from_json(raw: &str, limit: usize) -> Vec<TitleCandidate> {
     let mut attempts: [&str; 4] = [""; 4];
     let mut len = 0usize;
 
@@ -403,61 +714,14 @@ fn parse_json_value(raw: &str) -> Option<Value> {
     }
 
     for snippet in &attempts[..len] {
-        if let Ok(value) = serde_json::from_str::<Value>(snippet) {
-            return Some(value);
+        let mut de = serde_json::Deserializer::from_str(snippet);
+        if let Ok(list) = (RootPayloadSeed { limit }).deserialize(&mut de) {
+            if de.end().is_ok() {
+                return list;
+            }
         }
     }
-    None
-}
-
-fn parse_from_json(raw: &str, limit: usize) -> Vec<TitleCandidate> {
-    let Some(parsed) = parse_json_value(raw) else {
-        return Vec::new();
-    };
-    let items: Option<&[Value]> = match &parsed {
-        Value::Array(arr) => Some(arr.as_slice()),
-        Value::Object(map) => map
-            .get("candidates")
-            .and_then(Value::as_array)
-            .or_else(|| map.get("titles").and_then(Value::as_array))
-            .or_else(|| map.get("items").and_then(Value::as_array))
-            .map(Vec::as_slice),
-        _ => None,
-    };
-    let Some(items) = items else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::with_capacity(limit.min(items.len()));
-    let mut seen = HashSet::with_capacity(limit.min(items.len()));
-    for entry in items {
-        if out.len() >= limit {
-            break;
-        }
-        match entry {
-            Value::String(s) => {
-                push_candidate(&mut out, &mut seen, s, "", limit);
-            }
-            Value::Object(obj) => {
-                let raw_title = obj
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .or_else(|| obj.get("name").and_then(Value::as_str))
-                    .unwrap_or("");
-                let raw_pos = obj
-                    .get("positioning")
-                    .and_then(Value::as_str)
-                    .or_else(|| obj.get("tagline").and_then(Value::as_str))
-                    .or_else(|| obj.get("hook").and_then(Value::as_str))
-                    .or_else(|| obj.get("description").and_then(Value::as_str))
-                    .or_else(|| obj.get("reason").and_then(Value::as_str))
-                    .unwrap_or("");
-                push_candidate(&mut out, &mut seen, raw_title, raw_pos, limit);
-            }
-            _ => {}
-        }
-    }
-    out
+    Vec::new()
 }
 
 fn is_json_noise_line(line: &str) -> bool {
@@ -578,6 +842,7 @@ pub fn parse_title_candidates(raw: &str, max_count: usize) -> Vec<TitleCandidate
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     const GOLDEN_RAW: &str =
         include_str!("../../../packages/core/src/__tests__/golden/title-candidates-vectors.json");
@@ -685,5 +950,40 @@ mod tests {
         assert!(!is_safe_genre_id("a/b"));
         assert!(!is_safe_genre_id("a\\b"));
         assert!(!is_safe_genre_id("a\0b"));
+    }
+
+    #[test]
+    fn streaming_visitor_handles_malformed_field_types_and_aliases() {
+        // 验证流式 Visitor 对非字符串/嵌套/null/别名键/非数组字段的容忍度与旧 Value 版等价。
+        let raw = r#"{
+            "extra": {"nested": [1, true, null]},
+            "candidates": "not-an-array",
+            "titles": [
+                123,
+                null,
+                ["nested"],
+                {"title": 999, "name": "苍岚之镜", "positioning": null, "hook": "双界悬疑"},
+                {"title": "  星火\n燎原  ", "reason": "  “成长史诗”  "},
+                "孤舟渡海"
+            ]
+        }"#;
+        let got = parse_title_candidates(raw, 10);
+        assert_eq!(
+            got,
+            vec![
+                TitleCandidate {
+                    title: "苍岚之镜".to_string(),
+                    positioning: "双界悬疑".to_string(),
+                },
+                TitleCandidate {
+                    title: "星火 燎原".to_string(),
+                    positioning: "成长史诗".to_string(),
+                },
+                TitleCandidate {
+                    title: "孤舟渡海".to_string(),
+                    positioning: String::new(),
+                },
+            ]
+        );
     }
 }

@@ -1446,6 +1446,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
                 {mode === "book-create" && (
                   <div className="ml-auto">
                     <TitleCandidatesPopover
+                      key={activeSessionId ?? "draft"}
                       align="up"
                       initialPremise={input}
                       disabled={loading || !activeSessionId}
