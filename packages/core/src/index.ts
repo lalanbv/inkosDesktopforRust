@@ -397,6 +397,24 @@ export {
 } from "./utils/turn-rollback-restore.js";
 export { toPosixPath } from "./utils/posix-path.js";
 export {
+  STUDIO_PAGE_IDS,
+  PAGE_PROGRESS_FACETS,
+  MAX_PAGE_CHAPTER_NUMBER,
+  MAX_PAGE_ANCHOR_LINE,
+  StudioPageIdSchema,
+  PageProgressFacetSchema,
+  PageAnchorSchema,
+  PageProgressSummarySchema,
+  PageContextSchema,
+  normalizePageContext,
+  formatPageContextHeader,
+  type StudioPageId,
+  type PageProgressFacet,
+  type PageAnchor,
+  type PageProgressSummary,
+  type PageContext,
+} from "./utils/page-context.js";
+export {
   ActionSourceSchema,
   ActionPayloadSchema,
   CreateBookActionPayloadSchema,

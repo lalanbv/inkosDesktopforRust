@@ -153,7 +153,7 @@ export function App() {
   const chatSessionsMap = useChatStore((state) => state.sessions);
   const sessionIdsByBook = useChatStore((state) => state.sessionIdsByBook);
   // 书名同源数据：面包屑与「最近访问」标签共用（P3 活动栏重组时收敛为单一 store）。
-  const { data: booksData } = useApi<{ books: ReadonlyArray<{ id: string; title: string }> }>("/books");
+  const { data: booksData } = useApi<{ books: ReadonlyArray<{ id: string; title: string; chaptersWritten?: number }> }>("/books");
   // P3-5 状态栏的 daemon 运行点（与 Sidebar 同源）
   const { data: daemonData } = useApi<{ running: boolean }>("/daemon");
 
@@ -681,6 +681,7 @@ export function App() {
                 activeWorkId={view.workId}
                 workProfileId={view.profileId}
                 requestedSessionId={view.sessionId}
+                currentRoute={view}
                 mode="work"
                 nav={nav}
                 theme={theme}
@@ -692,6 +693,7 @@ export function App() {
           {isBookCreateChatRoute(view) && (
             <div className="absolute inset-0 flex min-w-0">
               <ChatPage
+                currentRoute={view}
                 mode="book-create"
                 nav={nav}
                 theme={theme}
@@ -703,6 +705,7 @@ export function App() {
           {view.page === "chat" && (
             <div className="absolute inset-0 flex min-w-0">
               <ChatPage
+                currentRoute={view}
                 mode="project-chat"
                 nav={nav}
                 theme={theme}
@@ -716,6 +719,8 @@ export function App() {
               <ChatPage
                 activeBookId={view.bookId}
                 requestedSessionId={view.sessionId}
+                currentRoute={view}
+                bookChaptersWritten={booksData?.books.find((b) => b.id === view.bookId)?.chaptersWritten}
                 mode="book"
                 nav={nav}
                 theme={theme}
@@ -852,6 +857,7 @@ export function App() {
             <div className="absolute inset-0 flex min-w-0">
               <ChatPage
                 activeBookId={view.projectId}
+                currentRoute={view}
                 mode="interactive-film-authoring"
                 nav={nav}
                 theme={theme}

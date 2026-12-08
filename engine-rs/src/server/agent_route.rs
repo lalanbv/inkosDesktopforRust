@@ -677,6 +677,19 @@ pub async fn post_agent(
             return api_error(StatusCode::BAD_REQUEST, "INVALID_SKILL_ID", message).into_response()
         }
     };
+    // R117（1816 号）：助手页面上下文闭集校验（零自由文本；缺省为 None，非法 400）。
+    let page_context =
+        match crate::utils::page_context::normalize_page_context(payload.get("pageContext")) {
+            Ok(ctx) => ctx,
+            Err(message) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_PAGE_CONTEXT",
+                    format!("Invalid pageContext: {message}"),
+                )
+                .into_response()
+            }
+        };
     // model：非文本模型（8 片段子串）→ 400 {error, response} 双语（TS
     // `isTextChatModelId` / `nonTextModelMessage`；空串跳过——TS falsy 语义）。
     if let Some(model) = payload.get("model").and_then(Value::as_str) {
@@ -1160,6 +1173,16 @@ pub async fn post_agent(
             background_task,
             language,
         ));
+    }
+    // R117（1816 号）：单行页面上下文抬头放在系统提示可变尾部（不动 R80 稳定前缀；
+    // 缺省时零触碰保逐字节回归；0GC 原位直写进 system_prompt）。
+    if let Some(ctx) = &page_context {
+        system_prompt.push_str("\n\n");
+        crate::utils::page_context::write_page_context_header(
+            &mut system_prompt,
+            ctx,
+            surface_language != "en",
+        );
     }
 
     struct RouterLoopChat<'a> {

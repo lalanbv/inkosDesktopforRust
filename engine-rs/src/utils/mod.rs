@@ -74,6 +74,7 @@ pub mod memory_retrieval;
 pub mod mutation_kind;
 pub mod narrative_control;
 pub mod outline_paths;
+pub mod page_context;
 pub mod path;
 pub mod planning_materials;
 pub mod pov_filter;

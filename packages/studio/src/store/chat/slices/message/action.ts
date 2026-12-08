@@ -691,6 +691,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
           requestedSkills,
           disabledSkills,
           attachments,
+          ...(options?.pageContext ? { pageContext: options.pageContext } : {}),
           sessionId,
           clientRequestId: sourceRequestId,
           model: get().selectedModel ?? undefined,

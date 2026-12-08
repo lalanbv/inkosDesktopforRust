@@ -40,7 +40,10 @@
     "impact/compute_impact_analysis_polish": 15148,
     "title_candidates/escape_clean_zero_alloc": 40.54,
     "title_candidates/parse_json_10": 2033.47,
-    "title_candidates/parse_line_fallback_10": 3167.29
+    "title_candidates/parse_line_fallback_10": 3167.29,
+    "page_context/normalize_json_zero_alloc": 211.75,
+    "page_context/write_header_zero_alloc": 84.55,
+    "page_context/format_header_zh": 96.73
   },
   "annotation/annotation_locate_view_30x50k": 414
 }

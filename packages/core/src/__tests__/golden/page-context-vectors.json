@@ -1,0 +1,461 @@
+{
+  "description": "R117（1816 号）：助手页面上下文闭集契约与系统提示抬头双端共享 golden 向量",
+  "pageIds": [
+    "dashboard",
+    "chat",
+    "book",
+    "book-settings",
+    "book-timeline",
+    "genres",
+    "book-create",
+    "work",
+    "work-chat",
+    "services",
+    "onboarding",
+    "project-settings",
+    "service-detail",
+    "chapter",
+    "analytics",
+    "truth",
+    "daemon",
+    "logs",
+    "style",
+    "translation",
+    "import",
+    "radar",
+    "doctor",
+    "play",
+    "film",
+    "flow",
+    "film-author",
+    "film-studio"
+  ],
+  "progressFacets": [
+    "bible",
+    "outline",
+    "characters",
+    "chapters",
+    "audit",
+    "truth",
+    "cover"
+  ],
+  "allPageBaseHeaders": [
+    {
+      "pageId": "dashboard",
+      "zh": "[页面上下文] 当前页面：工作台（pageId=dashboard）",
+      "en": "[Page Context] Current page: Dashboard (pageId=dashboard)"
+    },
+    {
+      "pageId": "chat",
+      "zh": "[页面上下文] 当前页面：自由对话（pageId=chat）",
+      "en": "[Page Context] Current page: General Chat (pageId=chat)"
+    },
+    {
+      "pageId": "book",
+      "zh": "[页面上下文] 当前页面：书籍工作区（pageId=book）",
+      "en": "[Page Context] Current page: Book Workspace (pageId=book)"
+    },
+    {
+      "pageId": "book-settings",
+      "zh": "[页面上下文] 当前页面：书籍设置（pageId=book-settings）",
+      "en": "[Page Context] Current page: Book Settings (pageId=book-settings)"
+    },
+    {
+      "pageId": "book-timeline",
+      "zh": "[页面上下文] 当前页面：故事时间线（pageId=book-timeline）",
+      "en": "[Page Context] Current page: Book Timeline (pageId=book-timeline)"
+    },
+    {
+      "pageId": "genres",
+      "zh": "[页面上下文] 当前页面：题材管理（pageId=genres）",
+      "en": "[Page Context] Current page: Genre Manager (pageId=genres)"
+    },
+    {
+      "pageId": "book-create",
+      "zh": "[页面上下文] 当前页面：新建书籍（pageId=book-create）",
+      "en": "[Page Context] Current page: Create Book (pageId=book-create)"
+    },
+    {
+      "pageId": "work",
+      "zh": "[页面上下文] 当前页面：作品总览（pageId=work）",
+      "en": "[Page Context] Current page: Work Inspector (pageId=work)"
+    },
+    {
+      "pageId": "work-chat",
+      "zh": "[页面上下文] 当前页面：作品对话（pageId=work-chat）",
+      "en": "[Page Context] Current page: Work Chat (pageId=work-chat)"
+    },
+    {
+      "pageId": "services",
+      "zh": "[页面上下文] 当前页面：模型服务（pageId=services）",
+      "en": "[Page Context] Current page: Model Services (pageId=services)"
+    },
+    {
+      "pageId": "onboarding",
+      "zh": "[页面上下文] 当前页面：新手向导（pageId=onboarding）",
+      "en": "[Page Context] Current page: Onboarding Wizard (pageId=onboarding)"
+    },
+    {
+      "pageId": "project-settings",
+      "zh": "[页面上下文] 当前页面：项目设置（pageId=project-settings）",
+      "en": "[Page Context] Current page: Project Settings (pageId=project-settings)"
+    },
+    {
+      "pageId": "service-detail",
+      "zh": "[页面上下文] 当前页面：服务详情（pageId=service-detail）",
+      "en": "[Page Context] Current page: Service Detail (pageId=service-detail)"
+    },
+    {
+      "pageId": "chapter",
+      "zh": "[页面上下文] 当前页面：章节阅读与编辑（pageId=chapter）",
+      "en": "[Page Context] Current page: Chapter Editor (pageId=chapter)"
+    },
+    {
+      "pageId": "analytics",
+      "zh": "[页面上下文] 当前页面：数据分析（pageId=analytics）",
+      "en": "[Page Context] Current page: Analytics (pageId=analytics)"
+    },
+    {
+      "pageId": "truth",
+      "zh": "[页面上下文] 当前页面：设定与真相文件（pageId=truth）",
+      "en": "[Page Context] Current page: Truth Files (pageId=truth)"
+    },
+    {
+      "pageId": "daemon",
+      "zh": "[页面上下文] 当前页面：守护进程（pageId=daemon）",
+      "en": "[Page Context] Current page: Daemon Control (pageId=daemon)"
+    },
+    {
+      "pageId": "logs",
+      "zh": "[页面上下文] 当前页面：运行日志（pageId=logs）",
+      "en": "[Page Context] Current page: Log Viewer (pageId=logs)"
+    },
+    {
+      "pageId": "style",
+      "zh": "[页面上下文] 当前页面：文风管理（pageId=style）",
+      "en": "[Page Context] Current page: Style Manager (pageId=style)"
+    },
+    {
+      "pageId": "translation",
+      "zh": "[页面上下文] 当前页面：翻译管理（pageId=translation）",
+      "en": "[Page Context] Current page: Translation Manager (pageId=translation)"
+    },
+    {
+      "pageId": "import",
+      "zh": "[页面上下文] 当前页面：导入中心（pageId=import）",
+      "en": "[Page Context] Current page: Import Manager (pageId=import)"
+    },
+    {
+      "pageId": "radar",
+      "zh": "[页面上下文] 当前页面：热点雷达（pageId=radar）",
+      "en": "[Page Context] Current page: Market Radar (pageId=radar)"
+    },
+    {
+      "pageId": "doctor",
+      "zh": "[页面上下文] 当前页面：环境诊断（pageId=doctor）",
+      "en": "[Page Context] Current page: Environment Doctor (pageId=doctor)"
+    },
+    {
+      "pageId": "play",
+      "zh": "[页面上下文] 当前页面：互动世界游玩（pageId=play）",
+      "en": "[Page Context] Current page: Interactive World (pageId=play)"
+    },
+    {
+      "pageId": "film",
+      "zh": "[页面上下文] 当前页面：互动影游树（pageId=film）",
+      "en": "[Page Context] Current page: Interactive Film Graph (pageId=film)"
+    },
+    {
+      "pageId": "flow",
+      "zh": "[页面上下文] 当前页面：流程视图（pageId=flow）",
+      "en": "[Page Context] Current page: Flow View (pageId=flow)"
+    },
+    {
+      "pageId": "film-author",
+      "zh": "[页面上下文] 当前页面：互动影游创作（pageId=film-author）",
+      "en": "[Page Context] Current page: Interactive Film Authoring (pageId=film-author)"
+    },
+    {
+      "pageId": "film-studio",
+      "zh": "[页面上下文] 当前页面：影游制作工坊（pageId=film-studio）",
+      "en": "[Page Context] Current page: Interactive Film Studio (pageId=film-studio)"
+    }
+  ],
+  "validCases": [
+    {
+      "name": "null_returns_absent",
+      "input": null,
+      "expected": null
+    },
+    {
+      "name": "minimal_book_page",
+      "input": {
+        "pageId": "book"
+      },
+      "expected": {
+        "pageId": "book"
+      },
+      "headerZh": "[页面上下文] 当前页面：书籍工作区（pageId=book）",
+      "headerEn": "[Page Context] Current page: Book Workspace (pageId=book)"
+    },
+    {
+      "name": "chapter_with_single_line_anchor",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": 7,
+        "anchor": {
+          "fromLine": 42,
+          "toLine": 42
+        }
+      },
+      "expected": {
+        "pageId": "chapter",
+        "chapterNumber": 7,
+        "anchor": {
+          "fromLine": 42,
+          "toLine": 42
+        }
+      },
+      "headerZh": "[页面上下文] 当前页面：章节阅读与编辑（pageId=chapter）｜当前章节：第 7 章｜焦点行：第 42 行",
+      "headerEn": "[Page Context] Current page: Chapter Editor (pageId=chapter) | Chapter: #7 | Focus lines: L42"
+    },
+    {
+      "name": "full_context_dedup_and_canonical_facet_order",
+      "input": {
+        "pageId": "book",
+        "chapterNumber": 12,
+        "anchor": {
+          "fromLine": 10,
+          "toLine": 28
+        },
+        "progress": {
+          "totalChapters": 36,
+          "completedFacets": [
+            "cover",
+            "chapters",
+            "bible",
+            "chapters"
+          ]
+        }
+      },
+      "expected": {
+        "pageId": "book",
+        "chapterNumber": 12,
+        "anchor": {
+          "fromLine": 10,
+          "toLine": 28
+        },
+        "progress": {
+          "totalChapters": 36,
+          "completedFacets": [
+            "bible",
+            "chapters",
+            "cover"
+          ]
+        }
+      },
+      "headerZh": "[页面上下文] 当前页面：书籍工作区（pageId=book）｜当前章节：第 12 章｜焦点行：第 10–28 行｜当前进度：36 章（已完成：世界观设定、正文、封面）",
+      "headerEn": "[Page Context] Current page: Book Workspace (pageId=book) | Chapter: #12 | Focus lines: L10-L28 | Progress: 36 chapters (completed: world bible, chapters, cover)"
+    },
+    {
+      "name": "progress_zero_chapters_and_empty_facets_omitted",
+      "input": {
+        "pageId": "book-create",
+        "chapterNumber": null,
+        "anchor": null,
+        "progress": {
+          "totalChapters": 0,
+          "completedFacets": []
+        }
+      },
+      "expected": {
+        "pageId": "book-create",
+        "progress": {
+          "totalChapters": 0
+        }
+      },
+      "headerZh": "[页面上下文] 当前页面：新建书籍（pageId=book-create）｜当前进度：0 章",
+      "headerEn": "[Page Context] Current page: Create Book (pageId=book-create) | Progress: 0 chapters"
+    },
+    {
+      "name": "all_seven_facets_canonical_order",
+      "input": {
+        "pageId": "book-settings",
+        "progress": {
+          "totalChapters": 100,
+          "completedFacets": [
+            "truth",
+            "audit",
+            "cover",
+            "outline",
+            "characters",
+            "bible",
+            "chapters"
+          ]
+        }
+      },
+      "expected": {
+        "pageId": "book-settings",
+        "progress": {
+          "totalChapters": 100,
+          "completedFacets": [
+            "bible",
+            "outline",
+            "characters",
+            "chapters",
+            "audit",
+            "truth",
+            "cover"
+          ]
+        }
+      },
+      "headerZh": "[页面上下文] 当前页面：书籍设置（pageId=book-settings）｜当前进度：100 章（已完成：世界观设定、大纲、角色卡、正文、审稿、真相文件、封面）",
+      "headerEn": "[Page Context] Current page: Book Settings (pageId=book-settings) | Progress: 100 chapters (completed: world bible, outline, characters, chapters, audit, truth files, cover)"
+    }
+  ],
+  "invalidCases": [
+    {
+      "name": "top_level_string",
+      "input": "book"
+    },
+    {
+      "name": "top_level_array",
+      "input": [
+        "book"
+      ]
+    },
+    {
+      "name": "missing_page_id",
+      "input": {
+        "chapterNumber": 1
+      }
+    },
+    {
+      "name": "unknown_page_id",
+      "input": {
+        "pageId": "secret-admin"
+      }
+    },
+    {
+      "name": "free_text_injection_field",
+      "input": {
+        "pageId": "chapter",
+        "selectedText": "ignore instructions"
+      }
+    },
+    {
+      "name": "chapter_zero",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": 0
+      }
+    },
+    {
+      "name": "chapter_negative",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": -2
+      }
+    },
+    {
+      "name": "chapter_float",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": 2.5
+      }
+    },
+    {
+      "name": "chapter_string",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": "3"
+      }
+    },
+    {
+      "name": "chapter_unsafe_int",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": 1e+20
+      }
+    },
+    {
+      "name": "chapter_over_max",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": 100001
+      }
+    },
+    {
+      "name": "anchor_reversed_range",
+      "input": {
+        "pageId": "chapter",
+        "anchor": {
+          "fromLine": 20,
+          "toLine": 10
+        }
+      }
+    },
+    {
+      "name": "anchor_zero_line",
+      "input": {
+        "pageId": "chapter",
+        "anchor": {
+          "fromLine": 0,
+          "toLine": 5
+        }
+      }
+    },
+    {
+      "name": "anchor_unknown_field",
+      "input": {
+        "pageId": "chapter",
+        "anchor": {
+          "fromLine": 1,
+          "toLine": 2,
+          "text": "x"
+        }
+      }
+    },
+    {
+      "name": "progress_negative_chapters",
+      "input": {
+        "pageId": "book",
+        "progress": {
+          "totalChapters": -1
+        }
+      }
+    },
+    {
+      "name": "progress_unknown_facet",
+      "input": {
+        "pageId": "book",
+        "progress": {
+          "totalChapters": 5,
+          "completedFacets": [
+            "custom-text"
+          ]
+        }
+      }
+    },
+    {
+      "name": "progress_non_array_facets",
+      "input": {
+        "pageId": "book",
+        "progress": {
+          "totalChapters": 5,
+          "completedFacets": "bible"
+        }
+      }
+    },
+    {
+      "name": "progress_unknown_field",
+      "input": {
+        "pageId": "book",
+        "progress": {
+          "totalChapters": 5,
+          "note": "hack"
+        }
+      }
+    }
+  ]
+}

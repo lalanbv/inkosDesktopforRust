@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
+import type { HashRoute } from "../hooks/use-hash-route";
 import type { TFunction } from "../hooks/use-i18n";
+import { buildStudioPageContext, deriveBookProgressSummary, resolveChatModePageId } from "../lib/page-context";
 import { useI18n } from "../hooks/use-i18n";
 import type { SSEMessage } from "../hooks/use-sse";
 import type { SessionResponse } from "../store/chat/types";
@@ -95,6 +97,8 @@ export interface ChatPageProps {
   readonly activeWorkId?: string;
   readonly workProfileId?: string;
   readonly requestedSessionId?:string;
+  readonly currentRoute?: HashRoute;
+  readonly bookChaptersWritten?: number;
   readonly mode?: "book" | "work" | "book-create" | "project-chat" | "interactive-film-authoring";
   readonly nav: Nav;
   readonly theme: Theme;
@@ -325,7 +329,7 @@ function SkillPickerPanel({
 
 // -- Component --
 
-export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedSessionId, mode = activeBookId ? "book" : "book-create", nav, theme, t, sse }: ChatPageProps) {
+export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedSessionId, currentRoute, bookChaptersWritten, mode = activeBookId ? "book" : "book-create", nav, theme, t, sse }: ChatPageProps) {
   // 消息级打字机（162 号备案 → 166 号补齐）：专注模式下点击消息聚焦、其余降暗
   // ——与 ChapterReader 段落级同款语义（.focus-mode 全局环境层 + .typewriter-dim）。
   const focusMode = usePreferencesStore((state) => state.focusMode);
@@ -334,6 +338,24 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
   const messages = useChatStore(chatSelectors.activeMessages);
   const activeSession = useChatStore(chatSelectors.activeSession);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
+  const artifactChapter = useChatStore((s) => s.artifactChapter);
+  const bookSummary = useChatStore((s) => s.bookSummary);
+  const currentPageContext = useMemo(
+    () =>
+      buildStudioPageContext({
+        route: currentRoute,
+        fallbackPageId: resolveChatModePageId(mode),
+        focusedChapterNumber: activeBookId ? artifactChapter : null,
+        progress: activeBookId
+          ? deriveBookProgressSummary({
+              chaptersWritten: bookChaptersWritten,
+              hasBible: Boolean(bookSummary?.world?.trim()),
+              hasCharacters: Boolean(bookSummary?.cast?.trim()),
+            })
+          : undefined,
+      }),
+    [currentRoute, mode, activeBookId, artifactChapter, bookChaptersWritten, bookSummary],
+  );
   // 切会话时复位打字机聚焦——索引跨会话无意义，残留会把新会话消息无端降暗。
   useEffect(() => {
     setActiveMessage(null);
@@ -817,6 +839,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
       actionSource: "free-text",
       requestedSkills,
       attachments,
+      pageContext: currentPageContext,
     });
     setAttachedFiles([]);
     setAttachmentError(null);
@@ -851,6 +874,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
       workId: activeSession?.workId ?? undefined,
       actionSource: "quick-action",
       requestedIntent,
+      pageContext: currentPageContext,
     });
   };
 
@@ -881,6 +905,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
         requestedIntent: details.action,
         actionPayload: details.actionPayload,
         requestedSkills: details.requestedSkills,
+        pageContext: currentPageContext,
       });
       return;
     }
@@ -893,6 +918,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
       requestedIntent: details.action,
       actionPayload: details.actionPayload,
       requestedSkills: details.requestedSkills,
+      pageContext: currentPageContext,
     });
   };
 
@@ -907,6 +933,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
       activeBookId,
       sessionKind: currentSessionKind,
       actionSource: "button",
+      pageContext: currentPageContext,
     });
   };
 
@@ -920,6 +947,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
         activeBookId,
         sessionKind: "book",
         actionSource: "button",
+        pageContext: currentPageContext,
       },
     );
   };
@@ -934,6 +962,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
         activeBookId,
         sessionKind: "book",
         actionSource: "button",
+        pageContext: currentPageContext,
       },
     );
   };
@@ -1225,6 +1254,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
               void sendMessage(activeSessionId, action, {
                 activeBookId, sessionKind: currentSessionKind, actionSource: "button",
                 actionPayload: { playChoice: { renderId: playChoiceSet.key, index } },
+                pageContext: currentPageContext,
               });
             }}
           />

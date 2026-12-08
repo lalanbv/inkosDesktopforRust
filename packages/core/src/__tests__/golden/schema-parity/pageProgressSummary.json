@@ -1,0 +1,65 @@
+{
+  "columns": {
+    "always": [
+      "totalChapters"
+    ],
+    "conditional": [
+      "completedFacets"
+    ],
+    "never": []
+  },
+  "jsonSchema": {
+    "$defs": {
+      "PageProgressFacet": {
+        "description": "进度摘要中的已完成面闭集（7 项）。",
+        "enum": [
+          "bible",
+          "outline",
+          "characters",
+          "chapters",
+          "audit",
+          "truth",
+          "cover"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "可选进度摘要（v19 §4 增补：总章数 + 已完成面闭集）。",
+    "properties": {
+      "completedFacets": {
+        "items": {
+          "$ref": "#/$defs/PageProgressFacet"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "totalChapters": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "totalChapters"
+    ],
+    "title": "PageProgressSummary",
+    "type": "object"
+  },
+  "name": "pageProgressSummary",
+  "nullableKeys": [
+    "completedFacets"
+  ],
+  "probeMaximalKeys": [
+    "completedFacets",
+    "totalChapters"
+  ],
+  "probeMinimalKeys": [
+    "totalChapters"
+  ],
+  "rustType": "inkos_engine::utils::page_context::PageProgressSummary",
+  "unknownKeys": "deny"
+}

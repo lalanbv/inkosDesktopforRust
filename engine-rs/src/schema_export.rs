@@ -606,6 +606,55 @@ fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
     (minimal, maximal)
 }
 
+fn probe_page_anchor() -> (
+    crate::utils::page_context::PageAnchor,
+    crate::utils::page_context::PageAnchor,
+) {
+    let sample = crate::utils::page_context::PageAnchor {
+        from_line: 1,
+        to_line: 1,
+    };
+    (sample, sample)
+}
+
+fn probe_page_progress_summary() -> (
+    crate::utils::page_context::PageProgressSummary,
+    crate::utils::page_context::PageProgressSummary,
+) {
+    let minimal = crate::utils::page_context::PageProgressSummary {
+        total_chapters: 0,
+        completed_facets: None,
+    };
+    let maximal = crate::utils::page_context::PageProgressSummary {
+        total_chapters: 1,
+        completed_facets: Some(crate::utils::page_context::CompletedFacets::from_slice(&[
+            crate::utils::page_context::PageProgressFacet::Bible,
+        ])),
+    };
+    (minimal, maximal)
+}
+
+fn probe_page_context() -> (
+    crate::utils::page_context::PageContext,
+    crate::utils::page_context::PageContext,
+) {
+    let minimal = crate::utils::page_context::PageContext {
+        page_id: crate::utils::page_context::StudioPageId::Book,
+        chapter_number: None,
+        anchor: None,
+        progress: None,
+    };
+    let (_, anchor_max) = probe_page_anchor();
+    let (_, progress_max) = probe_page_progress_summary();
+    let maximal = crate::utils::page_context::PageContext {
+        page_id: crate::utils::page_context::StudioPageId::Chapter,
+        chapter_number: Some(1),
+        anchor: Some(anchor_max),
+        progress: Some(progress_max),
+    };
+    (minimal, maximal)
+}
+
 /// 登记表（配对名 ↔ Rust 类型；**新增配对必须在此登记，未登记=TS 侧红**）。
 /// 首批=1704 手工表七 schema（迁移一致性验收对象）；批二=bookRules/
 /// bookConfig/projectConfig/llmConfig 四对（无手工表——交叉规则+快照守卫）。
@@ -624,6 +673,9 @@ pub fn registry() -> Vec<SchemaParityEntry> {
     let (obs_min, obs_max) = probe_observation();
     let (psp_min, psp_max) = probe_pending_state_projection();
     let (cls_min, cls_max) = probe_chapter_length_spec();
+    let (pa_min, pa_max) = probe_page_anchor();
+    let (pps_min, pps_max) = probe_page_progress_summary();
+    let (pctx_min, pctx_max) = probe_page_context();
     vec![
         entry::<StateManifest>(
             "manifest",
@@ -716,6 +768,25 @@ pub fn registry() -> Vec<SchemaParityEntry> {
             "inkos_engine::models::chapter::ChapterLengthSpec",
             &cls_min,
             &cls_max,
+        ),
+        // R117/1816 号：助手页面上下文闭集契约三对（deny_unknown_fields ↔ zod strict，零豁免）。
+        entry::<crate::utils::page_context::PageAnchor>(
+            "pageAnchor",
+            "inkos_engine::utils::page_context::PageAnchor",
+            &pa_min,
+            &pa_max,
+        ),
+        entry::<crate::utils::page_context::PageProgressSummary>(
+            "pageProgressSummary",
+            "inkos_engine::utils::page_context::PageProgressSummary",
+            &pps_min,
+            &pps_max,
+        ),
+        entry::<crate::utils::page_context::PageContext>(
+            "pageContext",
+            "inkos_engine::utils::page_context::PageContext",
+            &pctx_min,
+            &pctx_max,
         ),
     ]
 }

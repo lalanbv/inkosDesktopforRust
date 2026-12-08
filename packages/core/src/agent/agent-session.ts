@@ -60,6 +60,7 @@ import type { PlayMode, SessionKind } from "../interaction/session.js";
 import type { BookSession } from "../interaction/session.js";
 import { transitionSessionToWork } from "../interaction/book-session-store.js";
 import { samePlayChoice, type ActionPayload, type ActionSource, type RequestedIntent } from "../interaction/action-envelope.js";
+import { formatPageContextHeader, type PageContext } from "../utils/page-context.js";
 import type { ContextCompressionCallback } from "../models/context-compression.js";
 import { TokenMeter, type TokenMeterSnapshot } from "../utils/token-meter.js";
 import {
@@ -202,6 +203,12 @@ export interface AgentSessionConfig {
    */
   backgroundTaskContext?: string;
   /**
+   * R117（1816 号）：用户当前所处的闭集页面上下文（零自由文本）。
+   * 仅作为单行抬头追加到 systemPrompt 可变尾部，不动 R80 稳定前缀；
+   * 变化时淘汰缓存 Agent 以确保新抬头立即生效。
+   */
+  pageContext?: PageContext;
+  /**
    * Remove book/artifact-mutating production tools from this turn's tool table
    * (a confirmed production task is already running in this session, so a
    * parallel chat turn must not mutate the same book concurrently). Read-style
@@ -334,6 +341,7 @@ interface CachedAgent {
   temperature: number | undefined;
   allowSystemFileRead: boolean;
   backgroundTaskContext: string | undefined;
+  pageContextHeader: string | undefined;
   suppressProductionTools: boolean;
   currentAttachmentPaths: string[];
   /** 见 `latestCommittedSeq`：active 链上最后提交 seq，即缓存有效性指纹。 */
@@ -1232,6 +1240,9 @@ async function runAgentSessionUnlocked(
   const requestedModelIdentity = `${agentModelIdentity(model)}|stream:${config.stream ?? true}|proxy:${config.proxyUrl ?? ""}`;
   const allowSystemFileRead = config.allowSystemFileRead ?? envFlagEnabled(process.env.INKOS_AGENT_ALLOW_SYSTEM_READ, false);
   const suppressProductionTools = config.suppressProductionTools ?? false;
+  const pageContextHeader = config.pageContext
+    ? formatPageContextHeader(config.pageContext, language)
+    : undefined;
   const profiles = createBuiltInWorkProfileRegistry(projectRoot);
   const surfaceBinding = resolveSessionHarnessBinding({ sessionKind, bookId, sessionId });
   const workId = config.workId === undefined
@@ -1284,6 +1295,7 @@ async function runAgentSessionUnlocked(
     const readPermissionChanged = cached.allowSystemFileRead !== allowSystemFileRead;
     const playWorldChanged = cached.playWorldExists !== playWorldExists;
     const backgroundTaskContextChanged = cached.backgroundTaskContext !== config.backgroundTaskContext;
+    const pageContextChanged = cached.pageContextHeader !== pageContextHeader;
     const suppressProductionToolsChanged = cached.suppressProductionTools !== suppressProductionTools;
     const transcriptChanged = cached.lastCommittedSeq !== currentCommittedSeq;
 
@@ -1303,6 +1315,7 @@ async function runAgentSessionUnlocked(
       readPermissionChanged ||
       playWorldChanged ||
       backgroundTaskContextChanged ||
+      pageContextChanged ||
       suppressProductionToolsChanged ||
       transcriptChanged
     ) {
@@ -1486,7 +1499,12 @@ async function runAgentSessionUnlocked(
       toolExecution: 'sequential',
       initialState: {
         model,
-        systemPrompt: [baseSystemPrompt, TURN_COMPLETION_GUIDANCE, config.backgroundTaskContext]
+        systemPrompt: [
+          baseSystemPrompt,
+          TURN_COMPLETION_GUIDANCE,
+          config.backgroundTaskContext,
+          pageContextHeader,
+        ]
           .filter(Boolean)
           .join("\n\n"),
         tools: [...visibleTools,createDeliveryRequirementsTool({root:projectRoot,
@@ -1621,6 +1639,7 @@ async function runAgentSessionUnlocked(
       modelRounds: 0,
       allowSystemFileRead,
       backgroundTaskContext: config.backgroundTaskContext,
+      pageContextHeader,
       suppressProductionTools,
       currentAttachmentPaths: (config.attachments ?? [])
         .map((attachment) => attachment.storedPath?.trim())

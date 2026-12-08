@@ -1,4 +1,5 @@
 import type { ActionPayload, ActionSource, PlayMode, RequestedIntent, SessionKind } from "@actalk/inkos-core";
+import type { PageContext } from "@actalk/inkos-core/utils/page-context";
 import type { TaskProgressSnapshot } from "../../lib/task-progress.js";
 
 // -- Data types --
@@ -218,6 +219,7 @@ export interface SendMessageOptions {
   readonly disabledSkills?: ReadonlyArray<string>;
   readonly attachments?: ReadonlyArray<ChatAttachmentPayload>;
   readonly playMode?: PlayMode;
+  readonly pageContext?: PageContext;
   /** 2.0 work 绑定（work-chat 模式发送；fork 引擎忽略）。 */
   readonly workId?: string;
   readonly profileId?: string;

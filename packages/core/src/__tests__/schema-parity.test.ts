@@ -45,6 +45,13 @@ import { ObservationSchema } from "../models/observation.js";
 import { BookConfigSchema } from "../models/book.js";
 import { LLMConfigSchema, ProjectConfigSchema } from "../models/project.js";
 import {
+  PAGE_PROGRESS_FACETS,
+  PageAnchorSchema,
+  PageContextSchema,
+  PageProgressSummarySchema,
+  STUDIO_PAGE_IDS,
+} from "../utils/page-context.js";
+import {
   ChapterSummariesStateSchema,
   ChapterSummaryRowSchema,
   CurrentStateFactSchema,
@@ -90,6 +97,10 @@ const PAIRINGS: Record<string, ZodTypeAny> = {
   // 包装输出 anyOf（properties 空），配对面要求顶层 object 形态。
   pendingStateProjection: PendingStateProjectionSchema,
   chapterLengthSpec: LengthSpecSchema,
+  // R117/1816 号：助手页面上下文闭集契约三对（deny_unknown_fields ↔ zod strict，零豁免）。
+  pageAnchor: PageAnchorSchema,
+  pageProgressSummary: PageProgressSummarySchema,
+  pageContext: PageContextSchema,
 };
 
 type Columns = { always: string[]; conditional: string[]; never: string[] };
@@ -285,4 +296,13 @@ describe("R68 schema parity（跨语言键面机械对拍）", () => {
       });
     });
   }
+
+  it("R117 枚举值 parity：Rust StudioPageId(28) 与 PageProgressFacet(7) 枚举与 TS 逐项一致", () => {
+    const pageContextEnv = envelopes.find((e) => e.name === "pageContext")!;
+    const defs = (pageContextEnv.rust.jsonSchema as {
+      $defs?: Record<string, { enum?: string[] }>;
+    }).$defs;
+    expect(defs?.StudioPageId?.enum).toEqual([...STUDIO_PAGE_IDS]);
+    expect(defs?.PageProgressFacet?.enum).toEqual([...PAGE_PROGRESS_FACETS]);
+  });
 });

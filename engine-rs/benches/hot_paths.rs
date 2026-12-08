@@ -19,6 +19,10 @@ use inkos_engine::utils::impact_analysis::{
     ImpactSummaryRow,
 };
 use inkos_engine::utils::language::WritingLanguage;
+use inkos_engine::utils::page_context::{
+    format_page_context_header, normalize_page_context_json, write_page_context_header,
+    CompletedFacets, PageAnchor, PageContext, PageProgressFacet, PageProgressSummary, StudioPageId,
+};
 use inkos_engine::utils::title_candidates::{escape_for_prompt, parse_title_candidates};
 use serde_json::json;
 use std::sync::Arc;
@@ -1040,6 +1044,12 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     ("title_candidates/escape_clean_zero_alloc", 0), //            0  **应当零分配**
     ("title_candidates/parse_json_10", 40),          //            34  纯 CPU：流式 Visitor
     ("title_candidates/parse_line_fallback_10", 42), //            35  纯 CPU：逐行回退
+    // R117/1816 号 0GC：助手页面上下文闭集校验与系统提示可变尾部直写——
+    // 全栈 Copy 结构体 + 1 字节位图 CompletedFacets：流式 JSON 解析与复缓冲直写均 0 allocs，
+    // 便捷分配版单次预估容量分配 1 alloc。
+    ("page_context/normalize_json_zero_alloc", 0), //              0  **应当零分配**
+    ("page_context/write_header_zero_alloc", 0),   //              0  **应当零分配**
+    ("page_context/format_header_zh", 1),          //              1  单次预估容量分配
 ];
 
 /// 工作负载跑 5 次取最小分配（次数，字节数）。
@@ -1682,6 +1692,69 @@ fn bench_title_candidates(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_page_context(c: &mut Criterion) {
+    let mut group = c.benchmark_group("page_context");
+    group.sample_size(40);
+
+    let full_json = r#"{"pageId":"book","chapterNumber":12,"anchor":{"fromLine":10,"toLine":28},"progress":{"totalChapters":36,"completedFacets":["cover","chapters","bible","outline","characters","audit","truth","chapters"]}}"#;
+    let parsed = normalize_page_context_json(full_json)
+        .expect("page_context bench fixture must parse")
+        .expect("page_context bench fixture must be Some");
+    assert_eq!(parsed.page_id, StudioPageId::Book);
+    assert_eq!(parsed.chapter_number, Some(12));
+    assert_eq!(
+        parsed
+            .progress
+            .and_then(|p| p.completed_facets)
+            .map(CompletedFacets::len),
+        Some(7)
+    );
+
+    group.bench_function("normalize_json_zero_alloc", |b| {
+        iter_budgeted(b, "page_context/normalize_json_zero_alloc", || {
+            std::hint::black_box(
+                normalize_page_context_json(std::hint::black_box(full_json)).unwrap(),
+            )
+        })
+    });
+
+    let ctx = PageContext {
+        page_id: StudioPageId::Chapter,
+        chapter_number: Some(12),
+        anchor: Some(PageAnchor {
+            from_line: 10,
+            to_line: 28,
+        }),
+        progress: Some(PageProgressSummary {
+            total_chapters: 36,
+            completed_facets: Some(CompletedFacets::from_slice(&[
+                PageProgressFacet::Bible,
+                PageProgressFacet::Outline,
+                PageProgressFacet::Chapters,
+                PageProgressFacet::Cover,
+            ])),
+        }),
+    };
+    let mut reusable_buf = String::with_capacity(512);
+    write_page_context_header(&mut reusable_buf, &ctx, true);
+    assert!(reusable_buf.contains("pageId=chapter"));
+    group.bench_function("write_header_zero_alloc", |b| {
+        iter_budgeted(b, "page_context/write_header_zero_alloc", || {
+            reusable_buf.clear();
+            write_page_context_header(&mut reusable_buf, std::hint::black_box(&ctx), true);
+            std::hint::black_box(reusable_buf.len())
+        })
+    });
+
+    group.bench_function("format_header_zh", |b| {
+        iter_budgeted(b, "page_context/format_header_zh", || {
+            std::hint::black_box(format_page_context_header(std::hint::black_box(&ctx), true))
+        })
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_sensitive_words,
@@ -1698,6 +1771,7 @@ criterion_group!(
     bench_task_progress,
     bench_annotation_locate,
     bench_impact_analysis,
-    bench_title_candidates
+    bench_title_candidates,
+    bench_page_context
 );
 criterion_main!(benches);

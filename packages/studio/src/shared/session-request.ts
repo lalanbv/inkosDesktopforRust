@@ -1,4 +1,5 @@
 import type { ActionPayload, ActionSource, AgentSessionConfig, AgentSessionResult, PlayMode, RequestedIntent, SessionKind, WorkManifest } from "@actalk/inkos-core";
+import type { PageContext } from "@actalk/inkos-core/utils/page-context";
 export type StudioCompletionStatus = NonNullable<AgentSessionResult["completion"]>["status"];
 
 export interface ChatAttachmentPayload {
@@ -22,6 +23,7 @@ export interface SendMessageOptions {
   readonly disabledSkills?: ReadonlyArray<string>;
   readonly attachments?: ReadonlyArray<ChatAttachmentPayload>;
   readonly playMode?: PlayMode;
+  readonly pageContext?: PageContext;
 }
 
 export interface FailedSendRecord {

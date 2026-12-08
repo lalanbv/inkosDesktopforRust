@@ -93,6 +93,10 @@
       "types": "./dist/utils/title-candidates.d.ts",
       "import": "./dist/utils/title-candidates.js"
     },
+    "./utils/page-context": {
+      "types": "./dist/utils/page-context.d.ts",
+      "import": "./dist/utils/page-context.js"
+    },
     "./utils/chinese-text": {
       "types": "./dist/utils/chinese-text.d.ts",
       "import": "./dist/utils/chinese-text.js"

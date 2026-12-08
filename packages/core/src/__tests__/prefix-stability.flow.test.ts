@@ -131,3 +131,73 @@ it("同一会话连续两轮 + 新会话（写/审/改链语义）的 system 段
     await upstream.close();
   }
 }, 20000);
+
+it("R117 pageContext 仅追加在 system 可变尾部、不动 R80 稳定前缀，切页自动更新且缺省零回归", async () => {
+  const root = await mkdtemp(join(tmpdir(), "inkos-page-context-prefix-"));
+  roots.push(root);
+  const upstream = await spawnRecordingUpstream();
+  const baseConfig = {
+    projectRoot: root,
+    sessionId: "r117-page-ctx",
+    bookId: null,
+    workId: null,
+    profileId: "workspace-default",
+    sessionKind: "chat" as const,
+    language: "en" as const,
+    model: upstream.model,
+    apiKey: TEST_KEY,
+    stream: false,
+    pipeline: {} as never,
+  };
+  try {
+    // 第 1 轮：无 pageContext 基准
+    const r0 = await runAgentSession(baseConfig, "Baseline question.");
+    expect(r0.completion?.status).toBe("answered");
+
+    // 第 2 轮：带完整 pageContext
+    const ctx7 = {
+      pageId: "book" as const,
+      chapterNumber: 7,
+      anchor: { fromLine: 10, toLine: 25 },
+      progress: { totalChapters: 12, completedFacets: ["bible" as const, "chapters" as const] },
+    };
+    const r1 = await runAgentSession({ ...baseConfig, pageContext: ctx7 }, "On chapter 7.");
+    expect(r1.completion?.status).toBe("answered");
+
+    // 第 3 轮：同一 pageContext 复用缓存，system 逐字节不变
+    const r2 = await runAgentSession({ ...baseConfig, pageContext: ctx7 }, "Still on chapter 7.");
+    expect(r2.completion?.status).toBe("answered");
+
+    // 第 4 轮：切换到第 8 章，稳定前缀逐字节不变，尾部刷新为 #8
+    const r3 = await runAgentSession(
+      { ...baseConfig, pageContext: { ...ctx7, chapterNumber: 8 } },
+      "Switched to chapter 8.",
+    );
+    expect(r3.completion?.status).toBe("answered");
+
+    // 第 5 轮：去掉 pageContext，完全回到无抬头原始提示（零回归）
+    const r4 = await runAgentSession(baseConfig, "Back without pageContext.");
+    expect(r4.completion?.status).toBe("answered");
+
+    expect(upstream.captured).toHaveLength(5);
+    const sys0 = upstream.captured[0]!.firstMessage!.content;
+    const sys1 = upstream.captured[1]!.firstMessage!.content;
+    const sys2 = upstream.captured[2]!.firstMessage!.content;
+    const sys3 = upstream.captured[3]!.firstMessage!.content;
+    const sys4 = upstream.captured[4]!.firstMessage!.content;
+
+    expect(sys0).not.toContain("[Page Context]");
+    expect(sys1).toBe(
+      `${sys0}\n\n[Page Context] Current page: Book Workspace (pageId=book) | Chapter: #7 | Focus lines: L10-L25 | Progress: 12 chapters (completed: world bible, chapters)`,
+    );
+    expect(sys2).toBe(sys1);
+    expect(sys3.startsWith(sys0)).toBe(true);
+    expect(sys3).toBe(
+      `${sys0}\n\n[Page Context] Current page: Book Workspace (pageId=book) | Chapter: #8 | Focus lines: L10-L25 | Progress: 12 chapters (completed: world bible, chapters)`,
+    );
+    expect(sys4).toBe(sys0);
+  } finally {
+    abortAgentSession(root, baseConfig.sessionId);
+    await upstream.close();
+  }
+}, 25000);

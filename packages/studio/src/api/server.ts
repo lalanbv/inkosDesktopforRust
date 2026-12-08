@@ -83,6 +83,8 @@ import {
   normalizePlayMode as normalizeCorePlayMode,
   normalizeRequestedIntent as normalizeCoreRequestedIntent,
   normalizeSkillIdList as normalizeCoreSkillIdList,
+  normalizePageContext as normalizeCorePageContext,
+  type PageContext,
   isLLMApiFormat,
   ingestMaterial,
   createSkillRegistry,
@@ -703,6 +705,15 @@ function normalizeStudioActionPayload(value: unknown): ActionPayload | undefined
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new ApiError(400, "INVALID_ACTION_PAYLOAD", `Invalid actionPayload: ${message}`);
+  }
+}
+
+function normalizeStudioPageContext(value: unknown): PageContext | undefined {
+  try {
+    return normalizeCorePageContext(value);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ApiError(400, "INVALID_PAGE_CONTEXT", `Invalid pageContext: ${message}`);
   }
 }
 
@@ -9673,6 +9684,7 @@ function yamlScalar(value: unknown): string {
       disabledSkills: reqDisabledSkills,
       attachments: reqAttachments,
       playMode: reqPlayMode,
+      pageContext: reqPageContext,
       model: reqModel,
       service: reqService,
     } = await c.req.json<{
@@ -9691,6 +9703,7 @@ function yamlScalar(value: unknown): string {
       disabledSkills?: unknown;
       attachments?: unknown;
       playMode?: string;
+      pageContext?: unknown;
       model?: string;
       service?: string;
     }>();
@@ -9718,6 +9731,7 @@ function yamlScalar(value: unknown): string {
     }
     const requestedSkills = normalizeStudioSkillIdList(reqRequestedSkills, "requestedSkills");
     const disabledSkills = normalizeStudioSkillIdList(reqDisabledSkills, "disabledSkills");
+    const pageContext = normalizeStudioPageContext(reqPageContext);
     const attachments = await normalizeAgentAttachments(root, sessionId, reqAttachments);
     const playMode = normalizeStudioPlayMode(reqPlayMode);
 
@@ -10378,6 +10392,7 @@ function yamlScalar(value: unknown): string {
                 suppressProductionTools: true,
               }
             : {}),
+          ...(pageContext ? { pageContext } : {}),
           projectRoot: root,
           bookId: agentBookId,
           sessionKind,

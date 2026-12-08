@@ -9186,3 +9186,451 @@ async fn title_candidates_duel() {
         "1812/1813 R118 书名候选+改名面对跑：JSON/逐行回退/en 语言/400 校验/PUT 改名（含 null/数字 400 对齐）五场景两腿逐键全等"
     );
 }
+
+/// R117（1816 号）专用记录式回环上游：捕获每次聊天请求首条 system 提示，
+/// 按请求 `stream` 与 `tools` 含 `finish_turn`（TS 2.0 协议）或普通文本（Rust 协议）
+/// 返回流式 SSE 或 JSON 应答。
+async fn spawn_page_context_recording_llm(
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::{
+        extract::State,
+        http::{header, StatusCode},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
+    };
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    async fn chat(
+        State(captured): State<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+        Json(body): Json<Value>,
+    ) -> axum::response::Response {
+        let sys = body["messages"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|msg| msg["content"].as_str())
+            .unwrap_or("")
+            .to_string();
+        captured.lock().unwrap().push(sys);
+
+        let is_stream = body["stream"].as_bool().unwrap_or(false);
+        let has_finish_turn = body["tools"]
+            .as_array()
+            .map(|tools| {
+                tools.iter().any(|t| {
+                    t["function"]["name"].as_str() == Some("finish_turn")
+                        || t["name"].as_str() == Some("finish_turn")
+                })
+            })
+            .unwrap_or(false);
+
+        if is_stream {
+            let sse = if has_finish_turn {
+                let chunk1 = json!({
+                    "id": "r117-ts-sse",
+                    "object": "chat.completion.chunk",
+                    "model": "mock-model",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_finish_r117",
+                                "type": "function",
+                                "function": {
+                                    "name": "finish_turn",
+                                    "arguments": "{\"status\":\"answered\",\"message\":\"ack\"}"
+                                }
+                            }]
+                        },
+                        "finish_reason": null
+                    }]
+                });
+                let chunk2 = json!({
+                    "id": "r117-ts-sse",
+                    "object": "chat.completion.chunk",
+                    "model": "mock-model",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "tool_calls"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                });
+                format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n")
+            } else {
+                let chunk1 = json!({
+                    "id": "r117-rs-sse",
+                    "object": "chat.completion.chunk",
+                    "model": "mock-model",
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "role": "assistant", "content": "ack" },
+                        "finish_reason": null
+                    }]
+                });
+                let chunk2 = json!({
+                    "id": "r117-rs-sse",
+                    "object": "chat.completion.chunk",
+                    "model": "mock-model",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                });
+                format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n")
+            };
+            return (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                sse,
+            )
+                .into_response();
+        }
+
+        if has_finish_turn {
+            Json(json!({
+                "id": "r117-ts-mock",
+                "object": "chat.completion",
+                "model": "mock-model",
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_finish_r117",
+                            "type": "function",
+                            "function": {
+                                "name": "finish_turn",
+                                "arguments": "{\"status\":\"answered\",\"message\":\"ack\"}"
+                            }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+            }))
+            .into_response()
+        } else {
+            Json(json!({
+                "id": "r117-rs-mock",
+                "object": "chat.completion",
+                "model": "mock-model",
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": "ack" }
+                }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+            }))
+            .into_response()
+        }
+    }
+
+    let app = Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .with_state(captured.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/v1"), captured)
+}
+
+/// R117（1816 号）：助手页面上下文双引擎活体对跑。
+///
+/// 覆盖：
+/// - 场景 A：无 `pageContext` 基线（两腿系统提示均不含页面上下文抬头）
+/// - 场景 B：中文项目携带完整 `pageContext`（28 闭集 pageId + chapterNumber + anchor + progress 去重定序）
+///   → 两腿 R80 稳定前缀逐字节不变，且尾部追加的抬头行两腿逐字相同
+/// - 场景 C：项目切 `en` → 两腿尾部英文抬头行逐字相同
+/// - 场景 D：非法 `pageContext`（表外 pageId / 自由文本 selectedText / 反转行范围 / 1e20）→ 两腿同返 400 `INVALID_PAGE_CONTEXT`
+/// - 场景 E：未配置 LLM 项目下携带合法 `pageContext` → 普通聊天轮两腿均仍命中 `LLM_CONFIG_ERROR`，
+///   确认式非文本动作（`button` + `remove_node`）两腿均不被聊天轮守卫误拦（确认分流矩阵不变）
+#[tokio::test]
+async fn page_context_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let (llm_base, captured) = spawn_page_context_recording_llm().await;
+    write_fixture(&root, &llm_base);
+
+    let rust = spawn_rust_engine(&root, &llm_base).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    let take_last_sys = |cap: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| -> String {
+        let mut guard = cap.lock().unwrap();
+        let last = guard
+            .pop()
+            .expect("mock LLM must have captured system prompt");
+        guard.clear();
+        last
+    };
+
+    // 为两腿各自准备独立会话（从响应取权威 sessionId）
+    let mut zh_sids = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/sessions",
+            Some(&json!({ "sessionKind": "chat" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 建会话失败：{body}");
+        let sid = body["session"]["sessionId"]
+            .as_str()
+            .expect("sessionId string")
+            .to_string();
+        zh_sids.insert(leg.to_string(), sid);
+    }
+
+    // 场景 A：无 pageContext 基线
+    let mut base_sys = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let sid = &zh_sids[leg];
+        captured.lock().unwrap().clear();
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some(&json!({ "instruction": "你好，今天写点什么？", "sessionId": sid }).to_string()),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 场景 A 失败：{body}");
+        let sys = take_last_sys(&captured);
+        assert!(
+            !sys.contains("[页面上下文]") && !sys.contains("[Page Context]"),
+            "{leg} 无 pageContext 不应出现页面上下文抬头"
+        );
+        base_sys.insert(leg.to_string(), sys);
+    }
+
+    // 场景 B：中文项目携带完整 pageContext（含乱序重复 facets → 规范去重排序）
+    let zh_page_ctx = json!({
+        "pageId": "book",
+        "chapterNumber": 5,
+        "anchor": { "fromLine": 10, "toLine": 20 },
+        "progress": {
+            "totalChapters": 12,
+            "completedFacets": ["cover", "bible", "cover"]
+        }
+    });
+    let expected_zh_suffix = "\n\n[页面上下文] 当前页面：书籍工作区（pageId=book）｜当前章节：第 5 章｜焦点行：第 10–20 行｜当前进度：12 章（已完成：世界观设定、封面）";
+    let mut zh_suffixes = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let sid = &zh_sids[leg];
+        captured.lock().unwrap().clear();
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some(
+                &json!({
+                    "instruction": "看看我现在在哪一页",
+                    "sessionId": sid,
+                    "pageContext": zh_page_ctx
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 场景 B 失败：{body}");
+        let sys = take_last_sys(&captured);
+        let prefix = &base_sys[leg];
+        assert!(
+            sys.starts_with(prefix),
+            "{leg} 场景 B 破坏了 R80 稳定系统提示前缀"
+        );
+        let suffix = &sys[prefix.len()..];
+        assert_eq!(suffix, expected_zh_suffix, "{leg} 场景 B 尾部中文抬头不符");
+        zh_suffixes.insert(leg.to_string(), suffix.to_string());
+    }
+    assert_eq!(
+        zh_suffixes["rust"], zh_suffixes["ts"],
+        "场景 B：两腿中文抬头逐字相同"
+    );
+
+    // 场景 C：切项目语言到 en，验证两腿英文抬头逐字相同
+    let cfg_path = root.join("inkos.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["language"] = json!("en");
+    std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+    let en_page_ctx = json!({
+        "pageId": "chapter",
+        "chapterNumber": 3,
+        "anchor": { "fromLine": 8, "toLine": 8 },
+        "progress": {
+            "totalChapters": 12,
+            "completedFacets": ["outline"]
+        }
+    });
+    let expected_en_header = "[Page Context] Current page: Chapter Editor (pageId=chapter) | Chapter: #3 | Focus lines: L8 | Progress: 12 chapters (completed: outline)";
+    let mut en_headers = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/sessions",
+            Some(&json!({ "sessionKind": "chat" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} en 建会话失败：{body}");
+        let sid = body["session"]["sessionId"].as_str().unwrap().to_string();
+
+        captured.lock().unwrap().clear();
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some(
+                &json!({
+                    "instruction": "What page am I on?",
+                    "sessionId": sid,
+                    "pageContext": en_page_ctx
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 场景 C 失败：{body}");
+        let sys = take_last_sys(&captured);
+        let tail = sys.lines().last().unwrap_or("");
+        assert_eq!(tail, expected_en_header, "{leg} 场景 C 尾部英文抬头不符");
+        en_headers.insert(leg.to_string(), tail.to_string());
+    }
+    assert_eq!(
+        en_headers["rust"], en_headers["ts"],
+        "场景 C：两腿英文抬头逐字相同"
+    );
+
+    // 场景 D：非法 pageContext 校验（两腿统一 400 INVALID_PAGE_CONTEXT）
+    for bad_ctx in [
+        json!({ "pageId": "non-existent" }),
+        json!({ "pageId": "chapter", "selectedText": "free text forbidden" }),
+        json!({ "pageId": "chapter", "anchor": { "fromLine": 20, "toLine": 10 } }),
+        json!({ "pageId": "chapter", "chapterNumber": 1e20 }),
+    ] {
+        for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+            let sid = &zh_sids[leg];
+            let (st, body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::POST,
+                "/api/v1/agent",
+                Some(
+                    &json!({
+                        "instruction": "bad ctx",
+                        "sessionId": sid,
+                        "pageContext": bad_ctx
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, 400, "{leg} 场景 D {bad_ctx} 应 400：{body}");
+            assert_eq!(
+                body["error"]["code"], "INVALID_PAGE_CONTEXT",
+                "{leg} 场景 D 错误码应为 INVALID_PAGE_CONTEXT：{body}"
+            );
+        }
+    }
+
+    drop(rust);
+    drop(ts);
+
+    // 场景 E：未配置 LLM 项目下验证确认意图分流矩阵不变且聊天轮守卫仍在分流之后
+    let uncfg_dir = tempfile::tempdir().unwrap();
+    let uncfg_root = uncfg_dir.path().to_path_buf();
+    write_unconfigured_fixture(&uncfg_root);
+
+    let rust_uncfg = spawn_unconfigured_rust_engine(&uncfg_root).await;
+    let ts_uncfg = spawn_ts_sidecar_ready(&uncfg_root).await;
+    wait_ready(&rust_uncfg).await;
+
+    for (leg, base) in [
+        ("rust", rust_uncfg.as_str()),
+        ("ts", ts_uncfg.base.as_str()),
+    ] {
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/sessions",
+            Some(&json!({ "sessionKind": "chat" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 场景 E 建会话失败：{body}");
+        let sid = body["session"]["sessionId"].as_str().unwrap().to_string();
+
+        // 普通聊天轮带合法 pageContext → 仍被 LLM 配置守卫拦下
+        let (st_chat, body_chat) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some(
+                &json!({
+                    "instruction": "聊聊剧情",
+                    "sessionId": sid,
+                    "pageContext": { "pageId": "book" }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st_chat, 400, "{leg} 场景 E 聊天轮应 400：{body_chat}");
+        assert_eq!(
+            body_chat["error"]["code"], "LLM_CONFIG_ERROR",
+            "{leg} 场景 E 聊天轮仍应命中 LLM_CONFIG_ERROR：{body_chat}"
+        );
+
+        // 确认式非文本动作（button + remove_node）带合法 pageContext → 走确认分流，不被聊天轮守卫误拦
+        let (_, body_act) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some(
+                &json!({
+                    "instruction": "remove node",
+                    "sessionId": sid,
+                    "actionSource": "button",
+                    "requestedIntent": "remove_node",
+                    "pageContext": { "pageId": "film" }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_ne!(
+            body_act["error"]["code"], "LLM_CONFIG_ERROR",
+            "{leg} 场景 E 确认动作不得被聊天轮 LLM 守卫误拦：{body_act}"
+        );
+        assert_ne!(
+            body_act["error"]["code"], "INVALID_PAGE_CONTEXT",
+            "{leg} 场景 E 确认动作合法 pageContext 不得被拒：{body_act}"
+        );
+    }
+
+    eprintln!(
+        "1816 R117 助手页面上下文对跑：基线零回归/中英文尾部抬头两腿逐字同构（R80 前缀不动）/非法 400 同码/确认分流与守卫序不变 五场景全等"
+    );
+}
