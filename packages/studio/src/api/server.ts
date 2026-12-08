@@ -3413,8 +3413,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (body.count !== undefined && body.count !== null) {
       if (
         typeof body.count !== "number"
-        || !Number.isFinite(body.count)
-        || !Number.isInteger(body.count)
+        || !Number.isSafeInteger(body.count)
         || body.count < 1
       ) {
         return c.json({ error: "count must be a positive integer" }, 400);

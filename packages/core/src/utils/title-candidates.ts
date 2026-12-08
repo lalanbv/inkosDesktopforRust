@@ -232,6 +232,7 @@ const DEDUP_SKIP_PUNCT = new Set([
   '"', "'", "“", "”", "‘", "’",
   ".", ",", "!", "?", ";", ":", "(", ")", "[", "]", "{", "}",
   "—", "–", "-", "·", "•", "、", "，", "。", "！", "？", "；", "：", "（", "）",
+  "*", "=", "~", "#", "_",
 ]);
 
 function dedupKey(title: string): string {
@@ -259,10 +260,10 @@ function pushCandidate(
   const title = cleanTitle(rawTitle);
   if (!title) return false;
   const key = dedupKey(title);
-  if (key.length > 0) {
-    if (seen.has(key)) return false;
-    seen.add(key);
-  }
+  // E1（1814 号）：纯标点/分隔线（"---" / "***" / "《 》" 等）去重键为空，绝非有效书名。
+  if (key.length === 0) return false;
+  if (seen.has(key)) return false;
+  seen.add(key);
   out.push({ title, positioning: cleanPositioning(rawPositioning) });
   return true;
 }
@@ -395,12 +396,19 @@ function splitTitleAndPositioning(line: string): readonly [string, string] {
     const idx = line.indexOf(sep);
     if (idx > 0) {
       const left = line.slice(0, idx).trim();
-      if (left.length > 0) {
-        return [left, line.slice(idx + sep.length).trim()];
+      const right = line.slice(idx + sep.length).trim();
+      if (left.length > 0 && right.length > 0) {
+        return [left, right];
       }
     }
   }
   return [line, ""];
+}
+
+function isIntroPromptLine(stripped: string, hadPrefix: boolean): boolean {
+  if (hadPrefix) return false;
+  const unwrapped = stripWrappingPairs(stripped);
+  return unwrapped.endsWith("：") || unwrapped.endsWith(":");
 }
 
 function parseFromLines(raw: string, limit: number): TitleCandidate[] {
@@ -412,6 +420,8 @@ function parseFromLines(raw: string, limit: number): TitleCandidate[] {
     if (!line || line.startsWith("```") || isJsonNoiseLine(line)) continue;
     const stripped = stripListPrefix(line).trim();
     if (!stripped) continue;
+    const hadPrefix = stripped !== line;
+    if (isIntroPromptLine(stripped, hadPrefix)) continue;
     const [rawTitle, rawPos] = splitTitleAndPositioning(stripped);
     pushCandidate(out, seen, rawTitle, rawPos, limit);
   }

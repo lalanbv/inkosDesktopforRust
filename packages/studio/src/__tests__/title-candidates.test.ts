@@ -255,6 +255,10 @@ describe("POST /api/v1/books/title-candidates (R118/1812)", () => {
       status: 400,
       body: { error: "count must be a positive integer" },
     });
+    expect(await postCandidates({ premise: "ok", count: 1e20 })).toEqual({
+      status: 400,
+      body: { error: "count must be a positive integer" },
+    });
     expect(capturedBodies).toHaveLength(0);
   });
 

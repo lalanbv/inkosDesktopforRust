@@ -163,4 +163,72 @@ describe("TitleCandidatesPopover (R118/1812)", () => {
     expect((screen.getByTestId("title-candidates-premise") as HTMLTextAreaElement).value).toBe("书B前提");
     expect(screen.queryByTestId("title-candidates-list")).toBeNull();
   });
+
+  it("aborts in-flight generation on Escape, ignores double-click/re-entry, and retries failed genres (1814 E3)", async () => {
+    let genreAttempts = 0;
+    let capturedSignal: AbortSignal | undefined;
+    let postCalls = 0;
+
+    fetchJsonMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/genres") {
+        genreAttempts += 1;
+        if (genreAttempts === 1) return Promise.reject(new Error("transient network error"));
+        return Promise.resolve({ genres: [{ id: "scifi", name: "科幻" }] });
+      }
+      if (path === "/books/title-candidates") {
+        postCalls += 1;
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const err = new Error("The operation was aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }
+      return Promise.reject(new Error(`Unexpected: ${path}`));
+    });
+
+    render(<TitleCandidatesPopover onSelectTitle={vi.fn()} initialPremise="星际史诗" t={identityT} isZh />);
+
+    // 第 1 次打开：/genres 失败不得锁死
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    await waitFor(() => expect(genreAttempts).toBe(1));
+    // 关闭再重开：/genres 自动重试恢复
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("title-candidates-panel")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    await waitFor(() => expect(screen.getByRole("option", { name: "科幻" })).toBeTruthy());
+    expect(genreAttempts).toBe(2);
+
+    // 双击 detail=2 吞没不发请求
+    const btn = screen.getByTestId("title-candidates-generate");
+    fireEvent.click(btn, { detail: 2 });
+    expect(postCalls).toBe(0);
+
+    // 正常单击发出请求，同帧第二次同步单击被 ref 互斥拦截
+    fireEvent.click(btn, { detail: 1 });
+    fireEvent.click(btn, { detail: 1 });
+    expect(postCalls).toBe(1);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal!.aborted).toBe(false);
+
+    // 按 Escape 关闭面板 → 立即 abort 在途 fetch 且不弹误报错误
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(capturedSignal!.aborted).toBe(true);
+    expect(screen.queryByTestId("title-candidates-panel")).toBeNull();
+  });
+
+  it("replaces previous title line idempotently when selecting multiple candidates in sequence (1814 E4)", () => {
+    const first = buildBookCreateTitleDraft("烬火长明", "末世废土", "", true);
+    const second = buildBookCreateTitleDraft("星海遗钟", "文明考古", first, true);
+    expect(second).toBe("请帮我创建一本新书，书名：《星海遗钟》（文明考古）");
+    expect(second).not.toContain("烬火长明");
+
+    const withPremise1 = buildBookCreateTitleDraft("烬火长明", "末世废土", "主角是失明灯塔守望者", true);
+    const withPremise2 = buildBookCreateTitleDraft("星海遗钟", "文明考古", withPremise1, true);
+    expect(withPremise2).toBe("书名：《星海遗钟》（文明考古）\n主角是失明灯塔守望者");
+    expect(withPremise2).not.toContain("烬火长明");
+  });
 });

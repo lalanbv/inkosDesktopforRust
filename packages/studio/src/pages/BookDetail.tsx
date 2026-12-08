@@ -645,8 +645,13 @@ export function BookDetail({
     }
   };
 
-  const handleSaveSettings = async () => {
-    if (!data) return;
+  const savingSettingsRef = useRef(false);
+
+  const handleSaveSettings = async (event?: ReactMouseEvent<HTMLButtonElement>) => {
+    // E3（1814 号）：双击吞没 + ref 同步互斥，避免连点保存双发 PUT 与双次地基修订。
+    if (event && event.detail >= 2) return;
+    if (!data || savingSettingsRef.current) return;
+    savingSettingsRef.current = true;
     setSavingSettings(true);
     try {
       const body: Record<string, unknown> = {};
@@ -689,6 +694,7 @@ export function BookDetail({
       notifyError("Save failed")(e);
       // 失败草稿保留（不丢未保存修改）
     } finally {
+      savingSettingsRef.current = false;
       setSavingSettings(false);
     }
   };

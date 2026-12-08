@@ -1784,6 +1784,10 @@ mod title_candidates_route_tests {
                 "count must be a positive integer",
             ),
             (
+                r#"{"premise":"ok","count":1e20}"#,
+                "count must be a positive integer",
+            ),
+            (
                 r#"{"premise":"ok","count":"5"}"#,
                 "count must be a positive integer",
             ),

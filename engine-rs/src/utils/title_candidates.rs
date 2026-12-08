@@ -339,6 +339,11 @@ fn is_dedup_skip_punct(ch: char) -> bool {
             | '：'
             | '（'
             | '）'
+            | '*'
+            | '='
+            | '~'
+            | '#'
+            | '_'
     )
 }
 
@@ -367,7 +372,8 @@ fn push_candidate(
         return false;
     };
     let key = dedup_key(&title);
-    if !key.is_empty() && !seen.insert(key) {
+    // E1（1814 号）：纯标点/分隔线（"---" / "***" / "《 》" 等）去重键为空，绝非有效书名。
+    if key.is_empty() || !seen.insert(key) {
         return false;
     }
     out.push(TitleCandidate {
@@ -795,13 +801,22 @@ fn split_title_and_positioning(line: &str) -> (&str, &str) {
         if let Some(idx) = line.find(sep) {
             if idx > 0 {
                 let left = line[..idx].trim();
-                if !left.is_empty() {
-                    return (left, line[idx + sep.len()..].trim());
+                let right = line[idx + sep.len()..].trim();
+                if !left.is_empty() && !right.is_empty() {
+                    return (left, right);
                 }
             }
         }
     }
     (line, "")
+}
+
+fn is_intro_prompt_line(stripped: &str, had_prefix: bool) -> bool {
+    if had_prefix {
+        return false;
+    }
+    let unwrapped = strip_wrapping_pairs(stripped);
+    unwrapped.ends_with('：') || unwrapped.ends_with(':')
 }
 
 fn parse_from_lines(raw: &str, limit: usize) -> Vec<TitleCandidate> {
@@ -817,6 +832,10 @@ fn parse_from_lines(raw: &str, limit: usize) -> Vec<TitleCandidate> {
         }
         let stripped = strip_list_prefix(line).trim();
         if stripped.is_empty() {
+            continue;
+        }
+        let had_prefix = stripped != line;
+        if is_intro_prompt_line(stripped, had_prefix) {
             continue;
         }
         let (raw_title, raw_pos) = split_title_and_positioning(stripped);

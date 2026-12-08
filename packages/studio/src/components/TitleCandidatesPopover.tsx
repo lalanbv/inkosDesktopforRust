@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Sparkles, X, Loader2 } from "lucide-react";
 import { localizeKnownRuntimeMessage } from "@actalk/inkos-core/llm/error-copy";
 import { escapeForPrompt, type TitleCandidate } from "@actalk/inkos-core/utils/title-candidates";
@@ -26,10 +26,15 @@ export interface TitleCandidatesPopoverProps {
   readonly isZh?: boolean;
 }
 
+const DEFAULT_CREATE_PREFIX_ZH = "请帮我创建一本新书，书名：《";
+const DEFAULT_CREATE_PREFIX_EN = 'Please create a new book. Title: "';
+const TITLE_LINE_PREFIX_ZH = "书名：《";
+const TITLE_LINE_PREFIX_EN = 'Title: "';
+
 /**
- * 将选定的候选书名安全嵌入建书对话草稿（施工图 v18 §3.3 风险对策）：
- * 候选书名若含引号或花括号，先经 `escapeForPrompt` 转义再拼入提示文本，
- * 避免破坏后续建书提示结构；普通中英文书名原样保持可读。
+ * 将选定的候选书名安全嵌入建书对话草稿（施工图 v18 §3.3 风险对策 + 1814 E4 幂等替换）：
+ * - 候选书名若含引号或花括号，先经 `escapeForPrompt` 转义再拼入提示文本；
+ * - 若草稿已有此前选入的书名抬头行或默认创建语，则原地替换书名而不是叠行堆积。
  */
 export function buildBookCreateTitleDraft(
   title: string,
@@ -47,19 +52,37 @@ export function buildBookCreateTitleDraft(
     : safePositioning
       ? `Title: "${safeTitle}" (${safePositioning})`
       : `Title: "${safeTitle}"`;
-  if (!trimmedExisting) {
+  if (
+    !trimmedExisting
+    || trimmedExisting.startsWith(DEFAULT_CREATE_PREFIX_ZH)
+    || trimmedExisting.startsWith(DEFAULT_CREATE_PREFIX_EN)
+  ) {
     return isZh
       ? `请帮我创建一本新书，${titleLine}`
       : `Please create a new book. ${titleLine}`;
   }
+  const lines = trimmedExisting.split(/\r?\n/);
+  const first = lines[0].trim();
+  if (first.startsWith(TITLE_LINE_PREFIX_ZH) || first.startsWith(TITLE_LINE_PREFIX_EN)) {
+    const rest = lines.slice(1).join("\n").trim();
+    return rest ? `${titleLine}\n${rest}` : titleLine;
+  }
   return `${titleLine}\n${trimmedExisting}`;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    err instanceof Error
+    && (err.name === "AbortError" || err.message.includes("aborted"))
+  );
+}
+
 /**
- * R118（1812 号）：AI 书名候选浮层组件。
+ * R118（1812 号 + 1813/1814 加固）：AI 书名候选浮层组件。
  *
  * 复用于建书页（ChatPage `mode="book-create"`）与书籍设置改名行（BookDetail），
- * 调用不落盘的 `POST /api/v1/books/title-candidates`，点击候选即回填并关闭。
+ * 调用不落盘的 `POST /api/v1/books/title-candidates`，具备完整 AbortController
+ * 生命周期管理、双击与同帧 ref 互斥、以及 `/genres` 失败自愈重试。
  */
 export function TitleCandidatesPopover({
   onSelectTitle,
@@ -81,10 +104,25 @@ export function TitleCandidatesPopover({
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const generateAbortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlight = useCallback(() => {
+    reqSeqRef.current += 1;
+    inFlightRef.current = false;
+    if (generateAbortRef.current) {
+      generateAbortRef.current.abort();
+      generateAbortRef.current = null;
+    }
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
     return () => {
       reqSeqRef.current += 1;
+      inFlightRef.current = false;
+      generateAbortRef.current?.abort();
+      generateAbortRef.current = null;
     };
   }, []);
 
@@ -97,19 +135,19 @@ export function TitleCandidatesPopover({
       return;
     }
     if (!genresLoaded) {
-      let cancelled = false;
-      void fetchJson<{ genres?: GenreOption[] }>("/genres")
+      const controller = new AbortController();
+      void fetchJson<{ genres?: GenreOption[] }>("/genres", { signal: controller.signal })
         .then((res) => {
-          if (!cancelled) {
+          if (!controller.signal.aborted) {
             setGenres(Array.isArray(res.genres) ? res.genres : []);
             setGenresLoaded(true);
           }
         })
         .catch(() => {
-          if (!cancelled) setGenresLoaded(true);
+          // E3（1814 号）：加载失败不锁死 genresLoaded，下次重开浮层自动重试自愈。
         });
       return () => {
-        cancelled = true;
+        controller.abort();
       };
     }
     return undefined;
@@ -119,15 +157,13 @@ export function TitleCandidatesPopover({
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        reqSeqRef.current += 1;
-        setLoading(false);
+        cancelInFlight();
         setOpen(false);
       }
     };
     const onMouseDown = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        reqSeqRef.current += 1;
-        setLoading(false);
+        cancelInFlight();
         setOpen(false);
       }
     };
@@ -137,12 +173,11 @@ export function TitleCandidatesPopover({
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onMouseDown);
     };
-  }, [open]);
+  }, [open, cancelInFlight]);
 
   const handleToggle = () => {
     if (open) {
-      reqSeqRef.current += 1;
-      setLoading(false);
+      cancelInFlight();
       setOpen(false);
       return;
     }
@@ -150,9 +185,16 @@ export function TitleCandidatesPopover({
     setOpen(true);
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (event?: ReactMouseEvent<HTMLButtonElement>) => {
+    // E3（1814 号）：1162 号双击吞没 + ref 同步互斥，防止同帧连击发出两次 LLM 请求。
+    if (event && event.detail >= 2) return;
     const trimmed = premise.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || inFlightRef.current) return;
+
+    generateAbortRef.current?.abort();
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+    inFlightRef.current = true;
     const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
@@ -160,32 +202,36 @@ export function TitleCandidatesPopover({
       const res = await fetchJson<{ candidates?: TitleCandidate[] }>("/books/title-candidates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           premise: trimmed,
           ...(genreId ? { genreId } : {}),
           count: 10,
         }),
       });
-      if (reqSeqRef.current !== seq) return;
+      if (reqSeqRef.current !== seq || controller.signal.aborted) return;
       const list = Array.isArray(res.candidates) ? res.candidates : [];
       setCandidates(list);
       if (list.length === 0) {
         setError(t("titleCandidates.emptyResult"));
       }
     } catch (err) {
-      if (reqSeqRef.current !== seq) return;
+      if (reqSeqRef.current !== seq || controller.signal.aborted || isAbortError(err)) return;
       const rawMsg = err instanceof Error ? err.message : String(err);
       setError(localizeKnownRuntimeMessage(rawMsg, isZh ? "zh" : "en"));
     } finally {
       if (reqSeqRef.current === seq) {
+        inFlightRef.current = false;
+        if (generateAbortRef.current === controller) {
+          generateAbortRef.current = null;
+        }
         setLoading(false);
       }
     }
   };
 
   const handlePick = (candidate: TitleCandidate) => {
-    reqSeqRef.current += 1;
-    setLoading(false);
+    cancelInFlight();
     setOpen(false);
     onSelectTitle(candidate.title, candidate.positioning);
   };
@@ -262,7 +308,7 @@ export function TitleCandidatesPopover({
                 type="button"
                 data-testid="title-candidates-generate"
                 disabled={loading || !premise.trim()}
-                onClick={() => void handleGenerate()}
+                onClick={(event) => void handleGenerate(event)}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 {loading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}

@@ -9120,6 +9120,10 @@ async fn title_candidates_duel() {
             r#"{"premise":"ok","count":0}"#,
             "count must be a positive integer",
         ),
+        (
+            r#"{"premise":"ok","count":1e20}"#,
+            "count must be a positive integer",
+        ),
     ] {
         let mut errs = std::collections::BTreeMap::new();
         for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {

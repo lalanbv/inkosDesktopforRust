@@ -168,6 +168,21 @@
       "maxCount": 10,
       "raw": "```json\n{\n}\n```\n   ",
       "expected": []
+    },
+    {
+      "name": "markdown_hr_and_intro_lines_filtered",
+      "maxCount": 10,
+      "raw": "好的，以下是为您生成的书名候选：\nHere are your title ideas:\n---\n***\n《 》\n1. 《雪夜焚城》 —— 冷硬派雪原复仇悬疑\n---\n2. 霜刃长歌：双线权谋与边关守望\n...",
+      "expected": [
+        {
+          "title": "雪夜焚城",
+          "positioning": "冷硬派雪原复仇悬疑"
+        },
+        {
+          "title": "霜刃长歌",
+          "positioning": "双线权谋与边关守望"
+        }
+      ]
     }
   ]
 }
