@@ -9112,8 +9112,9 @@ async fn title_candidates_duel() {
         "场景 C：两腿英文语言响应逐键全等"
     );
 
-    // 场景 D：入参校验 400 同文同码
+    // 场景 D：入参校验 400 同文同码（含 1815 F3 顶层 null 非对象 JSON）
     for (payload, expected_err) in [
+        ("null", "premise must be a non-empty string"),
         (r#"{"premise":"   "}"#, "premise must be a non-empty string"),
         (r#"{"premise":"ok","genreId":"../etc"}"#, "Invalid genreId"),
         (

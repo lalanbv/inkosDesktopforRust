@@ -259,6 +259,13 @@ describe("POST /api/v1/books/title-candidates (R118/1812)", () => {
       status: 400,
       body: { error: "count must be a positive integer" },
     });
+    // 1815 F3：顶层非对象 JSON（null / [] / 标量）均须回 400，不得抛 TypeError 500
+    for (const nonObj of [null, [], "str", 42]) {
+      expect(await postCandidates(nonObj)).toEqual({
+        status: 400,
+        body: { error: "premise must be a non-empty string" },
+      });
+    }
     expect(capturedBodies).toHaveLength(0);
   });
 

@@ -15,6 +15,8 @@
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "export-bindings")]
+use ts_rs::TS;
 
 /// 任务终态诊断（九字段两腿同形；命名=1788 深化四 §3.3 批二的字段表）。
 /// `*_ms` 均为相对 `started_at` 的毫秒；无对应事件时为 null。

@@ -106,6 +106,8 @@ export function TitleCandidatesPopover({
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
   const generateAbortRef = useRef<AbortController | null>(null);
+  const prevInitialPremiseRef = useRef(initialPremise);
+  const prevInitialGenreIdRef = useRef(initialGenreId);
 
   const cancelInFlight = useCallback(() => {
     reqSeqRef.current += 1;
@@ -127,11 +129,18 @@ export function TitleCandidatesPopover({
   }, []);
 
   useEffect(() => {
-    // D3（1813 号）：面板关闭时同步外部传入的 initialPremise / initialGenreId，
-    // 防止在建书页修改草稿或切书后再次打开仍停留在旧前提。
+    // D3（1813）+ F1（1815）：仅在外部 initialPremise / initialGenreId 确实变化
+    // 且面板处于关闭态时同步，既保证建书草稿更新或切书立即生效，又不清空用户在浮层内
+    // 打了一半却暂关重开的前提与题材选择。
     if (!open) {
-      setPremise(initialPremise.trim());
-      setGenreId(initialGenreId);
+      if (prevInitialPremiseRef.current !== initialPremise) {
+        prevInitialPremiseRef.current = initialPremise;
+        setPremise(initialPremise.trim());
+      }
+      if (prevInitialGenreIdRef.current !== initialGenreId) {
+        prevInitialGenreIdRef.current = initialGenreId;
+        setGenreId(initialGenreId);
+      }
       return;
     }
     if (!genresLoaded) {
@@ -156,7 +165,8 @@ export function TitleCandidatesPopover({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      // F2（1815）：中文 IME 组合期按 Escape 是取消输入法候选，不得误关浮层。
+      if (event.key === "Escape" && !event.isComposing) {
         cancelInFlight();
         setOpen(false);
       }

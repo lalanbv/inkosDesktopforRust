@@ -3387,9 +3387,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- Book Title Candidates (R118/1812) ---
 
   app.post("/api/v1/books/title-candidates", async (c) => {
-    const body = await c.req
-      .json<{ premise?: unknown; genreId?: unknown; count?: unknown }>()
-      .catch(() => ({} as { premise?: unknown; genreId?: unknown; count?: unknown }));
+    // 1815 F3：顶层 JSON 可能是合法的 null / [] / 标量（不触发 .catch），
+    // 非对象载荷须归一化为空对象再进 400 校验（避免 body.premise 抛 TypeError 500，对齐 Rust Value::get）。
+    const rawBody: unknown = await c.req.json().catch(() => null);
+    const body: { premise?: unknown; genreId?: unknown; count?: unknown } =
+      rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+        ? (rawBody as { premise?: unknown; genreId?: unknown; count?: unknown })
+        : {};
 
     if (typeof body.premise !== "string" || !body.premise.trim()) {
       return c.json({ error: "premise must be a non-empty string" }, 400);

@@ -231,4 +231,27 @@ describe("TitleCandidatesPopover (R118/1812)", () => {
     expect(withPremise2).toBe("书名：《星海遗钟》（文明考古）\n主角是失明灯塔守望者");
     expect(withPremise2).not.toContain("烬火长明");
   });
+
+  it("preserves user-typed premise across close/reopen when external prop did not change, and ignores IME Escape (1815 F1/F2)", async () => {
+    fetchJsonMock.mockResolvedValue({ genres: [{ id: "xuanhuan", name: "玄幻" }] });
+    render(<TitleCandidatesPopover onSelectTitle={vi.fn()} initialPremise="" t={identityT} isZh />);
+
+    // 打开输入前提与题材
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    await waitFor(() => expect(screen.getByRole("option", { name: "玄幻" })).toBeTruthy());
+    fireEvent.change(screen.getByTestId("title-candidates-premise"), { target: { value: "用户在浮层手打的前提" } });
+    fireEvent.change(screen.getByTestId("title-candidates-genre"), { target: { value: "xuanhuan" } });
+
+    // F2：IME 组合期按 Escape 不得关闭浮层
+    fireEvent.keyDown(document, { key: "Escape", isComposing: true });
+    expect(screen.getByTestId("title-candidates-panel")).toBeTruthy();
+
+    // F1：非组合期按 Escape 关闭后再重开（外部 initialPremise 未变），手打前提与题材必须保留
+    fireEvent.keyDown(document, { key: "Escape", isComposing: false });
+    expect(screen.queryByTestId("title-candidates-panel")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    expect((screen.getByTestId("title-candidates-premise") as HTMLTextAreaElement).value).toBe("用户在浮层手打的前提");
+    expect((screen.getByTestId("title-candidates-genre") as HTMLSelectElement).value).toBe("xuanhuan");
+  });
 });
