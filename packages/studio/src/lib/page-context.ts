@@ -85,6 +85,7 @@ export function deriveBookProgressSummary(
 }
 
 export interface BookApiChapterSummary {
+  readonly number?: number;
   readonly status?: string;
 }
 
@@ -154,18 +155,26 @@ export function deriveBookProgressFromApi(input: {
 }
 
 /**
- * 1817 号（R117 审查 G1）：校验侧栏打开的章号归属，杜绝切书瞬间将书 A 章号串染到书 B。
+ * 1817 号（R117 审查 G1）+ 1818 号（H2 删章悬空章号防护）：
+ * 校验侧栏打开的章号归属与存在性，既杜绝切书瞬间将书 A 章号串染到书 B，
+ * 又在已知该书真实章节集合时拦截已被删除/回滚的悬空章号。
  */
 export function resolveFocusedChapterForBook(input: {
   readonly activeBookId?: string | null;
   readonly artifactBookId?: string | null;
   readonly artifactChapter?: number | null;
+  readonly existingChapterNumbers?: ReadonlySet<number> | null;
 }): number | null {
   if (!input.activeBookId) return null;
   if (input.artifactBookId !== null && input.artifactBookId !== undefined && input.artifactBookId !== input.activeBookId) {
     return null;
   }
-  return input.artifactChapter ?? null;
+  const chapter = input.artifactChapter ?? null;
+  if (chapter === null) return null;
+  if (input.existingChapterNumbers && !input.existingChapterNumbers.has(chapter)) {
+    return null;
+  }
+  return chapter;
 }
 
 export interface StudioPageContextInput {

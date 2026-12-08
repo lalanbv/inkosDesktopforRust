@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
 import type { HashRoute } from "../hooks/use-hash-route";
 import type { TFunction } from "../hooks/use-i18n";
-import type { PageProgressSummary } from "@actalk/inkos-core/utils/page-context";
 import {
   buildStudioPageContext,
   deriveBookProgressFromApi,
@@ -350,22 +349,24 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
   const artifactBookId = useChatStore((s) => s.artifactBookId);
   const artifactChapter = useChatStore((s) => s.artifactChapter);
   const bookDataVersion = useChatStore((s) => s.bookDataVersion);
-  const [loadedBookProgress, setLoadedBookProgress] = useState<{
+  const [loadedBookData, setLoadedBookData] = useState<{
     readonly bookId: string;
-    readonly progress: PageProgressSummary;
+    readonly chapters?: ReadonlyArray<BookApiChapterSummary>;
+    readonly truthFiles?: ReadonlyArray<BookApiTruthFileSummary>;
   } | null>(null);
 
-  // 1817 号（R117 审查 G3）：在 ChatPage 自身受控拉取真实进度摘要（独立于三栏
-  // ContextDock 展开/关闭状态），带 AbortController 取消与 bookId 身份绑定防切书串态；
-  // 任何失败静默回退到 bookChaptersWritten，绝不阻塞聊天。
+  // 1817 号（G3）+ 1818 号（H1 消双发/H2 悬空章号）：在 ChatPage 自身受控拉取真实进度摘要
+  // （独立于三栏 ContextDock 展开/关闭状态），带 AbortController 取消与 bookId 身份绑定防切书串态；
+  // effect 仅依赖 [activeBookId, mode, bookDataVersion]（不依赖 bookChaptersWritten 消除首屏与
+  // 写章后的自中止双发），任何失败静默回退到 bookChaptersWritten，绝不阻塞聊天。
   useEffect(() => {
     if (!activeBookId || mode !== "book") {
-      setLoadedBookProgress(null);
+      setLoadedBookData(null);
       return;
     }
     const controller = new AbortController();
     const targetBookId = activeBookId;
-    setLoadedBookProgress((prev) => (prev?.bookId === targetBookId ? prev : null));
+    setLoadedBookData((prev) => (prev?.bookId === targetBookId ? prev : null));
     void Promise.allSettled([
       fetchJson<{ chapters?: ReadonlyArray<BookApiChapterSummary> }>(
         `/books/${encodeURIComponent(targetBookId)}`,
@@ -384,26 +385,33 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
         ? truthRes.value.files
         : undefined;
       if (!chapters && !truthFiles) return;
-      const derived = deriveBookProgressFromApi({
-        chapters,
-        truthFiles,
-        fallbackChaptersWritten: bookChaptersWritten,
-      });
-      if (derived) {
-        setLoadedBookProgress({ bookId: targetBookId, progress: derived });
-      }
+      setLoadedBookData({ bookId: targetBookId, chapters, truthFiles });
     });
     return () => {
       controller.abort();
     };
-  }, [activeBookId, mode, bookDataVersion, bookChaptersWritten]);
+  }, [activeBookId, mode, bookDataVersion]);
 
   const currentPageContext = useMemo(() => {
+    const matched = activeBookId && mode === "book" && loadedBookData?.bookId === activeBookId
+      ? loadedBookData
+      : null;
     const progress = activeBookId && mode === "book"
-      ? (loadedBookProgress?.bookId === activeBookId
-          ? loadedBookProgress.progress
+      ? (matched
+          ? deriveBookProgressFromApi({
+              chapters: matched.chapters,
+              truthFiles: matched.truthFiles,
+              fallbackChaptersWritten: bookChaptersWritten,
+            })
           : deriveBookProgressSummary({ chaptersWritten: bookChaptersWritten }))
       : undefined;
+    const existingChapterNumbers = matched?.chapters
+      ? new Set(
+          matched.chapters
+            .map((ch) => ch?.number)
+            .filter((n): n is number => typeof n === "number" && Number.isSafeInteger(n)),
+        )
+      : null;
     return buildStudioPageContext({
       route: currentRoute,
       fallbackPageId: resolveChatModePageId(mode),
@@ -411,10 +419,11 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
         activeBookId,
         artifactBookId,
         artifactChapter,
+        existingChapterNumbers,
       }),
       progress,
     });
-  }, [currentRoute, mode, activeBookId, artifactBookId, artifactChapter, bookChaptersWritten, loadedBookProgress]);
+  }, [currentRoute, mode, activeBookId, artifactBookId, artifactChapter, bookChaptersWritten, loadedBookData]);
   // 切会话时复位打字机聚焦——索引跨会话无意义，残留会把新会话消息无端降暗。
   useEffect(() => {
     setActiveMessage(null);

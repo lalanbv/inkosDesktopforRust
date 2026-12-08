@@ -109,6 +109,23 @@ describe("R117 Studio page-context derivation", () => {
         artifactChapter: 3,
       }),
     ).toBeNull();
+    // 1818 H2：删章/回滚后悬空章号不得发往模型
+    expect(
+      resolveFocusedChapterForBook({
+        activeBookId: "b1",
+        artifactBookId: "b1",
+        artifactChapter: 2,
+        existingChapterNumbers: new Set([1]),
+      }),
+    ).toBeNull();
+    expect(
+      resolveFocusedChapterForBook({
+        activeBookId: "b1",
+        artifactBookId: "b1",
+        artifactChapter: 2,
+        existingChapterNumbers: new Set([1, 2]),
+      }),
+    ).toBe(2);
   });
 
   it("derives real progress facets from /books/:id and /books/:id/truth ignoring zero-byte placeholders (1817 G3)", () => {
