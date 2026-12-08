@@ -63,6 +63,9 @@ const LEDGER: Readonly<Record<string, { readonly budget: number; readonly reason
   // cli TUI 面同承接），studio 本文件仅剩薄壳——预算清零，条目注销。
   // 时间线节拍注入 write-next 的 context（引擎规划输入，语言随书创作语言语义）。
   "pages/BookTimeline.tsx": { budget: 3, reason: "引擎输入 context（创作语言语义面）" },
+  // R118/1811 号：改名后地基修订的 instruction（LLM 引擎输入，随书创作语言
+  // 语义面——与 BookTimeline 同款定性，非 UI 文案；模板串被分类器按段计 2）。
+  "pages/BookDetail.tsx": { budget: 2, reason: "地基修订 instruction（引擎输入，创作语言语义面；模板串分段计 2）" },
   // 崩溃边界刻意零 i18n 依赖（文件头注释备案：崩溃源可能是任意 import 链）。
   "components/ErrorBoundary.tsx": { budget: 2, reason: "崩溃边界刻意零依赖（文件头备案）" },
   // 「运行时诊断文件 / Runtime diagnostic」斜杠双语懒形（两语并排可见）。

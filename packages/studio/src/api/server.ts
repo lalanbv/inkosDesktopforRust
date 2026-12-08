@@ -11078,7 +11078,12 @@ function yamlScalar(value: unknown): string {
       /** R51/1654 号：number=设置、null=清除、undefined=不动（Rust 同语义）。 */
       targetWords?: number | null;
       deadline?: string | null;
+      /** R118/1811 号：书名改名面——trim 后非空才生效，空串/纯空白 400。 */
+      title?: string;
     }>();
+    if (updates.title !== undefined && (typeof updates.title !== "string" || updates.title.trim() === "")) {
+      return c.json({ error: "title must be a non-empty string" }, 400);
+    }
     try {
       const book = await state.loadBookConfig(id);
       const updated = {
@@ -11093,6 +11098,7 @@ function yamlScalar(value: unknown): string {
         ...(updates.deadline !== undefined
           ? { deadline: updates.deadline === null || updates.deadline === "" ? undefined : updates.deadline }
           : {}),
+        ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
         updatedAt: new Date().toISOString(),
       };
       await state.saveBookConfig(id, updated);

@@ -333,6 +333,8 @@ const strings = {
   // R58/1676 号：驳回钮的两步确认——点名回滚目标与去向。
   "book.confirmReject": { zh: "驳回后回滚到第 {n} 章的快照，这一章及其后的章节与状态移入回收站。", en: "Rejecting rolls back to the chapter {n} snapshot. This chapter and everything after it move to the trash." },
   "book.settings": { zh: "书籍设置", en: "Book Settings" },
+  // R118/1811 号：书名改名面（书籍设置行的标签）。
+  "book.settingsTitle": { zh: "书名", en: "Title" },
   "book.status": { zh: "状态", en: "Status" },
   "book.drafting": { zh: "草稿中...", en: "Drafting..." },
   "book.pipelineWriting": { zh: "后台正在写作，本页会在完成后自动刷新。", en: "Background writing is running. This page will refresh automatically when it finishes." },

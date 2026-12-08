@@ -358,6 +358,10 @@ pub struct UpdateBookBody {
     /// R51/1654 号：截止日（YYYY-MM-DD）——同 double Option 语义。
     #[serde(default, deserialize_with = "deserialize_double_option_string")]
     pub deadline: Option<Option<String>>,
+    /// R118/1811 号：书名改名面——trim 后非空才生效，空串/纯空白 400（TS
+    /// 同文同码）。书 id（目录名）保持不变=无幽灵树风险（建书时已派生）。
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 fn deserialize_double_option_value<'de, D>(
@@ -430,6 +434,17 @@ pub async fn update_book(
     }
     if let Some(value) = body.deadline.as_ref() {
         book.deadline = value.clone().filter(|deadline| !deadline.is_empty());
+    }
+    // R118/1811 号：书名改名面（trim 后非空才生效；空串/纯空白 400 同文同码）。
+    if let Some(title) = body.title.as_deref() {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "title must be a non-empty string" })),
+            );
+        }
+        book.title = trimmed.to_string();
     }
     book.updated_at = utc_now_iso();
     match runtime.state.save_book_config(&book_id, &book).await {
@@ -6361,6 +6376,44 @@ mod tests {
         let raw =
             std::fs::read_to_string(dir.path().join("books").join("b1").join("book.json")).unwrap();
         assert!(raw.contains("\"chapterWordCount\": 5000"));
+    }
+
+    #[tokio::test]
+    async fn update_book_renames_title_and_rejects_blank() {
+        // R118/1811 号：改名面——title 落盘 book.json（id/目录名不变=无幽灵树）；
+        // 空串/纯空白 400 同文，盘面不动。
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PUT",
+                "/api/v1/books/b1",
+                Some(r#"{"title":"  镜花新月  "}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let parsed = json_body(response).await;
+        assert_eq!(parsed["book"]["title"], "镜花新月");
+        let raw =
+            std::fs::read_to_string(dir.path().join("books").join("b1").join("book.json")).unwrap();
+        assert!(raw.contains("镜花新月"));
+
+        let response = app(runtime_for(dir.path()))
+            .oneshot(request(
+                "PUT",
+                "/api/v1/books/b1",
+                Some(r#"{"title":"   "}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let parsed = json_body(response).await;
+        assert_eq!(parsed["error"], "title must be a non-empty string");
+        // 400 后盘面保持新名（未被清空）。
+        let raw =
+            std::fs::read_to_string(dir.path().join("books").join("b1").join("book.json")).unwrap();
+        assert!(raw.contains("镜花新月"));
     }
 
     #[tokio::test]

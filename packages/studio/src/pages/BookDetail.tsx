@@ -317,6 +317,8 @@ export function BookDetail({
     // 1008 号：草稿库已按 core BookStatusSchema 校验返回，盲 `as` 转型撤销
     () => loadBookSettingsDraft(bookId)?.status ?? null,
   );
+  // R118/1811 号：书名改名面（不入草稿库——即时编辑即时保存；null=未动）。
+  const [settingsTitle, setSettingsTitle] = useState<string | null>(null);
   const persistSettingsDraft = useCallback(
     (patch: { wordCount?: number; targetChapters?: number; status?: BookStatus }) => {
       saveBookSettingsDraft(bookId, {
@@ -631,12 +633,34 @@ export function BookDetail({
       if (settingsWordCount !== null) body.chapterWordCount = settingsWordCount;
       if (settingsTargetChapters !== null) body.targetChapters = settingsTargetChapters;
       if (settingsStatus !== null) body.status = settingsStatus;
+      // R118/1811 号：书名改名面——trim 后非空才提交；改名成功后触发一次
+      // 地基修订（换名重演，best-effort 失败不阻断改名、提示可手动）。
+      const renamedTitle = settingsTitle?.trim() ?? "";
+      const renaming = renamedTitle.length > 0 && renamedTitle !== data.book.title;
+      if (renaming) body.title = renamedTitle;
       await fetchJson(`/books/${bookId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (renaming) {
+        // 地基修订=LLM 链（数十秒级）——fire-and-forget，不得阻塞 refetch
+        // 与保存按钮（1811 IAB 实证：await 版把页面卡在旧名整整一条链的时长）。
+        // 即发即忘调用面：失败只通知（best-effort，可从地基页手动重试）。
+        void (async () => {
+          try {
+            await fetchJson(`/books/${bookId}/foundation/revise`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ instruction: `书名已改为「${renamedTitle}」，请同步修订世界观设定中与书名相关的表述。` }),
+            });
+          } catch (e) {
+            notifyError("Foundation revision failed")(e);
+          }
+        })();
+      }
       refetch();
+      setSettingsTitle(null);
       // 1001 号：保存成功清草稿（真源已更新，覆盖层语义一致）
       clearBookSettingsDraft(bookId);
     } catch (e) {
@@ -1190,6 +1214,19 @@ export function BookDetail({
       <div className="paper-sheet rounded-2xl border border-border/40 shadow-sm p-6">
         <h2 className="text-sm font-bold uppercase tracking-widest text-muted-foreground mb-4">{t("book.settings")}</h2>
         <div className="flex flex-wrap items-end gap-4">
+          {/* R118/1811 号：书名改名面——编辑后随「保存设置」一并提交（改名
+           * 成功自动触发一次地基修订 best-effort）。 */}
+          <div className="flex flex-col gap-1">
+            <label htmlFor="settings-title" className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("book.settingsTitle")}</label>
+            <input
+              id="settings-title"
+              type="text"
+              value={settingsTitle ?? book.title}
+              onChange={(e) => setSettingsTitle(e.target.value)}
+              placeholder={book.title}
+              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 w-48"
+            />
+          </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="settings-word-count" className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("create.wordsPerChapter")}</label>
             <input
