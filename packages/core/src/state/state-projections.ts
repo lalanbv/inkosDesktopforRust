@@ -9,6 +9,10 @@ import { escapeTableCell } from "../utils/markdown-table.js";
 // 1684 号：跨腿排序口径统一码点序（Rust `String::cmp` 字节序同口径；localeCompare
 // 是 ICU 序，连 ASCII 大小写都与码点序不同）。
 import { compareByCodePoint } from "../utils/chapter-files.js";
+import {
+  EXPECTED_PAYOFF_CHAPTER_HEADER_EN,
+  EXPECTED_PAYOFF_CHAPTER_HEADER_ZH,
+} from "../utils/hook-payoff-chapter.js";
 
 export function renderHooksProjection(
   state: HooksState,
@@ -17,15 +21,30 @@ export function renderHooksProjection(
 ): string {
   void options;
   const title = language === "en" ? "# Pending Hooks" : "# 伏笔池";
+  // R119/1819 号：仅当存在任意伏笔带 expectedPayoffChapter 时追加第 8 列
+  // 「预计回收章 / expected_payoff_chapter」，存量无该字段时保持 7 列逐字节零回归。
+  const hasPayoffChapter = state.hooks.some(
+    (hook) => typeof hook.expectedPayoffChapter === "number" && hook.expectedPayoffChapter >= 1,
+  );
   const headers = language === "en"
-    ? [
-      "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | notes |",
-      "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    : [
-      "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 备注 |",
-      "| --- | --- | --- | --- | --- | --- | --- |",
-    ];
+    ? hasPayoffChapter
+      ? [
+        `| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | notes | ${EXPECTED_PAYOFF_CHAPTER_HEADER_EN} |`,
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      ]
+      : [
+        "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | notes |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+      ]
+    : hasPayoffChapter
+      ? [
+        `| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 备注 | ${EXPECTED_PAYOFF_CHAPTER_HEADER_ZH} |`,
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      ]
+      : [
+        "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 备注 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+      ];
 
   const rows = [...state.hooks]
     .sort((left, right) => (
@@ -33,17 +52,21 @@ export function renderHooksProjection(
       || left.lastAdvancedChapter - right.lastAdvancedChapter
       || left.hookId.localeCompare(right.hookId)
     ))
-    .map((hook) => `| ${
-        [
-          hook.hookId,
-          hook.startChapter,
-          hook.type,
-          hook.status,
-          hook.lastAdvancedChapter,
-          hook.expectedPayoff,
-          hook.notes,
-        ].map(escapeTableCell).join(" | ")
-      } |`);
+    .map((hook) => {
+      const cells = [
+        hook.hookId,
+        hook.startChapter,
+        hook.type,
+        hook.status,
+        hook.lastAdvancedChapter,
+        hook.expectedPayoff,
+        hook.notes,
+        ...(hasPayoffChapter
+          ? [hook.expectedPayoffChapter !== undefined ? String(hook.expectedPayoffChapter) : ""]
+          : []),
+      ];
+      return `| ${cells.map(escapeTableCell).join(" | ")} |`;
+    });
 
   return [title, "", ...headers, ...rows, ""].join("\n");
 }

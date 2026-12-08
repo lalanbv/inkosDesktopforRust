@@ -52,6 +52,7 @@ fn full_hook() -> HookRecord {
         status_raw: String::new(),
         last_advanced_chapter: 3,
         expected_payoff: String::new(),
+        expected_payoff_chapter: Some(12),
         payoff_timing: Some(HookPayoffTiming::MidArc),
         notes: String::new(),
         depends_on: Some(vec!["fk-1".into()]),
@@ -68,6 +69,7 @@ fn full_hook() -> HookRecord {
 fn sparse_hook() -> HookRecord {
     HookRecord {
         kind: None,
+        expected_payoff_chapter: None,
         payoff_timing: None,
         depends_on: None,
         pays_off_in_arc: None,

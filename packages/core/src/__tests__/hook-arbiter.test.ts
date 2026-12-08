@@ -164,4 +164,24 @@ describe("arbitrateRuntimeStateDeltaHooks", () => {
       }),
     })).toThrow();
   });
+
+  // R119/1819 号：canonical hook 创建透传候选的 expectedPayoffChapter。
+  it("passes expectedPayoffChapter through to the created canonical hook", () => {
+    const result = arbitrateRuntimeStateDeltaHooks({
+      hooks: [],
+      delta: createDelta({
+        chapter: 7,
+        newHookCandidates: [{
+          type: "artifact",
+          expectedPayoff: "Seal answers at midnight.",
+          expectedPayoffChapter: 9,
+          notes: "Fresh thread.",
+        }],
+      }),
+    });
+    const created = result.resolvedDelta.hookOps.upsert[0]!;
+    expect(created.expectedPayoffChapter).toBe(9);
+    expect(created.startChapter).toBe(7);
+    expect(created.status).toBe("open");
+  });
 });

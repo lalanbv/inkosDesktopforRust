@@ -301,6 +301,7 @@ mod tests {
             status_raw: String::new(),
             last_advanced_chapter: last,
             expected_payoff: String::new(),
+            expected_payoff_chapter: None,
             payoff_timing: None,
             notes: String::new(),
             depends_on: None,

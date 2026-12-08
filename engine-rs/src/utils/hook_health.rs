@@ -16,6 +16,10 @@ use crate::utils::hook_governance::{
     classify_hook_disposition, collect_stale_hook_debt, HookDisposition,
 };
 use crate::utils::hook_lifecycle::{describe_hook_lifecycle, HookLifecycleDescription};
+use crate::utils::hook_payoff_chapter::{
+    assess_expected_payoff_chapter, detect_duplicate_hook_plantings, DuplicatePlantingHookInput,
+    DuplicatePlantingReason, ExpectedPayoffAssessment, ExpectedPayoffStatus,
+};
 use crate::utils::hook_policy::HOOK_HEALTH_DEFAULTS;
 use crate::utils::language::WritingLanguage;
 
@@ -55,7 +59,7 @@ pub fn analyze_hook_health(params: &HookHealthParams<'_>) -> Vec<AuditIssue> {
         .iter()
         .filter(|h| {
             let st = hook_status_str(h.status);
-            let normalized = crate::utils::hook_lifecycle::normalize_stored_hook_status(&st);
+            let normalized = crate::utils::hook_lifecycle::normalize_stored_hook_status(st);
             !matches!(
                 normalized,
                 HookStatus::Resolved | HookStatus::Deferred | HookStatus::Superseded
@@ -67,12 +71,12 @@ pub fn analyze_hook_health(params: &HookHealthParams<'_>) -> Vec<AuditIssue> {
         .iter()
         .map(|hook| {
             let lc = describe_hook_lifecycle(
-                hook.payoff_timing.map(payoff_timing_str).as_deref(),
+                hook.payoff_timing.map(payoff_timing_str),
                 Some(&hook.expected_payoff),
                 Some(&hook.notes),
                 hook.start_chapter,
                 hook.last_advanced_chapter,
-                hook_status_str(hook.status).as_str(),
+                hook_status_str(hook.status),
                 params.chapter_number,
                 params.target_chapters,
             );
@@ -208,7 +212,163 @@ pub fn analyze_hook_health(params: &HookHealthParams<'_>) -> Vec<AuditIssue> {
         }
     }
 
+    // R119/1819 号：预计回收章已到/已过而未回收告警（与既有半衰/压力区告警并列，
+    // 恒为 warning 建议，未回收线索属写作决策不自动算错误）。
+    let overdue_expected: Vec<(&HookRecord, ExpectedPayoffAssessment)> = active_hooks
+        .iter()
+        .filter(|hook| {
+            if let Some(delta) = params.delta {
+                let disp = classify_hook_disposition(&hook.hook_id, delta);
+                !matches!(disp, HookDisposition::Resolve | HookDisposition::Defer)
+            } else {
+                true
+            }
+        })
+        .filter_map(|hook| {
+            let assessment = assess_expected_payoff_chapter(
+                hook_status_str(hook.status),
+                hook.expected_payoff_chapter,
+                params.chapter_number,
+            )?;
+            matches!(
+                assessment.status,
+                ExpectedPayoffStatus::Due | ExpectedPayoffStatus::Overdue
+            )
+            .then_some((*hook, assessment))
+        })
+        .collect();
+
+    if !overdue_expected.is_empty() {
+        issues.push(warning(
+            params.language,
+            build_expected_payoff_overdue_description(params.language, &overdue_expected),
+            if params.language == WritingLanguage::En {
+                "Schedule a payoff, update expectedPayoffChapter, or explicitly defer the hook."
+                    .to_string()
+            } else {
+                "请在后续章节安排回收、更新预计回收章号，或显式延后该伏笔。".to_string()
+            },
+        ));
+    }
+
     issues
+}
+
+/// R119/1819 号（v19 §4 可选增补）：同章重复埋设伏笔检查（可选 warning 建议，不自动判错）。
+pub fn analyze_duplicate_hook_plantings(
+    hooks: &[HookRecord],
+    language: WritingLanguage,
+) -> Vec<AuditIssue> {
+    let inputs: Vec<DuplicatePlantingHookInput<'_>> = hooks
+        .iter()
+        .map(|h| DuplicatePlantingHookInput {
+            hook_id: h.hook_id.as_str(),
+            start_chapter: h.start_chapter,
+            status: hook_status_str(h.status),
+            expected_payoff: h.expected_payoff.as_str(),
+            notes: h.notes.as_str(),
+        })
+        .collect();
+    let dups = detect_duplicate_hook_plantings(&inputs);
+    if dups.is_empty() {
+        return Vec::new();
+    }
+    let en = language == WritingLanguage::En;
+    dups.into_iter()
+        .map(|dup| {
+            let reason = match dup.reason {
+                DuplicatePlantingReason::SameNormalizedPayoff => {
+                    if en {
+                        "same expected payoff"
+                    } else {
+                        "预期回收描述重复"
+                    }
+                }
+                DuplicatePlantingReason::SameNormalizedNotes => {
+                    if en {
+                        "same notes"
+                    } else {
+                        "伏笔备注重复"
+                    }
+                }
+            };
+            warning(
+                language,
+                if en {
+                    format!(
+                        "Possible duplicate hook planting in chapter {}: {} and {} ({reason}).",
+                        dup.start_chapter, dup.first_hook_id, dup.duplicate_hook_id
+                    )
+                } else {
+                    format!(
+                        "第 {} 章存在疑似重复埋设的伏笔：{} 与 {}（{reason}）。",
+                        dup.start_chapter, dup.first_hook_id, dup.duplicate_hook_id
+                    )
+                },
+                if en {
+                    "Consider merging duplicate threads into one canonical hook, or keep both if intentional."
+                        .to_string()
+                } else {
+                    "建议将重复线索合并为同一伏笔，如系有意呼应可忽略。".to_string()
+                },
+            )
+        })
+        .collect()
+}
+
+fn build_expected_payoff_overdue_description(
+    language: WritingLanguage,
+    entries: &[(&HookRecord, ExpectedPayoffAssessment)],
+) -> String {
+    let en = language == WritingLanguage::En;
+    let joiner = if en { ", " } else { "、" };
+    let summarized: Vec<String> = entries
+        .iter()
+        .take(3)
+        .map(|(hook, assessment)| {
+            if en {
+                if assessment.overdue_by > 0 {
+                    format!(
+                        "{} (expected ch. {}, overdue by {})",
+                        hook.hook_id, assessment.expected_chapter, assessment.overdue_by
+                    )
+                } else {
+                    format!(
+                        "{} (expected ch. {}, due this chapter)",
+                        hook.hook_id, assessment.expected_chapter
+                    )
+                }
+            } else if assessment.overdue_by > 0 {
+                format!(
+                    "{}（预计第 {} 章回收，已过期 {} 章）",
+                    hook.hook_id, assessment.expected_chapter, assessment.overdue_by
+                )
+            } else {
+                format!(
+                    "{}（预计第 {} 章回收，本章到期）",
+                    hook.hook_id, assessment.expected_chapter
+                )
+            }
+        })
+        .collect();
+    let suffix = if entries.len() > summarized.len() {
+        let more = entries.len() - summarized.len();
+        if en {
+            format!(", +{more} more")
+        } else {
+            format!("，另有 {more} 条")
+        }
+    } else {
+        String::new()
+    };
+    let list = summarized.join(joiner);
+    if en {
+        format!(
+            "Hooks have reached or passed their expected payoff chapter without resolution: {list}{suffix}."
+        )
+    } else {
+        format!("以下伏笔已到达或超过预计回收章号仍未回收：{list}{suffix}。")
+    }
 }
 
 /// 压力区描述（top3 摘要 + 剩余计数）。对齐 TS `buildPressureDescription`。
@@ -300,25 +460,25 @@ fn warning(language: WritingLanguage, description: String, suggestion: String) -
     }
 }
 
-/// HookStatus 枚举 → serde 名字符串（normalize_stored_hook_status 接收 &str）。
-fn hook_status_str(status: HookStatus) -> String {
+/// HookStatus 枚举 → 静态 serde 名（零堆分配）。
+const fn hook_status_str(status: HookStatus) -> &'static str {
     match status {
-        HookStatus::Open => "open".to_string(),
-        HookStatus::Progressing => "progressing".to_string(),
-        HookStatus::Deferred => "deferred".to_string(),
-        HookStatus::Resolved => "resolved".to_string(),
-        HookStatus::Superseded => "superseded".to_string(),
+        HookStatus::Open => "open",
+        HookStatus::Progressing => "progressing",
+        HookStatus::Deferred => "deferred",
+        HookStatus::Resolved => "resolved",
+        HookStatus::Superseded => "superseded",
     }
 }
 
-/// HookPayoffTiming 枚举 → serde 名字符串（describe_hook_lifecycle 的 payoff_timing 接收 Option<&str>）。
-fn payoff_timing_str(timing: HookPayoffTiming) -> String {
+/// HookPayoffTiming 枚举 → 静态 serde 名（零堆分配）。
+const fn payoff_timing_str(timing: HookPayoffTiming) -> &'static str {
     match timing {
-        HookPayoffTiming::Immediate => "immediate".to_string(),
-        HookPayoffTiming::NearTerm => "near-term".to_string(),
-        HookPayoffTiming::MidArc => "mid-arc".to_string(),
-        HookPayoffTiming::SlowBurn => "slow-burn".to_string(),
-        HookPayoffTiming::Endgame => "endgame".to_string(),
+        HookPayoffTiming::Immediate => "immediate",
+        HookPayoffTiming::NearTerm => "near-term",
+        HookPayoffTiming::MidArc => "mid-arc",
+        HookPayoffTiming::SlowBurn => "slow-burn",
+        HookPayoffTiming::Endgame => "endgame",
     }
 }
 
@@ -337,6 +497,7 @@ mod tests {
             status_raw: String::new(),
             last_advanced_chapter: last_adv,
             expected_payoff: "Reveal the hidden truth".into(),
+            expected_payoff_chapter: None,
             payoff_timing: timing,
             notes: "Still unresolved".into(),
             depends_on: None,
@@ -374,6 +535,61 @@ mod tests {
         let hooks = vec![hook("h001", 2, 2, Some(HookPayoffTiming::MidArc))];
         let issues = analyze_hook_health(&params(WritingLanguage::Zh, 2, &hooks));
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    // R119/1819 号：预计回收章已到/已过而未回收 → warning（终态/延后不告警）。
+    #[test]
+    fn warns_when_expected_payoff_chapter_reached_without_resolution() {
+        let mut overdue = hook("h001", 2, 4, Some(HookPayoffTiming::MidArc));
+        overdue.expected_payoff_chapter = Some(8);
+        let mut due = hook("h002", 2, 4, Some(HookPayoffTiming::NearTerm));
+        due.expected_payoff_chapter = Some(10);
+        let issues = analyze_hook_health(&params(WritingLanguage::Zh, 11, &[overdue, due]));
+        let hit = issues.iter().find(|i| {
+            i.description.contains("预计第 8 章回收") && i.description.contains("预计第 10 章回收")
+        });
+        assert!(hit.is_some(), "{issues:?}");
+
+        // resolved 终态不告警。
+        let mut done = hook("h003", 2, 4, Some(HookPayoffTiming::MidArc));
+        done.expected_payoff_chapter = Some(8);
+        done.status = HookStatus::Resolved;
+        let issues = analyze_hook_health(&params(WritingLanguage::Zh, 20, &[done]));
+        assert!(
+            issues
+                .iter()
+                .all(|i| !i.description.contains("预计第 8 章回收")),
+            "{issues:?}"
+        );
+
+        // 未来章号不告警。
+        let mut future = hook("h004", 2, 4, Some(HookPayoffTiming::SlowBurn));
+        future.expected_payoff_chapter = Some(30);
+        let issues = analyze_hook_health(&params(WritingLanguage::Zh, 11, &[future]));
+        assert!(
+            issues
+                .iter()
+                .all(|i| !i.description.contains("预计第 30 章回收")),
+            "{issues:?}"
+        );
+    }
+
+    // R119/1819 号：同章重复埋设可选告警（同 payoff 同构命中、终态不参与）。
+    #[test]
+    fn duplicate_planting_analysis_flags_same_chapter_same_payoff() {
+        let mut a = hook("h-a", 3, 3, None);
+        a.expected_payoff = "揭开玉佩里的前朝密诏".into();
+        let mut b = hook("h-b", 3, 3, None);
+        b.expected_payoff = "揭开玉佩里的前朝密诏！".into();
+        let mut done = hook("h-done", 3, 3, None);
+        done.expected_payoff = "揭开玉佩里的前朝密诏".into();
+        done.status = HookStatus::Resolved;
+
+        let issues = analyze_duplicate_hook_plantings(&[a, b, done], WritingLanguage::Zh);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(issues[0].description.contains("h-a"));
+        assert!(issues[0].description.contains("h-b"));
+        assert!(issues[0].description.contains("第 3 章"));
     }
 
     #[test]

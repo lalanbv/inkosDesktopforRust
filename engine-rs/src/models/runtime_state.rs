@@ -122,6 +122,9 @@ pub struct HookRecord {
     pub last_advanced_chapter: u32,
     #[serde(default)]
     pub expected_payoff: String,
+    /// R119/1819 号：计划预计回收章号（正整数，可选；存量无键兼容，不改变 payoffTiming 与半衰章数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_payoff_chapter: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payoff_timing: Option<HookPayoffTiming>,
     #[serde(default)]
@@ -165,6 +168,8 @@ impl<'de> Deserialize<'de> for HookRecord {
             #[serde(default)]
             expected_payoff: String,
             #[serde(default)]
+            expected_payoff_chapter: Option<u32>,
+            #[serde(default)]
             payoff_timing: Option<HookPayoffTiming>,
             #[serde(default)]
             notes: String,
@@ -204,6 +209,7 @@ impl<'de> Deserialize<'de> for HookRecord {
             status_raw,
             last_advanced_chapter: raw.last_advanced_chapter,
             expected_payoff: raw.expected_payoff,
+            expected_payoff_chapter: raw.expected_payoff_chapter.filter(|&ch| ch >= 1),
             payoff_timing: raw.payoff_timing,
             notes: raw.notes,
             depends_on: raw.depends_on,
@@ -364,6 +370,9 @@ pub struct NewHookCandidate {
     pub kind: Option<HookKind>,
     #[serde(default)]
     pub expected_payoff: String,
+    /// R119/1819 号：新伏笔候选可携带计划预计回收章号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_payoff_chapter: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payoff_timing: Option<HookPayoffTiming>,
     #[serde(default)]

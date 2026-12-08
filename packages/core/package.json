@@ -69,6 +69,10 @@
       "types": "./dist/utils/hook-kind.d.ts",
       "import": "./dist/utils/hook-kind.js"
     },
+    "./utils/hook-payoff-chapter": {
+      "types": "./dist/utils/hook-payoff-chapter.d.ts",
+      "import": "./dist/utils/hook-payoff-chapter.js"
+    },
     "./utils/writing-goal": {
       "types": "./dist/utils/writing-goal.d.ts",
       "import": "./dist/utils/writing-goal.js"

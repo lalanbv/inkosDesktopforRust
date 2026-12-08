@@ -121,6 +121,7 @@ describe("runtime-state key parity (1703)", () => {
     expect(hook.halfLifeChapters).toBe(30);
     expect(hook.advancedCount).toBe(2);
     expect(hook.promoted).toBe(true);
+    expect(hook.expectedPayoffChapter).toBe(12);
   });
 
   it("still accepts the upstream-shaped hook without fork keys", () => {
@@ -130,6 +131,7 @@ describe("runtime-state key parity (1703)", () => {
     const hook = parsed.data.hooks[0]!;
     expect(hook.kind).toBeUndefined();
     expect(hook.payoffTiming).toBeUndefined();
+    expect(hook.expectedPayoffChapter).toBeUndefined();
   });
 
   it("still rejects statusRaw (memory-only field must never round-trip)", () => {

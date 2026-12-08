@@ -6778,14 +6778,27 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         join(root, "books", id, "story", "pending_hooks.md"),
         "utf-8",
       ).catch(() => readFile(join(storyDir, "pending_hooks.md"), "utf-8").catch(() => ""));
+      const parsedMdHooks = parsePendingHooks(hooksMarkdown);
       const kindById = new Map(
-        parsePendingHooks(hooksMarkdown)
+        parsedMdHooks
           .filter((hook) => hook.kind)
           .map((hook) => [hook.id, hook.kind]),
+      );
+      const payoffChapterById = new Map(
+        parsedMdHooks
+          .filter((hook) => hook.expectedPayoffChapter !== undefined)
+          .map((hook) => [hook.id, hook.expectedPayoffChapter!]),
       );
       const enrichedHooks = (hooksParsed.hooks ?? []).map((hook) => {
         const hookId = String(hook.hookId ?? "");
         const kind = kindById.get(hookId);
+        const jsonPayoffChapter =
+          typeof hook.expectedPayoffChapter === "number"
+          && Number.isSafeInteger(hook.expectedPayoffChapter)
+          && hook.expectedPayoffChapter >= 1
+            ? hook.expectedPayoffChapter
+            : undefined;
+        const expectedPayoffChapter = jsonPayoffChapter ?? payoffChapterById.get(hookId);
         return {
           hookId,
           startChapter: Number(hook.startChapter ?? 0),
@@ -6793,6 +6806,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           status: String(hook.status ?? "open"),
           lastAdvancedChapter: Number(hook.lastAdvancedChapter ?? 0),
           expectedPayoff: String(hook.expectedPayoff ?? ""),
+          ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
           notes: String(hook.notes ?? ""),
           ...(kind ? { kind } : {}),
         };
@@ -8797,21 +8811,38 @@ function yamlScalar(value: unknown): string {
         join(root, "books", bookId, "story", "pending_hooks.md"),
         "utf-8",
       ).catch(() => readFile(join(storyDir, "pending_hooks.md"), "utf-8").catch(() => ""));
+      const parsedMdHooks = parsePendingHooks(hooksMarkdown);
       const kindById = new Map(
-        parsePendingHooks(hooksMarkdown)
+        parsedMdHooks
           .filter((hook) => hook.kind)
           .map((hook) => [hook.id, hook.kind]),
       );
-      const enrichedHooks = (hooksParsed.hooks ?? []).map((hook) => ({
-        hookId: String(hook.hookId ?? ""),
-        startChapter: Number(hook.startChapter ?? 0),
-        type: String(hook.type ?? ""),
-        status: String(hook.status ?? "open"),
-        lastAdvancedChapter: Number(hook.lastAdvancedChapter ?? 0),
-        expectedPayoff: String(hook.expectedPayoff ?? ""),
-        notes: String(hook.notes ?? ""),
-        ...(kindById.get(String(hook.hookId ?? "")) ? { kind: kindById.get(String(hook.hookId ?? "")) } : {}),
-      }));
+      const payoffChapterById = new Map(
+        parsedMdHooks
+          .filter((hook) => hook.expectedPayoffChapter !== undefined)
+          .map((hook) => [hook.id, hook.expectedPayoffChapter!]),
+      );
+      const enrichedHooks = (hooksParsed.hooks ?? []).map((hook) => {
+        const hookId = String(hook.hookId ?? "");
+        const jsonPayoffChapter =
+          typeof hook.expectedPayoffChapter === "number"
+          && Number.isSafeInteger(hook.expectedPayoffChapter)
+          && hook.expectedPayoffChapter >= 1
+            ? hook.expectedPayoffChapter
+            : undefined;
+        const expectedPayoffChapter = jsonPayoffChapter ?? payoffChapterById.get(hookId);
+        return {
+          hookId,
+          startChapter: Number(hook.startChapter ?? 0),
+          type: String(hook.type ?? ""),
+          status: String(hook.status ?? "open"),
+          lastAdvancedChapter: Number(hook.lastAdvancedChapter ?? 0),
+          expectedPayoff: String(hook.expectedPayoff ?? ""),
+          ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
+          notes: String(hook.notes ?? ""),
+          ...(kindById.get(hookId) ? { kind: kindById.get(hookId) } : {}),
+        };
+      });
       const summariesParsed = JSON.parse(
         await readFile(join(storyDir, "state", "chapter_summaries.json"), "utf-8"),
       ) as { rows?: ReadonlyArray<{ chapter: number; hookActivity?: string }> };

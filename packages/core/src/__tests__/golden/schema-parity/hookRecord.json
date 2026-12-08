@@ -13,6 +13,7 @@
       "advancedCount",
       "coreHook",
       "dependsOn",
+      "expectedPayoffChapter",
       "halfLifeChapters",
       "kind",
       "payoffTiming",
@@ -103,6 +104,15 @@
       "expectedPayoff": {
         "default": "",
         "type": "string"
+      },
+      "expectedPayoffChapter": {
+        "description": "R119/1819 号：计划预计回收章号（正整数，可选；存量无键兼容，不改变 payoffTiming 与半衰章数）。",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
       },
       "halfLifeChapters": {
         "format": "uint32",
@@ -196,6 +206,7 @@
     "advancedCount",
     "coreHook",
     "dependsOn",
+    "expectedPayoffChapter",
     "halfLifeChapters",
     "kind",
     "payoffTiming",
@@ -208,6 +219,7 @@
     "coreHook",
     "dependsOn",
     "expectedPayoff",
+    "expectedPayoffChapter",
     "halfLifeChapters",
     "hookId",
     "kind",

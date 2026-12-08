@@ -416,6 +416,25 @@ export {
   type PageContext,
 } from "./utils/page-context.js";
 export {
+  MAX_EXPECTED_PAYOFF_CHAPTER,
+  EXPECTED_PAYOFF_CHAPTER_HEADER_ZH,
+  EXPECTED_PAYOFF_CHAPTER_HEADER_EN,
+  isTerminalOrPausedHookStatus,
+  isExpectedPayoffChapterHeader,
+  parseExpectedPayoffChapterCell,
+  clampExpectedPayoffChapter,
+  assessExpectedPayoffChapter,
+  isExpectedPayoffOverdue,
+  formatExpectedPayoffChapterLabel,
+  detectDuplicateHookPlantings,
+  type PayoffChapterClampReason,
+  type ClampedExpectedPayoffChapter,
+  type ExpectedPayoffStatus,
+  type ExpectedPayoffAssessment,
+  type DuplicateHookPlanting,
+  type DuplicatePlantingHookInput,
+} from "./utils/hook-payoff-chapter.js";
+export {
   ActionSourceSchema,
   ActionPayloadSchema,
   CreateBookActionPayloadSchema,

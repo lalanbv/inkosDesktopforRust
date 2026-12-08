@@ -26,13 +26,28 @@ pub fn render_hooks_projection(
     let title = if en { "# Pending Hooks" } else { "# 伏笔池" };
     // R23/407 号：第 14 列 kind——406 号走查发现 settle 落盘投影丢分类列
     // （TS 落盘走 renderHookSnapshot 已含第 14 列），补齐双端一致。
+    // R119/1819 号：仅当存在任意伏笔带 expected_payoff_chapter 时追加第 15 列
+    // 「预计回收章 / expected_payoff_chapter」，存量无该字段保持 14 列逐字节零回归。
+    let has_payoff_chapter = state
+        .hooks
+        .iter()
+        .any(|h| h.expected_payoff_chapter.is_some_and(|c| c >= 1));
     let header_row = if en {
-        "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |"
+        if has_payoff_chapter {
+            "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind | expected_payoff_chapter |"
+        } else {
+            "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |"
+        }
+    } else if has_payoff_chapter {
+        "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | 预计回收章 |"
     } else {
         "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 |"
     };
-    let separator =
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+    let separator = if has_payoff_chapter {
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    } else {
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    };
 
     let diagnostics = current_chapter.map(|c| compute_hook_diagnostics(&state.hooks, c));
 
@@ -135,6 +150,13 @@ pub fn render_hooks_projection(
         // R23/407 号：第 14 列 kind（规范 id，无 kind 空单元格）。
         if let Some(kind) = hook.kind {
             write_escaped_table_cell(&mut out, crate::utils::hook_kind::hook_kind_id(kind));
+        }
+        // R119/1819 号：第 15 列 expected_payoff_chapter（仅在表含该列时原位直写，0 allocs）。
+        if has_payoff_chapter {
+            out.push_str(" | ");
+            if let Some(ch) = hook.expected_payoff_chapter.filter(|&c| c >= 1) {
+                let _ = write!(out, "{ch}");
+            }
         }
         out.push_str(" |");
     }
@@ -345,6 +367,7 @@ mod tests {
             status_raw: String::new(),
             last_advanced_chapter: 0,
             expected_payoff: "soon".into(),
+            expected_payoff_chapter: None,
             payoff_timing: None,
             notes: String::new(),
             depends_on: None,

@@ -146,6 +146,9 @@ pub struct PromiseHookInput {
     pub last_advanced_chapter: i64,
     #[serde(default)]
     pub expected_payoff: String,
+    /// R119/1819 号：计划预计回收章号（正整数，可选；存量无键兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_payoff_chapter: Option<u32>,
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
@@ -283,6 +286,9 @@ pub struct PromiseTimelineEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_advanced_at: Option<i64>,
     pub expected_payoff: String,
+    /// R119/1819 号：计划预计回收章号透传（存量无值不出键）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_payoff_chapter: Option<u32>,
     pub state: &'static str,
     /// R23/396 号：规范类型分类透传（存量无 kind 不出键）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,13 +318,17 @@ pub fn build_promise_timeline(
             } else {
                 None
             };
+            let expected_payoff_chapter = hook.expected_payoff_chapter.filter(|&c| c >= 1);
             // 818 号：撤回终态投影——已撤回前提既非已兑付也非逾期/推进（805 生命周期延伸）。
             let state = if is_withdrawn(&hook.status) {
                 "withdrawn"
             } else if is_fulfilled(&hook.status) {
                 "fulfilled"
             } else {
-                let expected = parse_expected_chapter(&hook.expected_payoff);
+                // R119/1819 号：结构化 expected_payoff_chapter 优先于自由文本正则猜测。
+                let expected = expected_payoff_chapter
+                    .map(i64::from)
+                    .or_else(|| parse_expected_chapter(&hook.expected_payoff));
                 if expected.is_some_and(|expected| current_chapter >= expected) {
                     "overdue"
                 } else if last_advanced_at.is_some() {
@@ -347,6 +357,7 @@ pub fn build_promise_timeline(
                 opened_at: hook.start_chapter,
                 last_advanced_at,
                 expected_payoff: hook.expected_payoff.clone(),
+                expected_payoff_chapter,
                 state,
                 kind: hook.kind,
             }

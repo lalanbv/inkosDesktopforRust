@@ -149,6 +149,8 @@ function mergeHookRecord(existing: HookRecord, incoming: HookRecord): HookRecord
     return { ...existing, status: "superseded", notes: `${existing.notes}\n${incoming.notes.trim()}`.trim() };
   }
   const advanced = Math.max(existing.lastAdvancedChapter, incoming.lastAdvancedChapter);
+  // R119/1819 号：预计回收章号合并——取新值，无则留旧值（无值不出键，杜绝合并丢键）。
+  const expectedPayoffChapter = incoming.expectedPayoffChapter ?? existing.expectedPayoffChapter;
 
   return {
     ...existing,
@@ -157,6 +159,7 @@ function mergeHookRecord(existing: HookRecord, incoming: HookRecord): HookRecord
     status: existing.status === "resolved" ? "resolved" : incoming.status,
     lastAdvancedChapter: advanced,
     expectedPayoff: incoming.expectedPayoff.trim() || existing.expectedPayoff,
+    ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
     notes: incoming.notes.trim() || existing.notes,
   };
 }

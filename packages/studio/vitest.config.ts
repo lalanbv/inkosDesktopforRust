@@ -14,6 +14,8 @@ export default defineConfig({
       "@actalk/inkos-core/forecast/schema": resolve(__dirname, "../core/src/forecast/schema.ts"),
       // 399 号：core exports 新增的三个子路径（hook-kind 由 R23 引入）。
       "@actalk/inkos-core/utils/hook-kind": resolve(__dirname, "../core/src/utils/hook-kind.ts"),
+      // R119/1819 号：utils/hook-payoff-chapter subpath（伏笔预计回收章号夹紧/评估/解析，浏览器安全）
+      "@actalk/inkos-core/utils/hook-payoff-chapter": resolve(__dirname, "../core/src/utils/hook-payoff-chapter.ts"),
       "@actalk/inkos-core/utils/author-report": resolve(__dirname, "../core/src/utils/author-report.ts"),
       "@actalk/inkos-core/utils/author-error-catalog": resolve(__dirname, "../core/src/utils/author-error-catalog.ts"),
       "@actalk/inkos-core/llm/api-format": resolve(__dirname, "../core/src/llm/api-format.ts"),

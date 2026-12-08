@@ -439,6 +439,7 @@ async fn search_hooks(
                     status: hook.status.clone(),
                     last_advanced_chapter: hook.last_advanced_chapter,
                     expected_payoff: hook.expected_payoff.clone(),
+                    expected_payoff_chapter: None,
                     notes: hook.notes.clone(),
                     core_hook: false,
                     kind: kind_by_id.get(&hook.hook_id).copied(),

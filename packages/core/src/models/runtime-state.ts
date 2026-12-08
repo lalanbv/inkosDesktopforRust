@@ -45,6 +45,8 @@ export const HookRecordSchema = z.object({
   lastAdvancedChapter: z.number().int().min(0),
   // A stored hook may have an unspecified payoff. New candidates require one.
   expectedPayoff: z.string(),
+  // R119/1819 号：可选预计回收章号（正整数计划值，不改变 payoffTiming 与半衰章数）。
+  expectedPayoffChapter: z.number().int().min(1).optional(),
   notes: z.string(),
   dependsOn: z.array(z.string().min(1)).optional(),
   paysOffInArc: z.string().optional(),
@@ -186,6 +188,7 @@ export type HookOps = z.infer<typeof HookOpsSchema>;
 export const NewHookCandidateSchema = z.object({
   type: z.string().min(1),
   expectedPayoff: z.string().min(1),
+  expectedPayoffChapter: z.number().int().min(1).optional(),
   notes: z.string(),
 }).strict();
 

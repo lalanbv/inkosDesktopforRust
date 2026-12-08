@@ -1,0 +1,300 @@
+{
+  "_comment": "R119（1819 号）：伏笔预计回收章号双端共享 golden（TS core utils/hook-payoff-chapter.ts ↔ Rust engine-rs utils/hook_payoff_chapter.rs）。",
+  "parseCell": [
+    {
+      "input": "",
+      "expected": null
+    },
+    {
+      "input": "   ",
+      "expected": null
+    },
+    {
+      "input": "8",
+      "expected": 8
+    },
+    {
+      "input": " 120 ",
+      "expected": 120
+    },
+    {
+      "input": "第8章",
+      "expected": 8
+    },
+    {
+      "input": "第 42 章",
+      "expected": 42
+    },
+    {
+      "input": "Ch. 15",
+      "expected": 15
+    },
+    {
+      "input": "ch 9",
+      "expected": 9
+    },
+    {
+      "input": "Chapter 24",
+      "expected": 24
+    },
+    {
+      "input": "0",
+      "expected": null
+    },
+    {
+      "input": "-3",
+      "expected": null
+    },
+    {
+      "input": "第0章",
+      "expected": null
+    },
+    {
+      "input": "8-10",
+      "expected": null
+    },
+    {
+      "input": "100001",
+      "expected": null
+    },
+    {
+      "input": "100000",
+      "expected": 100000
+    },
+    {
+      "input": "第一卷末",
+      "expected": null
+    }
+  ],
+  "clamp": [
+    {
+      "raw": null,
+      "currentChapter": 5,
+      "targetChapters": 100,
+      "expectedValue": null,
+      "expectedReason": null
+    },
+    {
+      "raw": 12,
+      "currentChapter": 5,
+      "targetChapters": 100,
+      "expectedValue": 12,
+      "expectedReason": null
+    },
+    {
+      "raw": 5,
+      "currentChapter": 5,
+      "targetChapters": 100,
+      "expectedValue": 5,
+      "expectedReason": null
+    },
+    {
+      "raw": 3,
+      "currentChapter": 5,
+      "targetChapters": 100,
+      "expectedValue": 5,
+      "expectedReason": "below_current"
+    },
+    {
+      "raw": 0,
+      "currentChapter": 5,
+      "targetChapters": 100,
+      "expectedValue": 5,
+      "expectedReason": "below_current"
+    },
+    {
+      "raw": -2,
+      "currentChapter": 1,
+      "targetChapters": 50,
+      "expectedValue": 1,
+      "expectedReason": "below_current"
+    },
+    {
+      "raw": 150,
+      "currentChapter": 5,
+      "targetChapters": 100,
+      "expectedValue": 100,
+      "expectedReason": "above_target"
+    },
+    {
+      "raw": 250000,
+      "currentChapter": 5,
+      "targetChapters": null,
+      "expectedValue": 100000,
+      "expectedReason": "above_max"
+    },
+    {
+      "raw": 120,
+      "currentChapter": 120,
+      "targetChapters": 100,
+      "expectedValue": 120,
+      "expectedReason": null
+    },
+    {
+      "raw": 150,
+      "currentChapter": 120,
+      "targetChapters": 100,
+      "expectedValue": 120,
+      "expectedReason": "above_target"
+    }
+  ],
+  "assess": [
+    {
+      "status": "open",
+      "expectedPayoffChapter": 8,
+      "currentChapter": 5,
+      "expected": {
+        "expectedChapter": 8,
+        "status": "upcoming",
+        "overdueBy": 0
+      },
+      "expectedLabelZh": "预计第 8 章回收",
+      "expectedLabelEn": "Expected payoff Ch. 8"
+    },
+    {
+      "status": "progressing",
+      "expectedPayoffChapter": 8,
+      "currentChapter": 8,
+      "expected": {
+        "expectedChapter": 8,
+        "status": "due",
+        "overdueBy": 0
+      },
+      "expectedLabelZh": "预计第 8 章回收（本章到期）",
+      "expectedLabelEn": "Expected payoff Ch. 8 (due this chapter)"
+    },
+    {
+      "status": "open (stale)",
+      "expectedPayoffChapter": 8,
+      "currentChapter": 11,
+      "expected": {
+        "expectedChapter": 8,
+        "status": "overdue",
+        "overdueBy": 3
+      },
+      "expectedLabelZh": "预计第 8 章回收（已过期 3 章）",
+      "expectedLabelEn": "Expected payoff Ch. 8 (overdue by 3 ch.)"
+    },
+    {
+      "status": "resolved",
+      "expectedPayoffChapter": 8,
+      "currentChapter": 12,
+      "expected": null
+    },
+    {
+      "status": "superseded",
+      "expectedPayoffChapter": 8,
+      "currentChapter": 12,
+      "expected": null
+    },
+    {
+      "status": "deferred",
+      "expectedPayoffChapter": 8,
+      "currentChapter": 12,
+      "expected": null
+    },
+    {
+      "status": "open",
+      "expectedPayoffChapter": null,
+      "currentChapter": 12,
+      "expected": null
+    }
+  ],
+  "duplicatePlantings": [
+    {
+      "name": "same-chapter-same-payoff-flagged",
+      "hooks": [
+        {
+          "hookId": "h-b",
+          "startChapter": 3,
+          "status": "open",
+          "expectedPayoff": "揭开玉佩里的前朝密诏！",
+          "notes": "线索二"
+        },
+        {
+          "hookId": "h-a",
+          "startChapter": 3,
+          "status": "progressing",
+          "expectedPayoff": "揭开玉佩里的前朝密诏",
+          "notes": "线索一"
+        },
+        {
+          "hookId": "h-done",
+          "startChapter": 3,
+          "status": "resolved",
+          "expectedPayoff": "揭开玉佩里的前朝密诏",
+          "notes": "已回收不计"
+        }
+      ],
+      "expected": [
+        {
+          "firstHookId": "h-a",
+          "duplicateHookId": "h-b",
+          "startChapter": 3,
+          "reason": "same_normalized_payoff"
+        }
+      ]
+    },
+    {
+      "name": "different-chapter-or-short-text-not-flagged",
+      "hooks": [
+        {
+          "hookId": "h-1",
+          "startChapter": 2,
+          "status": "open",
+          "expectedPayoff": "揭开玉佩里的前朝密诏",
+          "notes": "短"
+        },
+        {
+          "hookId": "h-2",
+          "startChapter": 4,
+          "status": "open",
+          "expectedPayoff": "揭开玉佩里的前朝密诏",
+          "notes": "短"
+        },
+        {
+          "hookId": "h-3",
+          "startChapter": 0,
+          "status": "open",
+          "expectedPayoff": "揭开玉佩里的前朝密诏",
+          "notes": "种子未落章"
+        },
+        {
+          "hookId": "h-4",
+          "startChapter": 0,
+          "status": "open",
+          "expectedPayoff": "揭开玉佩里的前朝密诏",
+          "notes": "种子未落章"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "name": "same-chapter-same-notes-flagged",
+      "hooks": [
+        {
+          "hookId": "h-1",
+          "startChapter": 5,
+          "status": "open",
+          "expectedPayoff": "回收一",
+          "notes": "The iron seal glows only at midnight."
+        },
+        {
+          "hookId": "h-2",
+          "startChapter": 5,
+          "status": "open",
+          "expectedPayoff": "回收二",
+          "notes": "the iron seal glows only at midnight!"
+        }
+      ],
+      "expected": [
+        {
+          "firstHookId": "h-1",
+          "duplicateHookId": "h-2",
+          "startChapter": 5,
+          "reason": "same_normalized_notes"
+        }
+      ]
+    }
+  ]
+}

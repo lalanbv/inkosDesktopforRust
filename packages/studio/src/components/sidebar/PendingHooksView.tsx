@@ -3,7 +3,6 @@ import { HOOK_KIND_IDS, hookKindLabel, type HookKind } from "@actalk/inkos-core/
 import { cn } from "../../lib/utils";
 import { tr } from "../../lib/app-language";
 import { parsePendingHooks } from "../../lib/truth-display";
-
 interface PendingHooksViewProps {
   readonly content: string;
 }
@@ -157,6 +156,13 @@ export function PendingHooksView({ content }: PendingHooksViewProps) {
             )}
             {hook.payoff && (
               <span className="text-[12px] text-muted-foreground/50 ml-auto">{tr("回收", "Payoff")} · {hook.payoff}</span>
+            )}
+            {/* R119/1819 号：计划预计回收章号徽标（纯展示；逾期判定与标色在
+                承诺账本卡片 PromiseTimelineCard——那边有权威 currentChapter）。 */}
+            {hook.expectedPayoffChapter !== undefined && (
+              <span className="text-[12px] px-1.5 py-0.5 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400">
+                {tr(`预计第 ${hook.expectedPayoffChapter} 章回收`, `Payoff by ch. ${hook.expectedPayoffChapter}`)}
+              </span>
             )}
           </div>
           {/* 814 号：whitespace-pre-line——撤回 notes 形态为「既有 + 换行 + 依据」（811/812 号

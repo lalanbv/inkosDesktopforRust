@@ -409,6 +409,42 @@ fn bench_story_markdown_render(c: &mut Criterion) {
             inkos_engine::utils::story_markdown::render_hook_snapshot(&hooks, WritingLanguage::Zh)
         })
     });
+    // R119/1819 号：15 列形态（全部伏笔带 expected_payoff_chapter）——
+    // has_payoff_chapter 直写分支 + 逐行数字写入的热路径形态。
+    let hooks_r119: Vec<inkos_engine::models::runtime_state::HookRecord> = (1..=100)
+        .map(|i| {
+            serde_json::from_value(json!({
+                "hookId": format!("H{i:02}"),
+                "startChapter": i,
+                "type": if i % 3 == 0 { "main" } else { "sub" },
+                "status": if i % 4 == 0 { "progressing" } else { "open" },
+                "lastAdvancedChapter": i % 20,
+                "expectedPayoff": format!("第{}0章", i % 9 + 1),
+                "expectedPayoffChapter": i % 9 + 30,
+                "payoffTiming": TIMINGS[i % 5],
+                "dependsOn": if i % 5 == 0 { vec![format!("H{:02}", i - 1)] } else { vec![] },
+                "paysOffInArc": if i % 2 == 0 { "一卷" } else { "" },
+                "coreHook": i % 7 == 0,
+                "halfLifeChapters": if i % 6 == 0 { 5 } else { 0 },
+                "promoted": i % 2 == 0,
+                "notes": format!("第{i}条伏笔种子——长线叙事的承重桩，需要持续追踪其推进节奏与兑现时机。"),
+                "kind": if i % 3 == 0 { "promise" } else { "suspense" },
+            }))
+            .expect("hook r119 seed 反序列化失败")
+        })
+        .collect();
+    group.bench_function("render_hook_snapshot_100_r119_payoff_chapter", |b| {
+        iter_budgeted(
+            b,
+            "story_markdown_render/render_hook_snapshot_100_r119_payoff_chapter",
+            || {
+                inkos_engine::utils::story_markdown::render_hook_snapshot(
+                    &hooks_r119,
+                    WritingLanguage::Zh,
+                )
+            },
+        )
+    });
     // 719 号分段定位：settle 结算链全貌（resolve→normalize→infer 推导与渲染
     // 分离计时——正则预编译改动的收益归因）。
     group.bench_function("resolve_timing_x100", |b| {
@@ -1000,12 +1036,19 @@ const ALLOC_BUDGETS: &[(&str, usize)] = &[
     // 1775 号 0GC：四项 story_markdown_render 投影/快照直写化后收紧预算
     // （旧值 392/4584/2321/1412 → 新值 25/620/8/10，分配 −94%/−86%/−99.6%/−99.5%）。
     ("story_markdown_render/render_hook_snapshot_100", 25), //      21  纯 CPU：渲染
-    ("story_markdown_render/resolve_timing_x100", 0),       //           0  **应当零分配**
-    ("story_markdown_render/projections_hooks_100", 620),   //     566  纯 CPU：投影渲染
+    // R119/1819 号：15 列形态（全带 expected_payoff_chapter）——同单缓冲直写，
+    // 新增一列原位数字写入零分配增长（实测 21 与 14 列持平）；22 恰居直写绿/回退
+    // Vec 中间分配形态红之间。
+    (
+        "story_markdown_render/render_hook_snapshot_100_r119_payoff_chapter",
+        22,
+    ),
+    ("story_markdown_render/resolve_timing_x100", 0), //           0  **应当零分配**
+    ("story_markdown_render/projections_hooks_100", 620), //     566  纯 CPU：投影渲染
     ("story_markdown_render/projections_summaries_100", 8), //      2
     ("story_markdown_render/projections_current_state_100", 10), // 7
-    ("export_artifact/build_epub_12x3000", 5_088),          //           4_071  I/O：zip + 文件
-    ("backup_export/run_export_12ch", 1_162), //                   930  I/O：tar + gzip
+    ("export_artifact/build_epub_12x3000", 5_088),    //           4_071  I/O：zip + 文件
+    ("backup_export/run_export_12ch", 1_162),         //                   930  I/O：tar + gzip
     // 1779 号 0GC：state_bootstrap index.json/book.json 流式 Visitor 零 Value 物化
     // （list_books 812→265 实测 229 −38.9%、book_detail 680→515 实测 447 −24.6%）。
     ("read_chain/list_books", 265), //                    229  I/O：全量路由读链

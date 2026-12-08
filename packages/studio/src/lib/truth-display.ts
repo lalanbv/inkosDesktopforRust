@@ -200,6 +200,7 @@ export function hasTableRows(md: string): boolean {
 // --- pending_hooks.md ----------------------------------------------------
 
 import { normalizeHookKind, type HookKind } from "@actalk/inkos-core/utils/hook-kind";
+import { parseExpectedPayoffChapterCell } from "@actalk/inkos-core/utils/hook-payoff-chapter";
 
 export interface PendingHook {
   readonly id: string;
@@ -207,6 +208,8 @@ export interface PendingHook {
   readonly kind?: HookKind; // 分类 — R23 规范分类（词表外不臆测，缺省 undefined）
   readonly content: string; // 备注 — the actual foreshadow / setup text
   readonly payoff: string; // 回收卷 — where it pays off
+  /** R119/1819 号：预计回收章号（正整数；来自 预计回收章 / expected_payoff_chapter 列，缺省 undefined）。 */
+  readonly expectedPayoffChapter?: number;
   readonly core: boolean; // 核心 — load-bearing hook
   readonly promoted?: boolean; // 升级 — true means live hook debt; false means seed pool
   /** 2.0 显式状态表别名兼容（状态/status 列；fork 14 列存量无此列 → 空串）。 */
@@ -225,11 +228,11 @@ function splitTableRow(line: string): string[] {
     .map((c) => c.trim().replace(/<br\s*\/?>/gi, "\n").replace(/\\\|/g, "|"));
 }
 
-// pending_hooks.md is a 14-column tracking table (R23/394 号 added 分类/kind;
-// legacy 13-column rows parse identically). Only a few columns are
-// reader-facing; parse the table by header name (robust to column reordering)
-// and keep the meaningful ones so the UI can render browsable cards instead of
-// an unreadable wide table.
+// pending_hooks.md is a 14/15-column tracking table (R23/394 号 added 分类/kind;
+// R119/1819 号 added 预计回收章/expected_payoff_chapter; legacy 7/13/14-column rows
+// parse identically). Only a few columns are reader-facing; parse the table by
+// header name (robust to column reordering) and keep the meaningful ones so the
+// UI can render browsable cards instead of an unreadable wide table.
 export function parsePendingHooks(md: string): ReadonlyArray<PendingHook> {
   const rows = md.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("|"));
   if (rows.length < 2) return [];
@@ -238,6 +241,7 @@ export function parsePendingHooks(md: string): ReadonlyArray<PendingHook> {
   const idIdx = colOf("hook_id", "id");
   const typeIdx = colOf("类型", "type");
   const kindIdx = colOf("分类", "kind"); // R23/394 号：第 14 列（存量 13 列无此列）
+  const expectedPayoffChapterIdx = colOf("预计回收章", "expected_payoff_chapter"); // R119/1819 号
   const statusIdx = colOf("状态", "status");
   // fork 表「回收卷」是读者文案、「预期回收」是数字列——colOf 按表头位置扫描，
   // 别名顺序不影响命中，故两段查找：回收卷在场恒优先，2.0 表（无回收卷列）落到别名。
@@ -253,17 +257,24 @@ export function parsePendingHooks(md: string): ReadonlyArray<PendingHook> {
     .filter((line) => !/^\|\s*-{2,}/.test(line)) // drop the | --- | --- | separator
     .map(splitTableRow)
     .filter((cells) => cells.length === header.length)
-    .map((cells) => ({
-      id: idIdx >= 0 ? cells[idIdx] : "",
-      type: typeIdx >= 0 ? cells[typeIdx] : "",
-      kind: kindIdx >= 0 ? normalizeHookKind((cells[kindIdx] ?? "").trim()) : undefined,
-      content: contentIdx >= 0 ? cells[contentIdx] : "",
-      payoff: payoffIdx >= 0 ? cells[payoffIdx] : "",
-      core: coreIdx >= 0 && cells[coreIdx] === "是",
-      promoted: promotedIdx >= 0 ? parsePromotedCell(cells[promotedIdx]) : undefined,
-      // 2.0 显式状态表（状态/status 列）仅在表头在场时产出；fork 14 列存量无此列，形状不变。
-      ...(statusIdx >= 0 ? { status: cells[statusIdx] ?? "" } : {}),
-    }))
+    .map((cells) => {
+      const expectedPayoffChapter =
+        expectedPayoffChapterIdx >= 0
+          ? parseExpectedPayoffChapterCell(cells[expectedPayoffChapterIdx])
+          : undefined;
+      return {
+        id: idIdx >= 0 ? cells[idIdx] : "",
+        type: typeIdx >= 0 ? cells[typeIdx] : "",
+        kind: kindIdx >= 0 ? normalizeHookKind((cells[kindIdx] ?? "").trim()) : undefined,
+        content: contentIdx >= 0 ? cells[contentIdx] : "",
+        payoff: payoffIdx >= 0 ? cells[payoffIdx] : "",
+        ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
+        core: coreIdx >= 0 && cells[coreIdx] === "是",
+        promoted: promotedIdx >= 0 ? parsePromotedCell(cells[promotedIdx]) : undefined,
+        // 2.0 显式状态表（状态/status 列）仅在表头在场时产出；fork 14 列存量无此列，形状不变。
+        ...(statusIdx >= 0 ? { status: cells[statusIdx] ?? "" } : {}),
+      };
+    })
     .filter((hook) => hook.content.length > 0 || hook.id.length > 0);
 }
 

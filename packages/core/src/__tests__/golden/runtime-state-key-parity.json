@@ -17,7 +17,8 @@
     "optional+bootstrap 投影透传），产品引擎写入面不动；legacy-book-migration 的 strip() 同步保留六键。",
     "samples.rustShapedHook=产品引擎 serde 全键序列化形态活体样本（两腿读同一份）；",
     "samples.upstreamShapedHook=上游原形（向后兼容锁：旧文件必须继续被接受）。",
-    " 1807 追记：R104 批二精确档——hookRecord/chapterSummaryRow/currentStateFact 各登记 sourceFingerprint（Rust Option+skip conditional/TS zod optional；写入面=reducer sourceFingerprint 注入，存量无键=落启发档）。"
+    " 1807 追记：R104 批二精确档——hookRecord/chapterSummaryRow/currentStateFact 各登记 sourceFingerprint（Rust Option+skip conditional/TS zod optional；写入面=reducer sourceFingerprint 注入，存量无键=落启发档）。",
+    "1819 追记：R119 伏笔预计回收章号——hookRecord 登记 expectedPayoffChapter（Rust Option<u32>+skip conditional / TS zod int().min(1).optional()；存量无键向后兼容）。"
   ],
   "files": {
     "manifest": {
@@ -65,7 +66,8 @@
           "halfLifeChapters",
           "advancedCount",
           "promoted",
-          "sourceFingerprint"
+          "sourceFingerprint",
+          "expectedPayoffChapter"
         ],
         "never": [
           "statusRaw"
@@ -90,7 +92,8 @@
           "halfLifeChapters",
           "advancedCount",
           "promoted",
-          "sourceFingerprint"
+          "sourceFingerprint",
+          "expectedPayoffChapter"
         ],
         "absent": [
           "statusRaw"
@@ -230,7 +233,8 @@
       "coreHook": true,
       "halfLifeChapters": 30,
       "advancedCount": 2,
-      "promoted": true
+      "promoted": true,
+      "expectedPayoffChapter": 12
     },
     "upstreamShapedHook": {
       "hookId": "fk-upstream",

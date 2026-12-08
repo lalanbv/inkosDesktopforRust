@@ -72,6 +72,7 @@ export const FoundationDetailsToolSchema = Type.Object({
     hookId: Type.String({ minLength: 1 }),
     type: Type.String({ minLength: 1 }),
     expectedPayoff: Type.String({ minLength: 1 }),
+    expectedPayoffChapter: Type.Optional(Type.Integer({ minimum: 1 })),
     notes: Type.String(),
   })),
 });

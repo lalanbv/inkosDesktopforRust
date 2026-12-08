@@ -1015,6 +1015,10 @@ pub fn normalize_pending_hooks_section(section: &str, volume_map_raw: &str) -> S
                 },
                 last_advanced_chapter: normalized_progress,
                 expected_payoff: cell(5),
+                // R119/1819 号：若架构师产出的 15 列种子表含第 15 列预计回收章号则保留。
+                expected_payoff_chapter: row.get(14).and_then(|s| {
+                    crate::utils::hook_payoff_chapter::parse_expected_payoff_chapter_cell(s)
+                }),
                 payoff_timing: if phase6 {
                     normalize_payoff_timing(&cell(6))
                 } else {

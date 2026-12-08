@@ -246,11 +246,26 @@ fn parse_tension_cell(cell: Option<&String>) -> Option<i64> {
 /// 对齐 TS `parsePendingHooksMarkdown`：优先表格路径（过滤 hook_id 表头、空 id 行），
 /// fallback 到 bullet 列表（`- xxx` → notes-only hook，id=`hook-N`）。
 pub fn parse_pending_hooks_markdown(markdown: &str) -> Vec<HookRecord> {
-    let table_rows: Vec<Vec<String>> = parse_markdown_table_rows(markdown)
+    let all_rows = parse_markdown_table_rows(markdown);
+    // R119/1819 号：按表头第 8 列识别 TS 2.0 8 列形态（notes 在列 6、expected_payoff_chapter 在列 7），
+    // 与旧 Phase 5/6 的 8 列（payoff_timing 在列 6、notes 在列 7）零歧义分流。
+    let is_v2_eight_col_with_payoff_chapter = all_rows
+        .iter()
+        .find(|row| {
+            row.first()
+                .is_some_and(|c| c.eq_ignore_ascii_case("hook_id"))
+        })
+        .is_some_and(|header| {
+            header.len() == 8
+                && crate::utils::hook_payoff_chapter::is_expected_payoff_chapter_header(
+                    header[7].as_str(),
+                )
+        });
+    let table_rows: Vec<Vec<String>> = all_rows
         .into_iter()
         .filter(|row| {
             row.first()
-                .map(|c| c.to_lowercase() != "hook_id")
+                .map(|c| !c.eq_ignore_ascii_case("hook_id"))
                 .unwrap_or(true)
         })
         .filter(|row| {
@@ -262,7 +277,7 @@ pub fn parse_pending_hooks_markdown(markdown: &str) -> Vec<HookRecord> {
     if !table_rows.is_empty() {
         return table_rows
             .into_iter()
-            .map(|row| parse_pending_hook_row(&row))
+            .map(|row| parse_pending_hook_row(&row, is_v2_eight_col_with_payoff_chapter))
             .collect();
     }
 
@@ -288,6 +303,7 @@ pub fn parse_pending_hooks_markdown(markdown: &str) -> Vec<HookRecord> {
             status_raw: String::new(),
             last_advanced_chapter: 0,
             expected_payoff: String::new(),
+            expected_payoff_chapter: None,
             payoff_timing: None,
             notes,
             depends_on: None,
@@ -316,10 +332,27 @@ pub fn render_hook_snapshot(
     }
 
     let en = language == crate::utils::language::WritingLanguage::En;
+    // R119/1819 号：仅当存在任意伏笔带 expected_payoff_chapter 时追加第 15 列
+    // 「预计回收章 / expected_payoff_chapter」，存量无该字段保持 14 列逐字节零回归。
+    let has_payoff_chapter = hooks
+        .iter()
+        .any(|h| h.expected_payoff_chapter.is_some_and(|c| c >= 1));
     let headers: [&str; 2] = if en {
+        if has_payoff_chapter {
+            [
+                "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind | expected_payoff_chapter |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        } else {
+            [
+                "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        }
+    } else if has_payoff_chapter {
         [
-            "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | 预计回收章 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     } else {
         [
@@ -451,6 +484,13 @@ pub fn render_hook_snapshot(
                 .map(crate::utils::hook_kind::hook_kind_id)
                 .unwrap_or_default(),
         );
+        // R119/1819 号：第 15 列 expected_payoff_chapter（原位直写，0 allocs）。
+        if has_payoff_chapter {
+            out.push_str(" | ");
+            if let Some(ch) = hook.expected_payoff_chapter.filter(|&c| c >= 1) {
+                let _ = write!(out, "{ch}");
+            }
+        }
         out.push_str(" |");
     }
     out
@@ -767,14 +807,44 @@ fn parse_strict_chapter_integer(value: Option<&str>) -> u32 {
     }
 }
 
-/// 解析 pending hook 表格行为 [`HookRecord`]（含 Phase 7 元数据）。
+/// 解析 pending hook 表格行为 [`HookRecord`]（含 Phase 7 元数据 + R119 第 15 列/2.0 8 列形态）。
 ///
-/// 对齐 TS `parsePendingHookRow`：按列数分 7（legacy）/8（Phase5-6）/11（Phase7 compact）
-/// /12（+half_life）/13（+promoted）/14（R23 +kind）形态；payoff_timing 经
-/// [`normalize_hook_payoff_timing`](crate::utils::hook_lifecycle::normalize_hook_payoff_timing) 规范化。
-fn parse_pending_hook_row(row: &[String]) -> HookRecord {
+/// 对齐 TS `parsePendingHookRow`：按列数分 7（legacy）/8（TS 2.0 + R119 或 Phase5-6）/11（Phase7 compact）
+/// /12（+half_life）/13（+promoted）/14（R23 +kind）/15（R119 +expected_payoff_chapter）形态；
+/// payoff_timing 经 [`normalize_hook_payoff_timing`](crate::utils::hook_lifecycle::normalize_hook_payoff_timing) 规范化。
+fn parse_pending_hook_row(row: &[String], is_v2_eight_col_with_payoff_chapter: bool) -> HookRecord {
     use crate::utils::hook_lifecycle::normalize_hook_payoff_timing;
+    use crate::utils::hook_payoff_chapter::parse_expected_payoff_chapter_cell;
 
+    let cell = |idx: usize| row.get(idx).cloned().unwrap_or_default();
+    if is_v2_eight_col_with_payoff_chapter && row.len() == 8 {
+        let status_cell = cell(3);
+        let status = parse_hook_status(status_cell.clone());
+        return HookRecord {
+            kind: None,
+            hook_id: normalize_hook_id(row.first().map(|s| s.as_str())),
+            start_chapter: parse_strict_chapter_integer(row.get(1).map(|s| s.as_str())),
+            hook_type: cell(2),
+            status,
+            status_raw: status_cell,
+            last_advanced_chapter: parse_strict_chapter_integer(row.get(4).map(|s| s.as_str())),
+            expected_payoff: cell(5),
+            expected_payoff_chapter: parse_expected_payoff_chapter_cell(
+                row.get(7).map(|s| s.as_str()).unwrap_or_default(),
+            ),
+            payoff_timing: None,
+            notes: cell(6),
+            depends_on: None,
+            pays_off_in_arc: None,
+            core_hook: None,
+            half_life_chapters: None,
+            advanced_count: None,
+            promoted: None,
+            source_fingerprint: None,
+        };
+    }
+
+    let r119_payoff_chapter = row.len() >= 15;
     let phase8_kind = row.len() >= 14;
     let phase7_promoted = row.len() >= 13;
     let phase7_half_life = row.len() == 12;
@@ -801,7 +871,6 @@ fn parse_pending_hook_row(row: &[String]) -> HookRecord {
         row.get(7).cloned().unwrap_or_default()
     };
 
-    let cell = |idx: usize| row.get(idx).cloned().unwrap_or_default();
     let status_cell = cell(3);
     let status = parse_hook_status(status_cell.clone());
 
@@ -814,6 +883,7 @@ fn parse_pending_hook_row(row: &[String]) -> HookRecord {
         status_raw: status_cell,
         last_advanced_chapter: parse_strict_chapter_integer(row.get(4).map(|s| s.as_str())),
         expected_payoff: cell(5),
+        expected_payoff_chapter: None,
         payoff_timing,
         notes,
         depends_on: None,
@@ -841,6 +911,11 @@ fn parse_pending_hook_row(row: &[String]) -> HookRecord {
     // R23/393 号：第 14 列 kind（别名表归一化，词表外文本 → None 不臆测）。
     if phase8_kind {
         record.kind = crate::utils::hook_kind::normalize_hook_kind(cell(13).trim());
+    }
+    // R119/1819 号：第 15 列 expected_payoff_chapter（正整数，空或非法 → None）。
+    if r119_payoff_chapter {
+        record.expected_payoff_chapter =
+            parse_expected_payoff_chapter_cell(row.get(14).map(|s| s.as_str()).unwrap_or_default());
     }
     record
 }
@@ -1146,6 +1221,103 @@ mod tests {
         assert_eq!(h.promoted, Some(true));
         // notes 是第 13 列（index 12）。
         assert_eq!(h.notes, "unresolved");
+    }
+
+    #[test]
+    fn parse_pending_hooks_markdown_ts2_v2_eight_col_payoff_chapter() {
+        // R119/1819 号：TS 2.0 8 列形态（表头第 8 列 = 预计回收章）——notes 在列 6、
+        // expected_payoff_chapter 在列 7；与 Phase5/6 的 8 列（timing 在列 6）零歧义分流。
+        let md = "| hook_id | start_chapter | type | status | last_advanced_chapter | expected_payoff | notes | expected_payoff_chapter |\n\
+                  | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+                  | mentor-debt | 1 | relationship | open | 3 | Reveal the debt | unresolved | 18 |\n\
+                  | no-plan | 2 | plot | open | 2 |  | 无计划 |  |";
+        let hooks = parse_pending_hooks_markdown(md);
+        assert_eq!(hooks.len(), 2);
+        let h0 = &hooks[0];
+        assert_eq!(h0.hook_id, "mentor-debt");
+        assert_eq!(h0.notes, "unresolved");
+        assert_eq!(h0.expected_payoff_chapter, Some(18));
+        assert_eq!(h0.payoff_timing, None);
+        let h1 = &hooks[1];
+        assert_eq!(h1.expected_payoff_chapter, None);
+        assert_eq!(h1.notes, "无计划");
+    }
+
+    #[test]
+    fn parse_pending_hooks_markdown_phase5_eight_col_unaffected_by_header_guard() {
+        // Phase5/6 的 8 列（第 8 列 notes，第 7 列 timing）不被 R119 表头守卫误判——
+        // notes 仍取 index 7、payoff_timing 照常归一化、无 expected_payoff_chapter。
+        let md = "| h01 | 1 | mystery | open | 5 | payoff | mid-arc | unresolved |";
+        let h = &parse_pending_hooks_markdown(md)[0];
+        assert_eq!(h.notes, "unresolved");
+        assert_eq!(h.payoff_timing, Some(HookPayoffTiming::MidArc));
+        assert_eq!(h.expected_payoff_chapter, None);
+    }
+
+    #[test]
+    fn parse_pending_hooks_markdown_r119_15_col_payoff_chapter() {
+        // R119/1819 号：15 列形态（Phase7 全形 + kind + expected_payoff_chapter）。
+        let md = "| h01 | 1 | mystery | open | 5 | payoff | mid-arc | h02 | arc1 | ✓ | 30 | promoted | unresolved | suspense | 12 |";
+        let h = &parse_pending_hooks_markdown(md)[0];
+        assert_eq!(
+            h.kind,
+            Some(crate::models::runtime_state::HookKind::Suspense)
+        );
+        assert_eq!(h.expected_payoff_chapter, Some(12));
+        // 非法/空第 15 列 → None（不臆测）。
+        let md_bad = "| h01 | 1 | mystery | open | 5 | payoff | mid-arc | h02 | arc1 | ✓ | 30 | promoted | unresolved | suspense | 8-10 |";
+        let h_bad = &parse_pending_hooks_markdown(md_bad)[0];
+        assert_eq!(h_bad.expected_payoff_chapter, None);
+    }
+
+    #[test]
+    fn render_hook_snapshot_r119_round_trips_payoff_chapter() {
+        // R119/1819 号：15 列渲染 → 解析往返保真；无键伏笔渲染 14 列零回归。
+        use crate::utils::language::WritingLanguage;
+        let mk = |plan: Option<u32>| HookRecord {
+            kind: Some(crate::models::runtime_state::HookKind::Suspense),
+            hook_id: "h01".into(),
+            start_chapter: 1,
+            hook_type: "mystery".into(),
+            status: HookStatus::Progressing,
+            status_raw: String::new(),
+            last_advanced_chapter: 5,
+            expected_payoff: "payoff".into(),
+            expected_payoff_chapter: plan,
+            payoff_timing: Some(HookPayoffTiming::MidArc),
+            notes: "unresolved".into(),
+            depends_on: Some(vec!["h02".into()]),
+            pays_off_in_arc: Some("arc1".into()),
+            core_hook: Some(true),
+            half_life_chapters: Some(30),
+            advanced_count: None,
+            promoted: Some(true),
+            source_fingerprint: None,
+        };
+
+        let md = crate::utils::story_markdown::render_hook_snapshot(
+            &[mk(Some(12)), mk(None)],
+            WritingLanguage::Zh,
+        );
+        let lines: Vec<&str> = md.lines().collect();
+        // 15 列表头 + 两条数据行（含 | --- | 分隔共 4 行）。
+        assert!(lines[0].contains("预计回收章"));
+        let parsed = parse_pending_hooks_markdown(&md);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].expected_payoff_chapter, Some(12));
+        assert_eq!(parsed[1].expected_payoff_chapter, None);
+        assert_eq!(
+            parsed[0].kind,
+            Some(crate::models::runtime_state::HookKind::Suspense)
+        );
+        assert_eq!(parsed[0].notes, "unresolved");
+
+        // 全部无键 → 14 列零回归（无「预计回收章」列）。
+        let md14 =
+            crate::utils::story_markdown::render_hook_snapshot(&[mk(None)], WritingLanguage::Zh);
+        assert!(!md14.contains("预计回收章"));
+        let parsed14 = parse_pending_hooks_markdown(&md14);
+        assert_eq!(parsed14[0].expected_payoff_chapter, None);
     }
 
     #[test]

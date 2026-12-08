@@ -319,6 +319,9 @@ ${reviseFrom.userFeedback || "（无）"}
       status: "deferred",
       lastAdvancedChapter: 0,
       expectedPayoff: hook.expectedPayoff.trim(),
+      ...(hook.expectedPayoffChapter !== undefined
+        ? { expectedPayoffChapter: hook.expectedPayoffChapter }
+        : {}),
       notes: hook.notes.trim(),
     }));
     const pendingHooks = renderHooksProjection({ hooks: initialHooks }, input.language);

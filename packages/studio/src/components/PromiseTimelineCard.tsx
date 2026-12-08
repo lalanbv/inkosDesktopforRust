@@ -26,6 +26,27 @@ interface PromisesPayload {
   readonly currentChapter: number;
 }
 
+// R119/1819 号：预计回收章逾期态配色（活跃伏笔才判逾期；终态/延后不标）。
+const PAUSED_OR_TERMINAL_PROMISE_STATES = new Set(["fulfilled", "withdrawn"]);
+
+function payoffChapterBadge(entry: PromiseTimelineEntry, currentChapter: number): {
+  readonly label: string;
+  readonly overdue: boolean;
+} | null {
+  if (typeof entry.expectedPayoffChapter !== "number" || entry.expectedPayoffChapter < 1) {
+    return null;
+  }
+  if (PAUSED_OR_TERMINAL_PROMISE_STATES.has(entry.state)) return null;
+  const overdue = currentChapter >= entry.expectedPayoffChapter;
+  return {
+    label: tr(
+      `预计第 ${entry.expectedPayoffChapter} 章回收`,
+      `Payoff by ch. ${entry.expectedPayoffChapter}`,
+    ),
+    overdue,
+  };
+}
+
 const STATE_STYLE: Record<PromiseTimelineEntry["state"], string> = {
   overdue: "bg-red-500/10 text-red-600",
   open: "bg-muted text-muted-foreground",
@@ -167,6 +188,23 @@ export function PromiseTimelineCard({ bookId }: { bookId: string }) {
               </span>
             )}
             {entry.summary && <span className="text-muted-foreground line-clamp-1">{entry.summary}</span>}
+            {(() => {
+              // R119/1819 号：预计回收章徽标——到期/过期红色档，未到期中性紫档。
+              const badge = payoffChapterBadge(entry, payload.currentChapter);
+              if (!badge) return null;
+              return (
+                <span
+                  className={cn(
+                    "text-[12px] px-1.5 py-0.5 rounded-full",
+                    badge.overdue
+                      ? "bg-red-500/10 text-red-600"
+                      : "bg-violet-500/10 text-violet-600",
+                  )}
+                >
+                  {badge.label}
+                </span>
+              );
+            })()}
             <span className="text-muted-foreground/70">
               {tr("开启", "opened")} {entry.openedAt || "—"}
               {entry.lastAdvancedAt !== undefined && ` · ${tr("推进", "advanced")} ${entry.lastAdvancedAt}`}

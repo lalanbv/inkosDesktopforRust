@@ -34,7 +34,9 @@ pub fn parse_settler_delta_output(content: &str) -> crate::Result<SettlerDeltaOu
     })?;
     // R23/394 号：LLM 边界的 kind 容错归一化——词表外的值删除而不是拒收
     // 整个结算增量（对齐 TS sanitizeHookKinds）。
-    let parsed = sanitize_hook_kinds(parsed);
+    // R119/1819 号：同步清洗可选 expectedPayoffChapter（容错字符串章号/夹紧越界/剔除乱码，
+    // 绝不因可选字段拒收整条伏笔或整份 delta）。
+    let parsed = sanitize_hook_entries(parsed);
     let delta: RuntimeStateDelta = serde_json::from_value(parsed).map_err(|e| {
         crate::EngineError::Constraint(format!("runtime state delta failed schema validation: {e}"))
     })?;
@@ -44,9 +46,14 @@ pub fn parse_settler_delta_output(content: &str) -> crate::Result<SettlerDeltaOu
     })
 }
 
-/// R23/394 号：upsert 条目与候选的 kind 值经别名表归一；不可归一的删除。
-/// 对齐 TS `sanitizeHookKinds`。
-fn sanitize_hook_kinds(mut parsed: serde_json::Value) -> serde_json::Value {
+/// R23/394 号 + R119/1819 号：upsert 条目与候选的 kind 与 expectedPayoffChapter 边界容错清洗。
+fn sanitize_hook_entries(mut parsed: serde_json::Value) -> serde_json::Value {
+    let delta_chapter = parsed
+        .get("chapter")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|c| u32::try_from(c).ok())
+        .unwrap_or(1)
+        .max(1);
     if let Some(upsert) = parsed
         .get_mut("hookOps")
         .and_then(|ops| ops.get_mut("upsert"))
@@ -54,6 +61,9 @@ fn sanitize_hook_kinds(mut parsed: serde_json::Value) -> serde_json::Value {
     {
         for entry in upsert.iter_mut() {
             sanitize_entry_kind(entry);
+            // upsert 允许既有伏笔保留历史预计回收章号（早于当前章用于触发过期提醒），
+            // 仅清洗 <= 0 / 超 MAX / 字符串数字形态。
+            sanitize_entry_expected_payoff_chapter(entry, 1);
         }
     }
     if let Some(candidates) = parsed
@@ -62,9 +72,38 @@ fn sanitize_hook_kinds(mut parsed: serde_json::Value) -> serde_json::Value {
     {
         for entry in candidates.iter_mut() {
             sanitize_entry_kind(entry);
+            // 新伏笔候选：早于当前章或超上限在写入边界夹紧到 [delta_chapter, MAX]，不拒绝整条记录。
+            sanitize_entry_expected_payoff_chapter(entry, delta_chapter);
         }
     }
     parsed
+}
+
+fn sanitize_entry_expected_payoff_chapter(entry: &mut serde_json::Value, min_chapter: u32) {
+    use crate::utils::hook_payoff_chapter::{
+        clamp_expected_payoff_chapter, parse_expected_payoff_chapter_cell,
+    };
+    let Some(obj) = entry.as_object_mut() else {
+        return;
+    };
+    let Some(raw) = obj.remove("expectedPayoffChapter") else {
+        return;
+    };
+    let parsed_i64 = match &raw {
+        serde_json::Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && f.fract() == 0.0)
+                .map(|f| f as i64)
+        }),
+        serde_json::Value::String(s) => parse_expected_payoff_chapter_cell(s).map(i64::from),
+        _ => None,
+    };
+    if let Some(clamped) = clamp_expected_payoff_chapter(parsed_i64, min_chapter, None).value {
+        obj.insert(
+            "expectedPayoffChapter".to_string(),
+            serde_json::Value::Number(serde_json::Number::from(clamped)),
+        );
+    }
 }
 
 fn sanitize_entry_kind(entry: &mut serde_json::Value) {

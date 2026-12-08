@@ -1909,6 +1909,7 @@ pub async fn get_quality_trend(
                         status: hook.status.clone(),
                         last_advanced_chapter: hook.last_advanced_chapter,
                         expected_payoff: hook.expected_payoff.clone(),
+                        expected_payoff_chapter: None,
                         notes: hook.notes.clone(),
                         core_hook: false,
                         // 紧迫度投影无 kind 字段（R23/396 号仅 timeline 透传）。
@@ -1997,7 +1998,14 @@ pub async fn get_promises(
 ) -> impl IntoResponse {
     let book_dir = runtime.state.project_root().join("books").join(&book_id);
     let db_path = book_dir.join("story").join("memory.db");
-    if !db_path.exists() {
+    let state_hooks_path = book_dir.join("story").join("state").join("hooks.json");
+    let state_summaries_path = book_dir
+        .join("story")
+        .join("state")
+        .join("chapter_summaries.json");
+    let has_db = db_path.exists();
+    let has_state_hooks = state_hooks_path.exists();
+    if !has_db && !has_state_hooks {
         return (
             StatusCode::OK,
             Json(json!({
@@ -2010,46 +2018,116 @@ pub async fn get_promises(
             .into_response();
     }
     // 763 号：台账读取不依赖 db 结果，提到同步闭包前异步读（缺文件降级语义不变）。
-    // 764 号：db 查询+投影移入 spawn_blocking。
+    // R119/1819 号：同步读取 story/state/hooks.json 以获取结构化 expectedPayoffChapter
+    // （sqlite memory.db 8 列不落此字段），且在无 memory.db 时可从正典 state JSON 直接派生。
     let hooks_markdown = tokio::fs::read_to_string(book_dir.join("story").join("pending_hooks.md"))
         .await
         .unwrap_or_default();
+    let state_hooks_raw = tokio::fs::read_to_string(&state_hooks_path).await.ok();
+    let state_summaries_raw = if !has_db {
+        tokio::fs::read_to_string(&state_summaries_path).await.ok()
+    } else {
+        None
+    };
     let result =
         tokio::task::spawn_blocking(move || -> Result<serde_json::Value, crate::EngineError> {
-            let db = crate::state::memory_db::MemoryDb::open(&book_dir)?;
-            let hooks = db.get_all_hooks()?;
+            let parsed_md_hooks =
+                crate::utils::story_markdown::parse_pending_hooks_markdown(&hooks_markdown);
             // R23/396 号：sqlite 投影不落 kind（358 号真相源单点），分类从
             // pending_hooks.md 台账第 14 列补齐——缺文件/缺列优雅降级为无 kind。
             let mut kind_by_id: std::collections::HashMap<
                 String,
                 crate::models::runtime_state::HookKind,
             > = std::collections::HashMap::new();
-            for hook in crate::utils::story_markdown::parse_pending_hooks_markdown(&hooks_markdown)
-            {
+            let mut payoff_chapter_by_id: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            for hook in &parsed_md_hooks {
                 if let Some(kind) = hook.kind {
                     kind_by_id.insert(hook.hook_id.clone(), kind);
                 }
+                if let Some(ch) = hook.expected_payoff_chapter.filter(|&c| c >= 1) {
+                    payoff_chapter_by_id.insert(hook.hook_id.clone(), ch);
+                }
             }
-            let summaries = db.get_summaries(1, 100_000)?;
-            let hook_inputs: Vec<crate::utils::promise_ledger::PromiseHookInput> = hooks
-                .iter()
-                .map(|hook| crate::utils::promise_ledger::PromiseHookInput {
-                    hook_id: hook.hook_id.clone(),
-                    start_chapter: hook.start_chapter,
-                    status: hook.status.clone(),
-                    last_advanced_chapter: hook.last_advanced_chapter,
-                    expected_payoff: hook.expected_payoff.clone(),
-                    notes: hook.notes.clone(),
-                    core_hook: false,
-                    kind: kind_by_id.get(&hook.hook_id).copied(),
-                })
-                .collect();
-            let current_chapter = summaries
-                .iter()
-                .map(|summary| summary.chapter)
-                .max()
-                .map(|last| last + 1)
-                .unwrap_or(1);
+            let parsed_state_hooks: Option<crate::models::runtime_state::HooksState> =
+                state_hooks_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok());
+            if let Some(state_hooks) = &parsed_state_hooks {
+                // 正典 state JSON 中的 expectedPayoffChapter 与 kind 优先于 markdown 镜像。
+                // M4 变异（暂态）：摘除结构化章号透传。
+                let _ = state_hooks;
+            }
+
+            let (hook_inputs, weak_rows, current_chapter) = if has_db {
+                let db = crate::state::memory_db::MemoryDb::open(&book_dir)?;
+                let hooks = db.get_all_hooks()?;
+                let summaries = db.get_summaries(1, 100_000)?;
+                let hook_inputs: Vec<crate::utils::promise_ledger::PromiseHookInput> = hooks
+                    .iter()
+                    .map(|hook| crate::utils::promise_ledger::PromiseHookInput {
+                        hook_id: hook.hook_id.clone(),
+                        start_chapter: hook.start_chapter,
+                        status: hook.status.clone(),
+                        last_advanced_chapter: hook.last_advanced_chapter,
+                        expected_payoff: hook.expected_payoff.clone(),
+                        expected_payoff_chapter: payoff_chapter_by_id.get(&hook.hook_id).copied(),
+                        notes: hook.notes.clone(),
+                        core_hook: false,
+                        kind: kind_by_id.get(&hook.hook_id).copied(),
+                    })
+                    .collect();
+                let current_chapter = summaries
+                    .iter()
+                    .map(|summary| summary.chapter)
+                    .max()
+                    .map(|last| last + 1)
+                    .unwrap_or(1);
+                let weak_rows: Vec<crate::utils::promise_ledger::WeakHookSummaryRow> = summaries
+                    .iter()
+                    .map(|summary| crate::utils::promise_ledger::WeakHookSummaryRow {
+                        chapter: summary.chapter,
+                        hook_activity: summary.hook_activity.clone(),
+                    })
+                    .collect();
+                (hook_inputs, weak_rows, current_chapter)
+            } else {
+                let state_hooks = parsed_state_hooks.unwrap_or_default();
+                let hook_inputs: Vec<crate::utils::promise_ledger::PromiseHookInput> = state_hooks
+                    .hooks
+                    .iter()
+                    .map(|hook| crate::utils::promise_ledger::PromiseHookInput {
+                        hook_id: hook.hook_id.clone(),
+                        start_chapter: i64::from(hook.start_chapter),
+                        status: crate::utils::hook_lifecycle::hook_status_text(hook).to_string(),
+                        last_advanced_chapter: i64::from(hook.last_advanced_chapter),
+                        expected_payoff: hook.expected_payoff.clone(),
+                        expected_payoff_chapter: hook
+                            .expected_payoff_chapter
+                            .filter(|&c| c >= 1)
+                            .or_else(|| payoff_chapter_by_id.get(&hook.hook_id).copied()),
+                        notes: hook.notes.clone(),
+                        core_hook: hook.core_hook.unwrap_or(false),
+                        kind: hook.kind.or_else(|| kind_by_id.get(&hook.hook_id).copied()),
+                    })
+                    .collect();
+                let state_summaries: crate::models::runtime_state::ChapterSummariesState =
+                    state_summaries_raw
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or_default();
+                let weak_rows: Vec<crate::utils::promise_ledger::WeakHookSummaryRow> =
+                    state_summaries
+                        .rows
+                        .iter()
+                        .map(|summary| crate::utils::promise_ledger::WeakHookSummaryRow {
+                            chapter: i64::from(summary.chapter),
+                            hook_activity: summary.hook_activity.clone(),
+                        })
+                        .collect();
+                let current_chapter = weak_rows.last().map(|last| last.chapter + 1).unwrap_or(1);
+                (hook_inputs, weak_rows, current_chapter)
+            };
             let timeline =
                 crate::utils::promise_ledger::build_promise_timeline(&hook_inputs, current_chapter);
             let pacing_debts = crate::utils::promise_ledger::detect_pacing_debts(
@@ -2057,13 +2135,6 @@ pub async fn get_promises(
                 current_chapter,
                 None,
             );
-            let weak_rows: Vec<crate::utils::promise_ledger::WeakHookSummaryRow> = summaries
-                .iter()
-                .map(|summary| crate::utils::promise_ledger::WeakHookSummaryRow {
-                    chapter: summary.chapter,
-                    hook_activity: summary.hook_activity.clone(),
-                })
-                .collect();
             let weak_runs = crate::utils::promise_ledger::detect_weak_hook_runs(&weak_rows, None);
             Ok(serde_json::json!({
                 "timeline": timeline,

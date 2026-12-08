@@ -258,6 +258,9 @@ export async function bootstrapStructuredStateFromMarkdown(params: {
             : ("open" as const),
           lastAdvancedChapter: hook.lastAdvancedChapter,
           expectedPayoff: hook.expectedPayoff,
+          ...(hook.expectedPayoffChapter !== undefined
+            ? { expectedPayoffChapter: hook.expectedPayoffChapter }
+            : {}),
           notes: hook.notes,
           ...(hook.dependsOn ? { dependsOn: [...hook.dependsOn] } : {}),
           ...(hook.paysOffInArc !== undefined ? { paysOffInArc: hook.paysOffInArc } : {}),

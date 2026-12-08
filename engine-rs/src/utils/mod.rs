@@ -54,6 +54,7 @@ pub mod hook_health;
 pub mod hook_kind;
 pub mod hook_ledger_validator;
 pub mod hook_lifecycle;
+pub mod hook_payoff_chapter;
 pub mod hook_policy;
 pub mod hook_promotion;
 pub mod hook_stale_detection;

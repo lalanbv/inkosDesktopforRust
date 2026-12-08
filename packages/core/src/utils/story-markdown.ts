@@ -12,6 +12,12 @@ import {
   resolveHookPayoffTiming,
 } from "./hook-lifecycle.js";
 import { normalizeHookKind } from "./hook-kind.js";
+import {
+  EXPECTED_PAYOFF_CHAPTER_HEADER_EN,
+  EXPECTED_PAYOFF_CHAPTER_HEADER_ZH,
+  isExpectedPayoffChapterHeader,
+  parseExpectedPayoffChapterCell,
+} from "./hook-payoff-chapter.js";
 
 export function renderSummarySnapshot(
   summaries: ReadonlyArray<StoredSummary>,
@@ -57,15 +63,31 @@ export function renderHookSnapshot(
 ): string {
   if (hooks.length === 0) return "- none";
 
+  // R119/1819 号：仅当存在任意伏笔带 expectedPayoffChapter 时追加第 15 列
+  // 「预计回收章 / expected_payoff_chapter」，存量无该字段时保持 14 列逐字节零回归。
+  const hasPayoffChapter = hooks.some(
+    (hook) => typeof hook.expectedPayoffChapter === "number" && hook.expectedPayoffChapter >= 1,
+  );
+
   const headers = language === "en"
-    ? [
-      "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |",
-      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    : [
-      "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 |",
-      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ];
+    ? hasPayoffChapter
+      ? [
+        `| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind | ${EXPECTED_PAYOFF_CHAPTER_HEADER_EN} |`,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ]
+      : [
+        "| hook_id | start_chapter | type | status | last_advanced | expected_payoff | payoff_timing | depends_on | pays_off_in_arc | core_hook | half_life | promoted | notes | kind |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ]
+    : hasPayoffChapter
+      ? [
+        `| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | ${EXPECTED_PAYOFF_CHAPTER_HEADER_ZH} |`,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ]
+      : [
+        "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ];
 
   return [
     ...headers,
@@ -85,6 +107,9 @@ export function renderHookSnapshot(
       hook.notes,
       // R23/394 号：第 14 列 kind（规范 id，无 kind 空单元格）。
       hook.kind ?? "",
+      ...(hasPayoffChapter
+        ? [hook.expectedPayoffChapter !== undefined ? String(hook.expectedPayoffChapter) : ""]
+        : []),
     ].map((cell) => escapeTableCell(String(cell))).join(" | ")).map((row) => `| ${row} |`),
   ].join("\n");
 }
@@ -135,13 +160,19 @@ function parseTensionCell(cell: string | undefined): number | undefined {
 }
 
 export function parsePendingHooksMarkdown(markdown: string): StoredHook[] {
-  const tableRows = parseMarkdownTableRows(markdown)
-    .filter((row) => (row[0] ?? "").toLowerCase() !== "hook_id");
+  const allRows = parseMarkdownTableRows(markdown);
+  const headerRow = allRows.find((row) => (row[0] ?? "").toLowerCase() === "hook_id");
+  // R119/1819 号：按表头第 8 列识别 TS 2.0 8 列形态（notes 在列 6、expected_payoff_chapter 在列 7），
+  // 与旧 Phase 5/6 的 8 列（payoff_timing 在列 6、notes 在列 7）零歧义分流。
+  const isV2EightColWithPayoffChapter = Boolean(
+    headerRow && headerRow.length === 8 && isExpectedPayoffChapterHeader(headerRow[7]),
+  );
+  const tableRows = allRows.filter((row) => (row[0] ?? "").toLowerCase() !== "hook_id");
 
   if (tableRows.length > 0) {
     return tableRows
       .filter((row) => normalizeHookId(row[0]).length > 0)
-      .map((row) => parsePendingHookRow(row));
+      .map((row) => parsePendingHookRow(row, isV2EightColWithPayoffChapter));
   }
 
   return markdown
@@ -352,16 +383,36 @@ export function normalizeHookId(value: string | undefined): string {
   return /[a-z0-9\u4e00-\u9fff]/iu.test(normalized) ? normalized : "";
 }
 
-function parsePendingHookRow(row: ReadonlyArray<string | undefined>): StoredHook {
+function parsePendingHookRow(
+  row: ReadonlyArray<string | undefined>,
+  isV2EightColWithPayoffChapter = false,
+): StoredHook {
   // Row shapes by length:
   //   7 (legacy pre-timing): id, ch, type, status, last_adv, expected, notes
-  //   8 (Phase 5/6):          id, ch, type, status, last_adv, expected, timing, notes
-  //  11 (Phase 7 ledger):     ... + depends_on, pays_off_in_arc, core_hook, notes
-  //  12 (Phase 7 hotfix 1):   ... + depends_on, pays_off_in_arc, core_hook, half_life, notes
-  //  13 (Phase 7 hotfix 2):   ... + depends_on, pays_off_in_arc, core_hook, half_life, promoted, notes
-  //  14 (R23/393):            ... + kind（规范分类；词表外文本 → undefined 不臆测）
+  //   8 (TS 2.0 + R119):     id, ch, type, status, last_adv, expected, notes, expected_payoff_chapter（表头判定）
+  //   8 (Phase 5/6):         id, ch, type, status, last_adv, expected, timing, notes
+  //  11 (Phase 7 ledger):    ... + depends_on, pays_off_in_arc, core_hook, notes
+  //  12 (Phase 7 hotfix 1):  ... + depends_on, pays_off_in_arc, core_hook, half_life, notes
+  //  13 (Phase 7 hotfix 2):  ... + depends_on, pays_off_in_arc, core_hook, half_life, promoted, notes
+  //  14 (R23/393):           ... + kind（规范分类；词表外文本 → undefined 不臆测）
+  //  15 (R119/1819):         ... + expected_payoff_chapter（正整数预计回收章号）
   //  additional trailing columns (e.g. stale/blocked diagnostic columns) are
   //  allowed — the parser skips past them to the notes column.
+  if (isV2EightColWithPayoffChapter && row.length === 8) {
+    const expectedPayoffChapter = parseExpectedPayoffChapterCell(row[7]);
+    return {
+      hookId: normalizeHookId(row[0]),
+      startChapter: parseStrictChapterInteger(row[1]),
+      type: row[2] ?? "",
+      status: normalizeStoredHookStatus(row[3] ?? "open"),
+      lastAdvancedChapter: parseStrictChapterInteger(row[4]),
+      expectedPayoff: row[5] ?? "",
+      ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
+      payoffTiming: undefined,
+      notes: row[6] ?? "",
+    };
+  }
+  const r119PayoffChapter = row.length >= 15;
   const phase8Kind = row.length >= 14;
   const phase7Promoted = row.length >= 13;
   const phase7HalfLife = row.length === 12;
@@ -401,8 +452,16 @@ function parsePendingHookRow(row: ReadonlyArray<string | undefined>): StoredHook
     promoted: phase7Promoted ? parseOptionalBooleanCell(row[11]) : undefined,
   };
   // R23/394 号：第 14 列 kind（别名表归一化）。
+  // R119/1819 号：第 15 列 expected_payoff_chapter（正整数，空或非法 → 省略）。
   if (phase8Kind) {
-    return { ...phase7Meta, kind: normalizeHookKind((row[13] ?? "").trim()) };
+    const expectedPayoffChapter = r119PayoffChapter
+      ? parseExpectedPayoffChapterCell(row[14])
+      : undefined;
+    return {
+      ...phase7Meta,
+      kind: normalizeHookKind((row[13] ?? "").trim()),
+      ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
+    };
   }
   return phase7Meta;
 }

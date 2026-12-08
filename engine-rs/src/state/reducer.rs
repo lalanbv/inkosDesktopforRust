@@ -315,6 +315,10 @@ fn merge_hook_record(
         status_raw: String::new(),
         last_advanced_chapter: advanced,
         expected_payoff,
+        // R119/1819 号：预计回收章号合并——取新值，无则留旧值（对齐 TS mergeHookRecord）。
+        expected_payoff_chapter: incoming
+            .expected_payoff_chapter
+            .or(existing.expected_payoff_chapter),
         payoff_timing: Some(resolved_timing),
         notes,
         // 其余字段保留 existing（对齐 TS ...existing 展开）
@@ -557,6 +561,7 @@ mod tests {
             status_raw: String::new(),
             last_advanced_chapter: last_adv,
             expected_payoff: "soon".into(),
+            expected_payoff_chapter: None,
             payoff_timing: None,
             notes: String::new(),
             depends_on: None,
@@ -765,6 +770,38 @@ mod tests {
                 .unwrap()
                 .status,
             Resolved
+        );
+    }
+
+    /// R119/1819 号：预计回收章号合并保真——「取新值，无则留旧值」（对齐 TS mergeHookRecord）。
+    #[test]
+    fn merge_hook_record_keeps_expected_payoff_chapter_take_new_keep_old() {
+        let mut existing = hook("h1", 1, 3);
+        existing.expected_payoff_chapter = Some(12);
+        let mut incoming_new = hook("h1", 1, 6);
+        incoming_new.expected_payoff_chapter = Some(18);
+        let incoming_absent = hook("h1", 1, 6);
+
+        // 新值在场 → 取新值。
+        assert_eq!(
+            merge_hook_record(&existing, &incoming_new)
+                .unwrap()
+                .expected_payoff_chapter,
+            Some(18)
+        );
+        // 新值缺席 → 留旧值（不丢键）。
+        assert_eq!(
+            merge_hook_record(&existing, &incoming_absent)
+                .unwrap()
+                .expected_payoff_chapter,
+            Some(12)
+        );
+        // 双方皆无 → None（无键形态零漂移）。
+        assert_eq!(
+            merge_hook_record(&incoming_absent, &incoming_absent)
+                .unwrap()
+                .expected_payoff_chapter,
+            None
         );
     }
 

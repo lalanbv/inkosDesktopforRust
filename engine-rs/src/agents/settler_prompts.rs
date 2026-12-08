@@ -152,6 +152,7 @@ fn build_settler_output_format(gp: &GenreProfile) -> String {
         \"status\": \"progressing\",
         \"lastAdvancedChapter\": 12,
         \"expectedPayoff\": \"揭开师债真相\",
+        \"expectedPayoffChapter\": 18,
         \"payoffTiming\": \"slow-burn\",
         \"notes\": \"本章为何推进/延后/回收\"
       }}
@@ -165,6 +166,7 @@ fn build_settler_output_format(gp: &GenreProfile) -> String {
       \"type\": \"mystery\",
       \"kind\": \"suspense\",
       \"expectedPayoff\": \"新伏笔未来要回收到哪里\",
+      \"expectedPayoffChapter\": 20,
       \"payoffTiming\": \"near-term\",
       \"notes\": \"本章为什么会形成新的未解问题\"
     }}

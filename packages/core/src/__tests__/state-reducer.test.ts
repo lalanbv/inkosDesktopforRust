@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyRuntimeStateDelta, type RuntimeStateSnapshot } from "../state/state-reducer.js";
+import { clampExpectedPayoffChapter } from "../utils/hook-payoff-chapter.js";
 
 describe("runtime state reducer contract", () => {
   it("keeps advancement history when a hook is deferred and advances it on resolution", () => {
@@ -116,6 +117,75 @@ describe("runtime state reducer contract", () => {
     expect(unstamped.hooks.hooks[0].sourceFingerprint).toBeUndefined();
     expect(unstamped.currentState.facts[0]?.sourceFingerprint).toBeUndefined();
     expect(unstamped.chapterSummaries.rows[0]?.sourceFingerprint).toBeUndefined();
+  });
+
+  // R119/1819 号：预计回收章号合并保真——「取新值，无则留旧值」，合并不丢键。
+  it("preserves expectedPayoffChapter across hook merge (take new, keep old)", () => {
+    const base = snapshot();
+    base.hooks.hooks[0] = {
+      ...base.hooks.hooks[0]!,
+      expectedPayoffChapter: 12,
+    };
+
+    // 新值在场 → 取新值。
+    const updated = applyRuntimeStateDelta({
+      snapshot: base,
+      delta: {
+        chapter: 1,
+        factOps: { upsert: [], expire: [] },
+        hookOps: {
+          upsert: [{
+            hookId: "ledger",
+            startChapter: 0,
+            type: "mystery",
+            status: "progressing",
+            lastAdvancedChapter: 1,
+            expectedPayoff: "Reveal the ledger origin.",
+            expectedPayoffChapter: 18,
+            notes: "Advanced.",
+          }],
+          mention: [],
+          resolve: [],
+          defer: [],
+        },
+        newHookCandidates: [],
+      },
+    });
+    expect(updated.hooks.hooks[0]!.expectedPayoffChapter).toBe(18);
+
+    // 新值缺席 → 留旧值（不丢键、不洗成 undefined）。
+    const untouched = applyRuntimeStateDelta({
+      snapshot: base,
+      delta: {
+        chapter: 1,
+        factOps: { upsert: [], expire: [] },
+        hookOps: {
+          upsert: [{
+            hookId: "ledger",
+            startChapter: 0,
+            type: "mystery",
+            status: "progressing",
+            lastAdvancedChapter: 1,
+            expectedPayoff: "Reveal the ledger origin.",
+            notes: "Advanced without a plan update.",
+          }],
+          mention: [],
+          resolve: [],
+          defer: [],
+        },
+        newHookCandidates: [],
+      },
+    });
+    expect(untouched.hooks.hooks[0]!.expectedPayoffChapter).toBe(12);
+  });
+
+  // R119/1819 号：写入前范围夹紧（范围守卫不拒绝整条记录；非法输入静默忽略）。
+  it("clamps expectedPayoffChapter at the write boundary without rejecting", () => {
+    expect(clampExpectedPayoffChapter(3, 5, 100)).toEqual({ value: 5, clampReason: "below_current" });
+    expect(clampExpectedPayoffChapter(150, 5, 100)).toEqual({ value: 100, clampReason: "above_target" });
+    expect(clampExpectedPayoffChapter(250000, 5, null)).toEqual({ value: 100000, clampReason: "above_max" });
+    expect(clampExpectedPayoffChapter(8, 5, 100)).toEqual({ value: 8 });
+    expect(clampExpectedPayoffChapter("8", 5, 100)).toEqual({});
   });
 });
 

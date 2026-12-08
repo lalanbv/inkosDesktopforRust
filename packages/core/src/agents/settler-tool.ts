@@ -16,6 +16,7 @@ const HookRecordToolSchema = Type.Object({
   ]),
   lastAdvancedChapter: Type.Integer({ minimum: 0 }),
   expectedPayoff: Type.String(),
+  expectedPayoffChapter: Type.Optional(Type.Integer({ minimum: 1 })),
   notes: Type.String(),
   dependsOn: Type.Optional(Type.Array(Type.String())),
   paysOffInArc: Type.Optional(Type.String()),
@@ -48,7 +49,9 @@ const StateFactSelectorToolSchema = Type.Object({
 });
 
 const CandidateSchema = Type.Object({
-  type: Type.String({minLength:1}), expectedPayoff: Type.String({minLength:1}), notes: Type.String(),
+  type: Type.String({minLength:1}), expectedPayoff: Type.String({minLength:1}),
+  expectedPayoffChapter: Type.Optional(Type.Integer({ minimum: 1 })),
+  notes: Type.String(),
 });
 
 export const SettlementSelectionSchema = Type.Object({

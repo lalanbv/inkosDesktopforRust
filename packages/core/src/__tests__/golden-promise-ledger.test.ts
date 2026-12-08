@@ -45,6 +45,13 @@ const vectors = JSON.parse(
 const asHooks = (rows: Array<Record<string, unknown>>): StoredHook[] =>
   rows.map((row) => {
     const kind = normalizeHookKind(typeof row.kind === "string" ? row.kind : "");
+    // R119/1819 号：结构化预计回收章号透传（缺省不带键）。
+    const expectedPayoffChapter =
+      typeof row.expectedPayoffChapter === "number"
+      && Number.isSafeInteger(row.expectedPayoffChapter)
+      && row.expectedPayoffChapter >= 1
+        ? row.expectedPayoffChapter
+        : undefined;
     return {
       hookId: String(row.hookId ?? ""),
       startChapter: Number(row.startChapter ?? 0),
@@ -54,6 +61,7 @@ const asHooks = (rows: Array<Record<string, unknown>>): StoredHook[] =>
       expectedPayoff: String(row.expectedPayoff ?? ""),
       notes: String(row.notes ?? ""),
       coreHook: row.coreHook === true,
+      ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
       ...(kind ? { kind } : {}),
     };
   }) as StoredHook[];

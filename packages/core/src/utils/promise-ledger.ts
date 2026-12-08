@@ -11,6 +11,8 @@ export interface StoredHook {
   readonly kind?: HookKind;
   readonly lastAdvancedChapter: number;
   readonly expectedPayoff: string;
+  /** R119/1819 号：计划预计回收章号（正整数，可选；存量无键兼容）。 */
+  readonly expectedPayoffChapter?: number;
   // 1704 号：值域收窄为 5 值枚举（写面=parsePendingHookRow 的 normalizeHookPayoffTiming
   // 产物；sqlite 面经 as 断言不变）——与 HookRecordSchema.payoffTiming 枚举对齐，
   // 否则 bootstrap 透传（state-bootstrap.ts）与持久化 schema 类型断开。
@@ -176,6 +178,8 @@ export interface PromiseTimelineEntry {
   readonly openedAt: number;
   readonly lastAdvancedAt?: number;
   readonly expectedPayoff: string;
+  /** R119/1819 号：计划预计回收章号透传（存量无值不出键）。 */
+  readonly expectedPayoffChapter?: number;
   readonly state: "open" | "advancing" | "fulfilled" | "overdue" | "withdrawn";
   /** R23/396 号：规范类型分类透传（存量无 kind 不出键）。 */
   readonly kind?: HookKind;
@@ -190,6 +194,12 @@ export function buildPromiseTimeline(
 ): ReadonlyArray<PromiseTimelineEntry> {
   const entries: PromiseTimelineEntry[] = hooks.map((hook) => {
     const lastAdvancedAt = hook.lastAdvancedChapter > 0 ? hook.lastAdvancedChapter : undefined;
+    const expectedPayoffChapter =
+      typeof hook.expectedPayoffChapter === "number"
+      && Number.isSafeInteger(hook.expectedPayoffChapter)
+      && hook.expectedPayoffChapter >= 1
+        ? hook.expectedPayoffChapter
+        : undefined;
     let state: PromiseTimelineEntry["state"];
     // 818 号：撤回终态投影——已撤回前提既非已兑付也非逾期/推进（805 生命周期的时间线延伸）。
     if (isWithdrawn(hook)) {
@@ -197,7 +207,8 @@ export function buildPromiseTimeline(
     } else if (isFulfilled(hook)) {
       state = "fulfilled";
     } else {
-      const expected = parseExpectedChapter(hook.expectedPayoff ?? "");
+      // R119/1819 号：结构化 expectedPayoffChapter 优先于自由文本正则猜测。
+      const expected = expectedPayoffChapter ?? parseExpectedChapter(hook.expectedPayoff ?? "");
       if (expected !== undefined && currentChapter >= expected) state = "overdue";
       else if (lastAdvancedAt !== undefined) state = "advancing";
       else state = "open";
@@ -212,6 +223,7 @@ export function buildPromiseTimeline(
       openedAt: hook.startChapter,
       lastAdvancedAt,
       expectedPayoff: hook.expectedPayoff ?? "",
+      ...(expectedPayoffChapter !== undefined ? { expectedPayoffChapter } : {}),
       state,
       ...(hook.kind ? { kind: hook.kind } : {}),
     };

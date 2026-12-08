@@ -412,6 +412,7 @@ mod tests {
             status_raw: String::new(),
             last_advanced_chapter: 1,
             expected_payoff: "soon".into(),
+            expected_payoff_chapter: None,
             payoff_timing: None,
             notes: String::new(),
             depends_on: None,

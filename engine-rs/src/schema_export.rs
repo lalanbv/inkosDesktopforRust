@@ -296,6 +296,7 @@ fn probe_hook_record() -> (HookRecord, HookRecord) {
     // 全字段手写——新字段漏配 → schema properties 多出且两头 probe 都不在场
     // → 落 never 候选 → TS 交叉规则红（自强制登记）。
     let base = |kind: Option<HookKind>,
+                expected_payoff_chapter: Option<u32>,
                 payoff: Option<HookPayoffTiming>,
                 depends_on: Option<Vec<String>>,
                 pays_off_in_arc: Option<String>,
@@ -312,6 +313,7 @@ fn probe_hook_record() -> (HookRecord, HookRecord) {
         status_raw: String::new(),
         last_advanced_chapter: 0,
         expected_payoff: String::new(),
+        expected_payoff_chapter,
         payoff_timing: payoff,
         notes: String::new(),
         depends_on,
@@ -323,9 +325,10 @@ fn probe_hook_record() -> (HookRecord, HookRecord) {
         // 1807 批二：probe maximal 须携带新 optional 键（schema 键面守卫）。
         source_fingerprint: source_fingerprint,
     };
-    let minimal = base(None, None, None, None, None, None, None, None, None);
+    let minimal = base(None, None, None, None, None, None, None, None, None, None);
     let maximal = base(
         Some(HookKind::Promise),
+        Some(12),
         Some(HookPayoffTiming::Immediate),
         Some(vec![String::new()]),
         Some(String::new()),

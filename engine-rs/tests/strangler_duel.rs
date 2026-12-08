@@ -9745,3 +9745,213 @@ async fn page_context_duel() {
         "1816 R117 助手页面上下文对跑：基线零回归/中英文尾部抬头两腿逐字同构（R80 前缀不动）/非法 400 同码/确认分流与守卫序不变 五场景全等"
     );
 }
+
+/// R119（1819 号）：伏笔预计回收章号双引擎活体对跑。
+///
+/// 夹具 `hookplan` 书：`story/state/hooks.json` 四条（H01 结构化章号 8 / H02 逾期 3 /
+/// H03 已回收 3 / H04 无结构化章号），`story/pending_hooks.md` 15 列台账
+/// （第 14 列 kind + 第 15 列 预计回收章——H04 仅台账面带 12，验证「结构化优先、
+/// 台账补齐」双向一致），`story/state/chapter_summaries.json` 两章 → currentChapter=3。
+///
+/// 断言：两腿 `GET /api/v1/books/hookplan/promises` 响应**逐键全等**且等于期望值——
+/// timeline 四条（overdue 置顶 → advancing 按 openedAt/hookId → fulfilled 殿后）、
+/// 结构化 expectedPayoffChapter 透传（含台账补齐的 H04=12）、
+/// expectedPayoffChapter: 3 的已回收伏笔照常透传、pacingDebts/weakRuns 空集、
+/// currentChapter=3。
+#[tokio::test]
+async fn hook_expected_payoff_chapter_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_book(&root, &[]);
+
+    let stamp = "2026-08-17T00:00:00.000Z";
+    let book = root.join("books").join("hookplan");
+    std::fs::create_dir_all(book.join("chapters")).unwrap();
+    std::fs::create_dir_all(book.join("story").join("state")).unwrap();
+    std::fs::write(
+        book.join("book.json"),
+        format!(
+            r#"{{"id":"hookplan","title":"hookplan","platform":"other","genre":"other","status":"active","targetChapters":40,"chapterWordCount":3000,"language":"zh","createdAt":"{stamp}","updatedAt":"{stamp}"}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        book.join("story").join("state").join("hooks.json"),
+        json!({
+            "hooks": [
+                {
+                    "hookId": "H01",
+                    "startChapter": 1,
+                    "type": "mystery",
+                    "status": "open",
+                    "kind": "suspense",
+                    "lastAdvancedChapter": 2,
+                    "expectedPayoff": "镜中的信",
+                    "expectedPayoffChapter": 8,
+                    "notes": "镜框后的字条"
+                },
+                {
+                    "hookId": "H02",
+                    "startChapter": 1,
+                    "type": "plot",
+                    "status": "open",
+                    "lastAdvancedChapter": 1,
+                    "expectedPayoff": "旧钥匙",
+                    "expectedPayoffChapter": 3,
+                    "notes": "钥匙去向"
+                },
+                {
+                    "hookId": "H03",
+                    "startChapter": 1,
+                    "type": "emotion",
+                    "status": "resolved",
+                    "kind": "emotion",
+                    "lastAdvancedChapter": 2,
+                    "expectedPayoff": "和解",
+                    "expectedPayoffChapter": 3,
+                    "notes": "姐妹和解"
+                },
+                {
+                    "hookId": "H04",
+                    "startChapter": 1,
+                    "type": "artifact",
+                    "status": "open",
+                    "kind": "artifact",
+                    "lastAdvancedChapter": 2,
+                    "expectedPayoff": "玉佩内层",
+                    "notes": "玉佩内层记号"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // 15 列台账（R119 第 15 列 预计回收章）：仅 H04 在台账面带 12（结构化 JSON 无键）
+    // ——H01/H02/H03 的章号唯一来源是 hooks.json（决定性路径：摘除 JSON 透传必红）。
+    std::fs::write(
+        book.join("story").join("pending_hooks.md"),
+        "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | 预计回收章 |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+         | H01 | 1 | mystery | open | 2 | 镜中的信 | slow-burn | 无 |  | 否 |  |  | 镜框后的字条 | suspense |  |\n\
+         | H02 | 1 | plot | open | 1 | 旧钥匙 | near-term | 无 |  | 否 |  |  | 钥匙去向 |  |  |\n\
+         | H03 | 1 | emotion | resolved | 2 | 和解 | mid-arc | 无 |  | 否 |  |  | 姐妹和解 | emotion |  |\n\
+         | H04 | 1 | artifact | open | 2 | 玉佩内层 | slow-burn | 无 |  | 否 |  |  | 玉佩内层记号 | artifact | 12 |",
+    )
+    .unwrap();
+    std::fs::write(
+        book.join("story")
+            .join("state")
+            .join("chapter_summaries.json"),
+        json!({
+            "rows": [
+                {
+                    "chapter": 1,
+                    "title": "第1章",
+                    "characters": "林秋",
+                    "events": "入门",
+                    "stateChanges": "位置：柴房",
+                    "hookActivity": "H01 推进",
+                    "mood": "平静",
+                    "chapterType": "主线推进"
+                },
+                {
+                    "chapter": 2,
+                    "title": "第2章",
+                    "characters": "林秋",
+                    "events": "查钥匙",
+                    "stateChanges": "位置：正房",
+                    "hookActivity": "无",
+                    "mood": "压抑",
+                    "chapterType": "主线推进"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        book.join("chapters").join("index.json"),
+        format!(
+            r#"[{{"number":1,"title":"第1章","status":"approved","wordCount":10,"createdAt":"{stamp}","updatedAt":"{stamp}","auditIssues":[],"lengthWarnings":[]}},{{"number":2,"title":"第2章","status":"approved","wordCount":10,"createdAt":"{stamp}","updatedAt":"{stamp}","auditIssues":[],"lengthWarnings":[]}}]"#
+        ),
+    )
+    .unwrap();
+    // 书架接口对 index/files 不一致 fail-closed——索引列出的章必须有盘上文件。
+    std::fs::write(
+        book.join("chapters").join("0001_第1章.md"),
+        "# 第1章\n\n入门。",
+    )
+    .unwrap();
+    std::fs::write(
+        book.join("chapters").join("0002_第2章.md"),
+        "# 第2章\n\n查钥匙。",
+    )
+    .unwrap();
+    write_fixture_llm(&root, &llm);
+    migrate_fixture_to_works(&root);
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+
+    // 期望响应（两腿逐键全等）：H02 overdue 置顶 → H01/H04 advancing（openedAt/hookId 平手裁决）→ H03 fulfilled 殿后。
+    let expected = json!({
+        "timeline": [
+            {
+                "hookId": "H02",
+                "summary": "钥匙去向",
+                "openedAt": 1,
+                "lastAdvancedAt": 1,
+                "expectedPayoff": "旧钥匙",
+                "expectedPayoffChapter": 3,
+                "state": "overdue"
+            },
+            {
+                "hookId": "H01",
+                "summary": "镜框后的字条",
+                "openedAt": 1,
+                "lastAdvancedAt": 2,
+                "expectedPayoff": "镜中的信",
+                "expectedPayoffChapter": 8,
+                "state": "advancing",
+                "kind": "suspense"
+            },
+            {
+                "hookId": "H04",
+                "summary": "玉佩内层记号",
+                "openedAt": 1,
+                "lastAdvancedAt": 2,
+                "expectedPayoff": "玉佩内层",
+                "expectedPayoffChapter": 12,
+                "state": "advancing",
+                "kind": "artifact"
+            },
+            {
+                "hookId": "H03",
+                "summary": "姐妹和解",
+                "openedAt": 1,
+                "lastAdvancedAt": 2,
+                "expectedPayoff": "和解",
+                "expectedPayoffChapter": 3,
+                "state": "fulfilled",
+                "kind": "emotion"
+            }
+        ],
+        "pacingDebts": [],
+        "weakRuns": { "runs": [], "longestRun": 0 },
+        "currentChapter": 3
+    });
+
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = get_json(base, "/api/v1/books/hookplan/promises").await;
+        assert_eq!(status, 200, "{leg} promises 失败：{body}");
+        assert_eq!(body, expected, "{leg} promises 响应与期望逐键不符：{body}");
+    }
+
+    eprintln!(
+        "1819 R119 伏笔预计回收章号对跑：两腿 promises 响应逐键全等（结构化章号透传/台账 15 列补齐/overdue 置顶排序/已回收照常透传）"
+    );
+}

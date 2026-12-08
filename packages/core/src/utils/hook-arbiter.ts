@@ -108,6 +108,9 @@ function createCanonicalHook(params: {
     status: "open",
     lastAdvancedChapter: params.chapter,
     expectedPayoff: params.candidate.expectedPayoff.trim(),
+    ...(params.candidate.expectedPayoffChapter !== undefined
+      ? { expectedPayoffChapter: params.candidate.expectedPayoffChapter }
+      : {}),
     notes: params.candidate.notes.trim(),
   };
 }
