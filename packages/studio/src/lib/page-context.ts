@@ -9,6 +9,7 @@ import {
   type StudioPageId,
 } from "@actalk/inkos-core/utils/page-context";
 import type { HashRoute } from "../hooks/use-hash-route";
+import { roleFromPath } from "./truth-display";
 
 // R117（1816 号）：编译期双向全等断言——HashRoute["page"] 增删任意页面而未同步
 // core 闭集 STUDIO_PAGE_IDS 时，直接触发 TS2322 编译错，杜绝手抄漂移。
@@ -81,6 +82,90 @@ export function deriveBookProgressSummary(
   return completedFacets.length > 0
     ? { totalChapters, completedFacets }
     : { totalChapters };
+}
+
+export interface BookApiChapterSummary {
+  readonly status?: string;
+}
+
+export interface BookApiTruthFileSummary {
+  readonly name: string;
+  readonly size?: number;
+}
+
+const BIBLE_TRUTH_FILES = new Set(["story_bible.md", "outline/story_frame.md"]);
+const OUTLINE_TRUTH_FILES = new Set([
+  "outline/volume_map.md",
+  "volume_outline.md",
+  "book_outline.md",
+  "chapter_outline.md",
+]);
+const CORE_TRUTH_FILES = new Set([
+  "current_state.md",
+  "pending_hooks.md",
+  "chapter_summaries.md",
+]);
+
+function isNonEmptyTruthFile(file: BookApiTruthFileSummary): boolean {
+  return file.size === undefined || file.size > 0;
+}
+
+/**
+ * 1817 号（R117 审查 G3）：从 `/books/:id` 与 `/books/:id/truth` 派生真实进度摘要。
+ * 独立于三栏 ContextDock 是否展开运行，确保三栏与侧栏形态产出逐字相同的 completedFacets。
+ */
+export function deriveBookProgressFromApi(input: {
+  readonly chapters?: ReadonlyArray<BookApiChapterSummary> | null;
+  readonly truthFiles?: ReadonlyArray<BookApiTruthFileSummary> | null;
+  readonly fallbackChaptersWritten?: number | null;
+  readonly hasCover?: boolean;
+}): PageProgressSummary | undefined {
+  const chapters = Array.isArray(input.chapters) ? input.chapters : undefined;
+  const truthFiles = Array.isArray(input.truthFiles) ? input.truthFiles : [];
+  const chaptersWritten = chapters ? chapters.length : input.fallbackChaptersWritten;
+
+  let hasBible = false;
+  let hasOutline = false;
+  let hasCharacters = false;
+  let hasTruth = false;
+  for (const file of truthFiles) {
+    if (!file || typeof file.name !== "string" || !isNonEmptyTruthFile(file)) continue;
+    if (BIBLE_TRUTH_FILES.has(file.name)) hasBible = true;
+    if (OUTLINE_TRUTH_FILES.has(file.name)) hasOutline = true;
+    if (file.name === "character_matrix.md" || roleFromPath(file.name) !== null) {
+      hasCharacters = true;
+    }
+    if (CORE_TRUTH_FILES.has(file.name)) hasTruth = true;
+  }
+
+  const hasAuditedChapter = Boolean(
+    chapters?.some((ch) => ch?.status === "approved" || ch?.status === "audited"),
+  );
+
+  return deriveBookProgressSummary({
+    chaptersWritten,
+    hasBible,
+    hasOutline,
+    hasCharacters,
+    hasAuditedChapter,
+    hasTruth,
+    hasCover: input.hasCover,
+  });
+}
+
+/**
+ * 1817 号（R117 审查 G1）：校验侧栏打开的章号归属，杜绝切书瞬间将书 A 章号串染到书 B。
+ */
+export function resolveFocusedChapterForBook(input: {
+  readonly activeBookId?: string | null;
+  readonly artifactBookId?: string | null;
+  readonly artifactChapter?: number | null;
+}): number | null {
+  if (!input.activeBookId) return null;
+  if (input.artifactBookId !== null && input.artifactBookId !== undefined && input.artifactBookId !== input.activeBookId) {
+    return null;
+  }
+  return input.artifactChapter ?? null;
 }
 
 export interface StudioPageContextInput {

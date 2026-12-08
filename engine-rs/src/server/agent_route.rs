@@ -1055,9 +1055,34 @@ pub async fn post_agent(
     }
 
     // ── play 会话聊天面（80 号）：世界存在 → play 工具 + play 系统提示词 ──
-    let surface_language = match agent_production::current_project_language(root).await {
-        agent_production::StudioLang::En => "en",
-        agent_production::StudioLang::Zh => "zh",
+    // 1817 号（R117 审查 G4）：对齐 TS server.ts `bookLanguage ?? configLanguage`——
+    // 双语混编项目（如中文项目含英文书）中绑定书的 book.json language 优先于项目默认语言，
+    // 确保系统提示与 R117 页面上下文抬头两腿语言严格一致。
+    let book_language = if session_kind != SessionKind::InteractiveFilmAuthoring {
+        if let Some(book_id) = agent_book_id.as_deref() {
+            runtime
+                .state
+                .load_book_config(book_id)
+                .await
+                .ok()
+                .and_then(|book| book.language)
+                .and_then(|lang| match lang.as_str() {
+                    "en" => Some("en"),
+                    "zh" => Some("zh"),
+                    _ => None,
+                })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let surface_language = match book_language {
+        Some(lang) => lang,
+        None => match agent_production::current_project_language(root).await {
+            agent_production::StudioLang::En => "en",
+            agent_production::StudioLang::Zh => "zh",
+        },
     };
     let play_world_exists = session_kind == SessionKind::Play
         && crate::interaction::play_tools::session_world_exists(root, session_id).await;

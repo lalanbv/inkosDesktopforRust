@@ -401,6 +401,7 @@ export {
   PAGE_PROGRESS_FACETS,
   MAX_PAGE_CHAPTER_NUMBER,
   MAX_PAGE_ANCHOR_LINE,
+  MAX_PAGE_PROGRESS_FACETS_INPUT,
   StudioPageIdSchema,
   PageProgressFacetSchema,
   PageAnchorSchema,

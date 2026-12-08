@@ -54,7 +54,7 @@ export function ChaptersSection({ bookId, isZh }: ChaptersSectionProps) {
             return (
               <li
                 key={`${ch.number}-${ch.title ?? ""}`}
-                onClick={() => useChatStore.getState().openChapterArtifact(ch.number)}
+                onClick={() => useChatStore.getState().openChapterArtifact(ch.number, bookId)}
                 className="flex items-center gap-2 py-1 text-[15px] leading-6 text-muted-foreground cursor-pointer hover:text-foreground transition-colors rounded px-1 -mx-1 hover:bg-secondary/50">
                 <span className={cn("text-[13px] shrink-0", ind.color)}>{ind.symbol}</span>
                 <span className="truncate flex-1">

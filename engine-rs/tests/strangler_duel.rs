@@ -9521,12 +9521,14 @@ async fn page_context_duel() {
         "场景 C：两腿英文抬头逐字相同"
     );
 
-    // 场景 D：非法 pageContext 校验（两腿统一 400 INVALID_PAGE_CONTEXT）
+    // 场景 D：非法 pageContext 校验（两腿统一 400 INVALID_PAGE_CONTEXT）与顶层非对象 JSON 400 对齐（1817 G5）
+    let too_many_facets: Vec<&str> = vec!["bible"; 33];
     for bad_ctx in [
         json!({ "pageId": "non-existent" }),
         json!({ "pageId": "chapter", "selectedText": "free text forbidden" }),
         json!({ "pageId": "chapter", "anchor": { "fromLine": 20, "toLine": 10 } }),
         json!({ "pageId": "chapter", "chapterNumber": 1e20 }),
+        json!({ "pageId": "book", "progress": { "totalChapters": 5, "completedFacets": too_many_facets } }),
     ] {
         for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
             let sid = &zh_sids[leg];
@@ -9552,6 +9554,115 @@ async fn page_context_duel() {
             );
         }
     }
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some("null"),
+        )
+        .await;
+        assert_eq!(st, 400, "{leg} 场景 D 顶层 null 应 400：{body}");
+        assert_eq!(
+            body["error"], "No instruction provided",
+            "{leg} 场景 D 顶层 null 400 文案不符：{body}"
+        );
+    }
+
+    // 场景 F（1817 G4）：中文项目 + 英文书（book.json language="en"）→ 两腿书级语言优先，
+    // 尾部英文页面上下文抬头两腿逐字相同。
+    cfg["language"] = json!("zh");
+    std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    let en_book_json = json!({
+        "id": "b_en",
+        "title": "Iron Horizon",
+        "platform": "other",
+        "genre": "sci-fi",
+        "status": "active",
+        "targetChapters": 20,
+        "chapterWordCount": 2500,
+        "language": "en",
+        "createdAt": "2026-12-08T00:00:00.000Z",
+        "updatedAt": "2026-12-08T00:00:00.000Z"
+    });
+    for book_dir in [
+        root.join("books").join("b_en"),
+        root.join("works").join("b_en").join("source"),
+    ] {
+        std::fs::create_dir_all(book_dir.join("chapters")).unwrap();
+        std::fs::create_dir_all(book_dir.join("story")).unwrap();
+        std::fs::write(
+            book_dir.join("book.json"),
+            serde_json::to_string_pretty(&en_book_json).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(book_dir.join("chapters").join("index.json"), "[]").unwrap();
+    }
+    std::fs::write(
+        root.join("works").join("b_en").join("work.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 2,
+            "id": "b_en",
+            "profileId": "longform-novel",
+            "title": "Iron Horizon",
+            "language": "en",
+            "status": "active",
+            "lineage": [],
+            "artifacts": [],
+            "metadata": {},
+            "createdAt": "2026-12-08T00:00:00.000Z",
+            "updatedAt": "2026-12-08T00:00:00.000Z"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let expected_mixed_header =
+        "[Page Context] Current page: Book Workspace (pageId=book) | Chapter: #1";
+    let mut mixed_headers = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/sessions",
+            Some(&json!({ "bookId": "b_en", "sessionKind": "book" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 场景 F 建英文书会话失败：{body}");
+        let sid = body["session"]["sessionId"].as_str().unwrap().to_string();
+
+        captured.lock().unwrap().clear();
+        let (st, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/agent",
+            Some(
+                &json!({
+                    "instruction": "Review chapter 1 pacing",
+                    "sessionId": sid,
+                    "activeBookId": "b_en",
+                    "sessionKind": "book",
+                    "pageContext": { "pageId": "book", "chapterNumber": 1 }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, 200, "{leg} 场景 F 英文书聊天失败：{body}");
+        let sys = take_last_sys(&captured);
+        let tail = sys.lines().last().unwrap_or("");
+        assert_eq!(
+            tail, expected_mixed_header,
+            "{leg} 场景 F 中文项目+英文书应输出英文抬头"
+        );
+        mixed_headers.insert(leg.to_string(), tail.to_string());
+    }
+    assert_eq!(
+        mixed_headers["rust"], mixed_headers["ts"],
+        "场景 F：双语混编项目两腿书级语言抬头逐字相同"
+    );
 
     drop(rust);
     drop(ts);

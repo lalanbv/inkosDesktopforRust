@@ -59,6 +59,7 @@ export type PageProgressFacet = (typeof PAGE_PROGRESS_FACETS)[number];
 
 export const MAX_PAGE_CHAPTER_NUMBER = 100_000;
 export const MAX_PAGE_ANCHOR_LINE = 1_000_000;
+export const MAX_PAGE_PROGRESS_FACETS_INPUT = 32;
 
 export const StudioPageIdSchema = z.enum(STUDIO_PAGE_IDS);
 export const PageProgressFacetSchema = z.enum(PAGE_PROGRESS_FACETS);
@@ -144,7 +145,13 @@ function parseSafeBoundedInt(value: unknown, field: string, min: number, max: nu
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(`${field} must be an integer between ${min} and ${max}`);
   }
-  return value;
+  // 消除 JS `-0`（JSON.parse("-0.0") 会产出 -0，Object.is(-0, 0) 为 false）
+  return value === 0 ? 0 : value;
+}
+
+function isEnglishLanguage(language: string): boolean {
+  const normalized = language.trim().toLowerCase();
+  return normalized === "en" || normalized.startsWith("en-") || normalized.startsWith("en_");
 }
 
 /**
@@ -230,6 +237,11 @@ export function normalizePageContext(value: unknown): PageContext | undefined {
       if (!Array.isArray(value.progress.completedFacets)) {
         throw new Error("pageContext.progress.completedFacets must be an array");
       }
+      if (value.progress.completedFacets.length > MAX_PAGE_PROGRESS_FACETS_INPUT) {
+        throw new Error(
+          `pageContext.progress.completedFacets exceeds maximum length ${MAX_PAGE_PROGRESS_FACETS_INPUT}`,
+        );
+      }
       let mask = 0;
       for (const item of value.progress.completedFacets) {
         if (typeof item !== "string") {
@@ -266,7 +278,7 @@ export function normalizePageContext(value: unknown): PageContext | undefined {
  * 放在系统提示末尾，不动 R80 稳定前缀；仅含闭集页面名/ID 与结构化数字摘要，零自由文本。
  */
 export function formatPageContextHeader(context: PageContext, language: string): string {
-  const isZh = language.toLowerCase() !== "en";
+  const isZh = !isEnglishLanguage(language);
   const label = PAGE_LABELS[context.pageId];
   let out = isZh
     ? `[页面上下文] 当前页面：${label.zh}（pageId=${context.pageId}）`

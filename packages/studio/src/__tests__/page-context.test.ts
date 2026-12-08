@@ -59,6 +59,7 @@ describe("POST /api/v1/agent pageContext contract (R117/1816)", () => {
       { pageId: "chapter", chapterNumber: 1e20 },
       { pageId: "chapter", anchor: { fromLine: 15, toLine: 10 } },
       { pageId: "book", progress: { totalChapters: 3, completedFacets: ["arbitrary"] } },
+      { pageId: "book", progress: { totalChapters: 3, completedFacets: Array.from({ length: 33 }, () => "bible") } },
     ];
     for (const pageContext of badPayloads) {
       const res = await app.request("/api/v1/agent", {
@@ -112,5 +113,18 @@ describe("POST /api/v1/agent pageContext contract (R117/1816)", () => {
     const actionBody = (await actionRes.json().catch(() => null)) as { error?: { code?: string } } | null;
     expect(actionBody?.error?.code).not.toBe("INVALID_PAGE_CONTEXT");
     expect(actionBody?.error?.code).not.toBe("LLM_CONFIG_ERROR");
+  });
+
+  it("handles non-object and malformed JSON payloads on POST /api/v1/agent with 400 instead of 500 (1817 G5)", async () => {
+    for (const rawBody of ["null", "[]", "\"text\"", "{invalid"]) {
+      const res = await app.request("/api/v1/agent", {
+        method: "POST",
+        headers: J,
+        body: rawBody,
+      });
+      expect(res.status, rawBody).toBe(400);
+      const body = (await res.json()) as { error?: string };
+      expect(body.error, rawBody).toBe("No instruction provided");
+    }
   });
 });

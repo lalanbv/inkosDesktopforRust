@@ -65,4 +65,28 @@ describe("R117 page-context shared golden vectors", () => {
       expect(() => normalizePageContext(entry.input), entry.name).toThrow();
     }
   });
+
+  it("handles locale language tags, -0 normalization, and 32-item facet boundary (1817 G5)", () => {
+    const normalized = normalizePageContext({
+      pageId: "book",
+      progress: {
+        totalChapters: -0,
+        completedFacets: Array.from({ length: 32 }, () => "bible"),
+      },
+    });
+    expect(normalized).toEqual({
+      pageId: "book",
+      progress: { totalChapters: 0, completedFacets: ["bible"] },
+    });
+    expect(Object.is(normalized!.progress!.totalChapters, 0)).toBe(true);
+    expect(formatPageContextHeader(normalized!, "en-US")).toBe(
+      "[Page Context] Current page: Book Workspace (pageId=book) | Progress: 0 chapters (completed: world bible)",
+    );
+    expect(formatPageContextHeader(normalized!, "EN_GB")).toBe(
+      "[Page Context] Current page: Book Workspace (pageId=book) | Progress: 0 chapters (completed: world bible)",
+    );
+    expect(formatPageContextHeader(normalized!, "zh-CN")).toBe(
+      "[页面上下文] 当前页面：书籍工作区（pageId=book）｜当前进度：0 章（已完成：世界观设定）",
+    );
+  });
 });

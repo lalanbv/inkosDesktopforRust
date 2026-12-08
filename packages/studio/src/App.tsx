@@ -153,7 +153,14 @@ export function App() {
   const chatSessionsMap = useChatStore((state) => state.sessions);
   const sessionIdsByBook = useChatStore((state) => state.sessionIdsByBook);
   // 书名同源数据：面包屑与「最近访问」标签共用（P3 活动栏重组时收敛为单一 store）。
-  const { data: booksData } = useApi<{ books: ReadonlyArray<{ id: string; title: string; chaptersWritten?: number }> }>("/books");
+  const { data: booksData, refetch: refetchBooks } = useApi<{ books: ReadonlyArray<{ id: string; title: string; chaptersWritten?: number }> }>("/books");
+  const bookDataVersion = useChatStore((state) => state.bookDataVersion);
+  useEffect(() => {
+    // 1817 号（R117 审查 G2）：写章/删章/改名后同步刷新 /books，确保 chaptersWritten 与书名实时生效。
+    if (bookDataVersion > 0) {
+      void refetchBooks();
+    }
+  }, [bookDataVersion, refetchBooks]);
   // P3-5 状态栏的 daemon 运行点（与 Sidebar 同源）
   const { data: daemonData } = useApi<{ running: boolean }>("/daemon");
 
@@ -473,6 +480,15 @@ export function App() {
   };
 
   const activeBookId = deriveActiveBookId(view);
+  // 1817 号（R117 审查 G1）：切书或离开书籍页时清理上一本书在侧栏/ContextDock 打开的
+  // artifactChapter / artifactFile，杜绝将书 A 聚焦章号串染到书 B（且防止右侧栏跨书 404）。
+  const prevActiveBookIdRef = useRef<string | undefined>(activeBookId);
+  useEffect(() => {
+    if (prevActiveBookIdRef.current !== activeBookId) {
+      prevActiveBookIdRef.current = activeBookId;
+      useChatStore.getState().closeArtifact();
+    }
+  }, [activeBookId]);
   const activePage =
     activeBookId
       ? `book:${activeBookId}`

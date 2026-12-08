@@ -9596,7 +9596,10 @@ function yamlScalar(value: unknown): string {
 
   app.use("/api/v1/agent", async (c, next) => {
     if (c.req.method !== "POST") return next();
-    const body = await c.req.json().catch(() => ({}));
+    const rawBody = await c.req.json().catch(() => ({}));
+    const body = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>)
+      : {};
     const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
     const confirmed = isConfirmedProductionAction(
       normalizeStudioActionSource(body.actionSource),
@@ -9625,9 +9628,13 @@ function yamlScalar(value: unknown): string {
       try {
         const saved = previous?.snapshot ?? await chatRequestStore.load(sessionId);
         const interrupted = !previous && saved?.status === 'running';
+        const bodyPlayChoice =
+          body.actionPayload && typeof body.actionPayload === "object" && !Array.isArray(body.actionPayload)
+            ? (body.actionPayload as { playChoice?: ActionPayload["playChoice"] }).playChoice
+            : undefined;
         if (!saved || typeof body.retryOfRequestId !== 'string' || saved.requestId !== body.retryOfRequestId
           || (saved.status !== 'failed' && !interrupted) || saved.retry?.text !== body.instruction
-          || !samePlayChoice(saved.retry?.options?.actionPayload?.playChoice, body.actionPayload?.playChoice)) {
+          || !samePlayChoice(saved.retry?.options?.actionPayload?.playChoice, bodyPlayChoice)) {
           throw new ApiError(409, 'CHAT_RETRY_CONFLICT', 'The failed submission no longer matches this retry. Reload the saved request.');
         }
         if (saved.baselineWork === undefined) throw new ApiError(409, 'CHAT_RETRY_BASELINE_UNAVAILABLE', 'The original revision inventory is unavailable for this older request. Send a new instruction against the current version.');
@@ -9668,27 +9675,13 @@ function yamlScalar(value: unknown): string {
   });
 
   app.post("/api/v1/agent", async (c) => {
-    const {
-      instruction,
-      activeBookId,
-      sessionId: reqSessionId,
-      clientRequestId: reqClientRequestId,
-      retryOfRequestId: reqRetryOfRequestId,
-      sessionKind: reqSessionKind,
-      profileId: reqProfileId,
-      workId: reqWorkId,
-      actionSource: reqActionSource,
-      requestedIntent: reqRequestedIntent,
-      actionPayload: reqActionPayload,
-      requestedSkills: reqRequestedSkills,
-      disabledSkills: reqDisabledSkills,
-      attachments: reqAttachments,
-      playMode: reqPlayMode,
-      pageContext: reqPageContext,
-      model: reqModel,
-      service: reqService,
-    } = await c.req.json<{
-      instruction: string;
+    const rawAgentBody = await c.req.json().catch(() => null);
+    const parsedAgentBody = (
+      rawAgentBody && typeof rawAgentBody === "object" && !Array.isArray(rawAgentBody)
+        ? rawAgentBody
+        : {}
+    ) as {
+      instruction?: unknown;
       activeBookId?: string;
       sessionId?: string;
       clientRequestId?: unknown;
@@ -9706,9 +9699,30 @@ function yamlScalar(value: unknown): string {
       pageContext?: unknown;
       model?: string;
       service?: string;
-    }>();
-    const sessionId = reqSessionId;
-    if (!instruction?.trim()) {
+    };
+    const {
+      instruction: rawInstruction,
+      activeBookId,
+      sessionId: reqSessionId,
+      clientRequestId: reqClientRequestId,
+      retryOfRequestId: reqRetryOfRequestId,
+      sessionKind: reqSessionKind,
+      profileId: reqProfileId,
+      workId: reqWorkId,
+      actionSource: reqActionSource,
+      requestedIntent: reqRequestedIntent,
+      actionPayload: reqActionPayload,
+      requestedSkills: reqRequestedSkills,
+      disabledSkills: reqDisabledSkills,
+      attachments: reqAttachments,
+      playMode: reqPlayMode,
+      pageContext: reqPageContext,
+      model: reqModel,
+      service: reqService,
+    } = parsedAgentBody;
+    const instruction = typeof rawInstruction === "string" ? rawInstruction : "";
+    const sessionId = typeof reqSessionId === "string" ? reqSessionId : undefined;
+    if (!instruction.trim()) {
       return c.json({ error: "No instruction provided" }, 400);
     }
     if (!sessionId?.trim()) {

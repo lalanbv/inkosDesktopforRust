@@ -324,6 +324,7 @@ export interface MessageState {
 export interface CreateState {
   bookDataVersion: number;
   sidebarView: "panel" | "artifact";
+  artifactBookId: string | null;       // 1817 号（R117 G1）：侧栏/dock 打开文件的归属书籍 ID，切书防串态
   artifactFile: string | null;         // foundation file name, e.g. "story_bible.md"
   artifactChapter: number | null;      // chapter number, e.g. 1
   projectArtifactPath: string | null;  // generated project artifact, e.g. "interactive-films/demo/script.md"
@@ -391,8 +392,8 @@ export interface MessageActions {
 
 export interface CreateActions {
   bumpBookDataVersion: () => void;
-  openArtifact: (file: string) => void;
-  openChapterArtifact: (chapterNum: number) => void;
+  openArtifact: (file: string, bookId?: string | null) => void;
+  openChapterArtifact: (chapterNum: number, bookId?: string | null) => void;
   closeArtifact: () => void;
   openProjectArtifact: (path: string) => void;
   closeProjectArtifact: () => void;

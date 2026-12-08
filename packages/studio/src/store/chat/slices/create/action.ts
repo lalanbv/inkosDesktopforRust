@@ -3,9 +3,12 @@ import type { ChatStore, CreateActions } from "../../types";
 
 export const createCreateSlice: StateCreator<ChatStore, [], [], CreateActions> = (set) => ({
   bumpBookDataVersion: () => set((s) => ({ bookDataVersion: s.bookDataVersion + 1 })),
-  openArtifact: (file) => set({ sidebarView: "artifact", artifactFile: file, artifactChapter: null }),
-  openChapterArtifact: (chapterNum) => set({ sidebarView: "artifact", artifactFile: null, artifactChapter: chapterNum }),
-  closeArtifact: () => set({ sidebarView: "panel", artifactFile: null, artifactChapter: null }),
+  openArtifact: (file, bookId = null) =>
+    set({ sidebarView: "artifact", artifactBookId: bookId, artifactFile: file, artifactChapter: null }),
+  openChapterArtifact: (chapterNum, bookId = null) =>
+    set({ sidebarView: "artifact", artifactBookId: bookId, artifactFile: null, artifactChapter: chapterNum }),
+  closeArtifact: () =>
+    set({ sidebarView: "panel", artifactBookId: null, artifactFile: null, artifactChapter: null }),
   openProjectArtifact: (path) => set({ projectArtifactPath: path }),
   closeProjectArtifact: () => set({ projectArtifactPath: null }),
   setBookSummary: (summary) => set({ bookSummary: summary }),

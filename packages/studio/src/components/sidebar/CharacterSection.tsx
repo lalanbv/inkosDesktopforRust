@@ -13,12 +13,12 @@ const TIER_BADGE: Record<RoleRef["tier"], { zh: string; en: string; color: strin
   minor: { zh: "次要", en: "Minor", color: "bg-blue-500/15 text-blue-600 dark:text-blue-400" },
 };
 
-function RoleEntry({ role }: { readonly role: RoleRef }) {
+function RoleEntry({ role, bookId }: { readonly role: RoleRef; readonly bookId: string }) {
   const openArtifact = useChatStore((s) => s.openArtifact);
   const badge = TIER_BADGE[role.tier];
   return (
     <button
-      onClick={() => openArtifact(role.path)}
+      onClick={() => openArtifact(role.path, bookId)}
       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg bg-secondary/30 hover:bg-secondary/50 transition-colors text-left"
     >
       <Users size={16} className="shrink-0 text-muted-foreground/60" />
@@ -74,7 +74,7 @@ export function CharacterSection({ bookId }: CharacterSectionProps) {
   return (
     <SidebarCard title={tr("角色", "Characters")}>
       <div className="space-y-1.5">
-        {roles.map((role) => <RoleEntry key={role.path} role={role} />)}
+        {roles.map((role) => <RoleEntry key={role.path} role={role} bookId={bookId} />)}
       </div>
     </SidebarCard>
   );

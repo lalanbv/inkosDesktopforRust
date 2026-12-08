@@ -311,6 +311,31 @@
       },
       "headerZh": "[页面上下文] 当前页面：书籍设置（pageId=book-settings）｜当前进度：100 章（已完成：世界观设定、大纲、角色卡、正文、审稿、真相文件、封面）",
       "headerEn": "[Page Context] Current page: Book Settings (pageId=book-settings) | Progress: 100 chapters (completed: world bible, outline, characters, chapters, audit, truth files, cover)"
+    },
+    {
+      "name": "exact_float_int_and_zero",
+      "input": {
+        "pageId": "chapter",
+        "chapterNumber": 3.0,
+        "progress": {
+          "totalChapters": 0.0,
+          "completedFacets": [
+            "bible"
+          ]
+        }
+      },
+      "expected": {
+        "pageId": "chapter",
+        "chapterNumber": 3,
+        "progress": {
+          "totalChapters": 0,
+          "completedFacets": [
+            "bible"
+          ]
+        }
+      },
+      "headerZh": "[页面上下文] 当前页面：章节阅读与编辑（pageId=chapter）｜当前章节：第 3 章｜当前进度：0 章（已完成：世界观设定）",
+      "headerEn": "[Page Context] Current page: Chapter Editor (pageId=chapter) | Chapter: #3 | Progress: 0 chapters (completed: world bible)"
     }
   ],
   "invalidCases": [
@@ -454,6 +479,50 @@
         "progress": {
           "totalChapters": 5,
           "note": "hack"
+        }
+      }
+    },
+    {
+      "name": "progress_too_many_facets",
+      "input": {
+        "pageId": "book",
+        "progress": {
+          "totalChapters": 5,
+          "completedFacets": [
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible",
+            "bible"
+          ]
         }
       }
     }

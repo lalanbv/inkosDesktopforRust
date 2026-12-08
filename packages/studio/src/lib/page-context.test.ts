@@ -6,8 +6,10 @@ import {
 import { PAGE_SPEC, type HashRoute } from "../hooks/use-hash-route";
 import {
   buildStudioPageContext,
+  deriveBookProgressFromApi,
   deriveBookProgressSummary,
   resolveChatModePageId,
+  resolveFocusedChapterForBook,
 } from "./page-context";
 
 describe("R117 Studio page-context derivation", () => {
@@ -75,6 +77,63 @@ describe("R117 Studio page-context derivation", () => {
       chapterNumber: 9,
       anchor: { fromLine: 12, toLine: 18 },
       progress: { totalChapters: 9, completedFacets: ["bible", "chapters"] },
+    });
+  });
+
+  it("isolates focused chapter across books (1817 G1)", () => {
+    expect(
+      resolveFocusedChapterForBook({
+        activeBookId: "b2",
+        artifactBookId: "b1",
+        artifactChapter: 5,
+      }),
+    ).toBeNull();
+    expect(
+      resolveFocusedChapterForBook({
+        activeBookId: "b1",
+        artifactBookId: "b1",
+        artifactChapter: 5,
+      }),
+    ).toBe(5);
+    expect(
+      resolveFocusedChapterForBook({
+        activeBookId: "b1",
+        artifactBookId: null,
+        artifactChapter: 3,
+      }),
+    ).toBe(3);
+    expect(
+      resolveFocusedChapterForBook({
+        activeBookId: undefined,
+        artifactBookId: "b1",
+        artifactChapter: 3,
+      }),
+    ).toBeNull();
+  });
+
+  it("derives real progress facets from /books/:id and /books/:id/truth ignoring zero-byte placeholders (1817 G3)", () => {
+    const derived = deriveBookProgressFromApi({
+      chapters: [{ status: "approved" }, { status: "drafted" }],
+      truthFiles: [
+        { name: "story_bible.md", size: 120 },
+        { name: "outline/volume_map.md", size: 0 }, // 空文件不计完成
+        { name: "roles/主要角色/林动.md", size: 88 },
+        { name: "current_state.md", size: 64 },
+      ],
+    });
+    expect(derived).toEqual({
+      totalChapters: 2,
+      completedFacets: ["bible", "characters", "chapters", "audit", "truth"],
+    });
+
+    const fallbackOnly = deriveBookProgressFromApi({
+      chapters: null,
+      truthFiles: [{ name: "outline/story_frame.md", size: 40 }],
+      fallbackChaptersWritten: 0,
+    });
+    expect(fallbackOnly).toEqual({
+      totalChapters: 0,
+      completedFacets: ["bible"],
     });
   });
 });

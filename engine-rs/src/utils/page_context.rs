@@ -24,6 +24,7 @@ use ts_rs::TS;
 
 pub const MAX_PAGE_CHAPTER_NUMBER: u32 = 100_000;
 pub const MAX_PAGE_ANCHOR_LINE: u32 = 1_000_000;
+pub const MAX_PAGE_PROGRESS_FACETS_INPUT: usize = 32;
 
 /// Studio 页面闭集标识（28 值，与 TS `HashRoute["page"]` 双向全等）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -353,7 +354,14 @@ impl<'de> Deserialize<'de> for CompletedFacets {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut set = CompletedFacets::EMPTY;
+                let mut count = 0usize;
                 while let Some(item) = seq.next_element::<PageProgressFacet>()? {
+                    count += 1;
+                    if count > MAX_PAGE_PROGRESS_FACETS_INPUT {
+                        return Err(de::Error::custom(
+                            "completedFacets exceeds maximum input length",
+                        ));
+                    }
                     set.insert(item);
                 }
                 Ok(set)
@@ -551,6 +559,11 @@ pub fn normalize_page_context(value: Option<&Value>) -> Result<Option<PageContex
                             "pageContext.progress.completedFacets must be an array".to_string()
                         );
                     };
+                    if arr.len() > MAX_PAGE_PROGRESS_FACETS_INPUT {
+                        return Err(format!(
+                            "pageContext.progress.completedFacets exceeds maximum length {MAX_PAGE_PROGRESS_FACETS_INPUT}"
+                        ));
+                    }
                     let mut set = CompletedFacets::EMPTY;
                     for item in arr {
                         let Some(raw_facet) = item.as_str() else {
