@@ -34,6 +34,7 @@ import { deriveBookActivity, isWriteStoppedMessage, shouldRefetchBookView, write
 import { useEngineKind } from "../hooks/use-engine-kind";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PromptDialog } from "../components/PromptDialog";
+import { TitleCandidatesPopover } from "../components/TitleCandidatesPopover";
 import { GitBranch,
   ChevronLeft,
   Zap,
@@ -1215,17 +1216,29 @@ export function BookDetail({
         <h2 className="text-sm font-bold uppercase tracking-widest text-muted-foreground mb-4">{t("book.settings")}</h2>
         <div className="flex flex-wrap items-end gap-4">
           {/* R118/1811 号：书名改名面——编辑后随「保存设置」一并提交（改名
-           * 成功自动触发一次地基修订 best-effort）。 */}
+           * 成功自动触发一次地基修订 best-effort）；1812 号补书名候选入口联动。 */}
           <div className="flex flex-col gap-1">
             <label htmlFor="settings-title" className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("book.settingsTitle")}</label>
-            <input
-              id="settings-title"
-              type="text"
-              value={settingsTitle ?? book.title}
-              onChange={(e) => setSettingsTitle(e.target.value)}
-              placeholder={book.title}
-              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 w-48"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="settings-title"
+                type="text"
+                value={settingsTitle ?? book.title}
+                onChange={(e) => setSettingsTitle(e.target.value)}
+                placeholder={book.title}
+                className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 w-48"
+              />
+              <TitleCandidatesPopover
+                align="down"
+                initialPremise={book.title}
+                initialGenreId={book.genre}
+                triggerLabel={t("titleCandidates.renameTrigger")}
+                disabled={savingSettings}
+                t={t}
+                isZh={book.language !== "en"}
+                onSelectTitle={(title) => setSettingsTitle(title)}
+              />
+            </div>
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="settings-word-count" className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("create.wordsPerChapter")}</label>

@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TFunction } from "../hooks/use-i18n";
+import { TitleCandidatesPopover, buildBookCreateTitleDraft } from "./TitleCandidatesPopover";
+
+const fetchJsonMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../hooks/use-api", () => ({
+  fetchJson: (path: string, init?: RequestInit) => fetchJsonMock(path, init),
+}));
+
+const identityT = ((key: string) => key) as TFunction;
+
+describe("TitleCandidatesPopover (R118/1812)", () => {
+  beforeEach(() => {
+    fetchJsonMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("opens panel, loads genres, requests candidates, and selects a title", async () => {
+    fetchJsonMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/genres") {
+        return { genres: [{ id: "xuanhuan", name: "玄幻" }] };
+      }
+      if (path === "/books/title-candidates" && init?.method === "POST") {
+        return {
+          candidates: [
+            { title: "烬火长明", positioning: "末世冷峻流，小人物点燃最后灯塔" },
+            { title: "星海遗钟", positioning: "硬科幻文明考古悬疑" },
+          ],
+        };
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    const onSelect = vi.fn();
+    render(<TitleCandidatesPopover onSelectTitle={onSelect} t={identityT} isZh />);
+
+    // 折叠态不预拉任何接口
+    expect(fetchJsonMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    expect(screen.getByTestId("title-candidates-panel")).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: "玄幻" })).toBeTruthy();
+    });
+
+    const premiseInput = screen.getByTestId("title-candidates-premise");
+    fireEvent.change(premiseInput, { target: { value: "落魄炼丹师得太初秘录" } });
+    fireEvent.change(screen.getByTestId("title-candidates-genre"), { target: { value: "xuanhuan" } });
+    fireEvent.click(screen.getByTestId("title-candidates-generate"));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("title-candidate-item")).toHaveLength(2);
+    });
+
+    const postCall = fetchJsonMock.mock.calls.find(([p]) => p === "/books/title-candidates");
+    expect(postCall).toBeTruthy();
+    expect(JSON.parse(String((postCall![1] as RequestInit).body))).toEqual({
+      premise: "落魄炼丹师得太初秘录",
+      genreId: "xuanhuan",
+      count: 10,
+    });
+
+    fireEvent.click(screen.getAllByTestId("title-candidate-item")[0]);
+    expect(onSelect).toHaveBeenCalledWith("烬火长明", "末世冷峻流，小人物点燃最后灯塔");
+    expect(screen.queryByTestId("title-candidates-panel")).toBeNull();
+  });
+
+  it("localizes LLM configuration errors when generation fails", async () => {
+    fetchJsonMock.mockImplementation(async (path: string) => {
+      if (path === "/genres") return { genres: [] };
+      if (path === "/books/title-candidates") {
+        throw new Error(
+          "Studio LLM API key not set. Open Studio services and save an API key for the selected service.",
+        );
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(
+      <TitleCandidatesPopover
+        onSelectTitle={vi.fn()}
+        initialPremise="太空歌剧"
+        t={identityT}
+        isZh
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("title-candidates-trigger"));
+    fireEvent.click(screen.getByTestId("title-candidates-generate"));
+
+    await waitFor(() => {
+      const alert = screen.getByTestId("title-candidates-error");
+      expect(alert.textContent).toContain("模型配置");
+    });
+  });
+
+  it("escapes quotes and braces when building book-create draft prompt", () => {
+    const zh = buildBookCreateTitleDraft('黑铁"{纪元}"', "硬核设定", "", true);
+    expect(zh).toContain('《黑铁\\"\\{纪元\\}\\"》');
+    expect(zh).toContain("硬核设定");
+
+    const enWithExisting = buildBookCreateTitleDraft("Iron {Wake}", "Frontier epic", "Protagonist is a courier", false);
+    expect(enWithExisting).toContain('Title: "Iron \\{Wake\\}" (Frontier epic)');
+    expect(enWithExisting).toContain("Protagonist is a courier");
+  });
+});

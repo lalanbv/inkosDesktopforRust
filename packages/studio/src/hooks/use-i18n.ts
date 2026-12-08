@@ -783,6 +783,17 @@ const strings = {
   },
   "book.nodeLegBadge": { zh: "Node 回退", en: "Node fallback" },
   "settings.secretOptional": { zh: "secret (可选)", en: "secret (optional)" },
+  // R118/1812 号：AI 书名候选浮层（建书页 + 书籍设置改名行共用）。
+  "titleCandidates.trigger": { zh: "书名候选", en: "Title Ideas" },
+  "titleCandidates.renameTrigger": { zh: "换名候选", en: "Suggest Titles" },
+  "titleCandidates.title": { zh: "AI 书名候选", en: "AI Title Candidates" },
+  "titleCandidates.close": { zh: "关闭", en: "Close" },
+  "titleCandidates.premisePlaceholder": { zh: "输入故事前提、核心设定或卖点…", en: "Enter story premise, core hook, or concept…" },
+  "titleCandidates.genreAny": { zh: "不限题材", en: "Any genre" },
+  "titleCandidates.generate": { zh: "生成候选", en: "Generate" },
+  "titleCandidates.generating": { zh: "生成中…", en: "Generating…" },
+  "titleCandidates.pickHint": { zh: "点击任一候选填入：", en: "Click a candidate to apply:" },
+  "titleCandidates.emptyResult": { zh: "未能解析出候选书名，请调整前提后重试。", en: "No title candidates could be parsed. Please adjust the premise and retry." },
 } as const;
 
 export type StringKey = keyof typeof strings;

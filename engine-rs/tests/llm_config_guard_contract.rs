@@ -75,6 +75,7 @@ const GUARDED_ROUTES: &[(&str, &str)] = &[
     ("spinoff init", "/api/v1/spinoff/init"),
     ("imitation init", "/api/v1/imitation/init"),
     ("books create", "/api/v1/books/create"),
+    ("books title-candidates", "/api/v1/books/title-candidates"),
     ("import chapters", "/api/v1/books/b1/import/chapters"),
     ("foundation revise", "/api/v1/books/b1/foundation/revise"),
     (

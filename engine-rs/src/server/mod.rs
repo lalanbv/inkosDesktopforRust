@@ -859,6 +859,11 @@ fn books_domain_router(
         )
         // 55 号：风格与导入域（指纹/文风向导/正典导入/番外正典读）。
         // 58 号：创建与导入链（staging 原子创建 + 章节导入回放）。
+        // R118/1812 号：不落盘书名候选端点（走 effective_router + 组合层 LLM 配置守卫）。
+        .route(
+            "/api/v1/books/title-candidates",
+            guarded_post(book_create_routes::generate_title_candidates, &books),
+        )
         .route(
             "/api/v1/books/create",
             guarded_post(book_create_routes::create_book, &books),

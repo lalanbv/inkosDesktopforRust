@@ -256,6 +256,12 @@ import {
   buildExportDraftManifest,
   buildAiProvenanceReport,
   runChineseTextChecks,
+  // R118/1812 号：书名候选纯函数（engine-rs utils/title_candidates.rs 镜像）。
+  buildTitleCandidatesPrompt,
+  DEFAULT_TITLE_CANDIDATE_COUNT,
+  isSafeGenreId,
+  MAX_TITLE_CANDIDATE_COUNT,
+  parseTitleCandidates,
 } from "@actalk/inkos-core";
 import { parsePendingHooks } from "../lib/truth-display.js";
 // 692 号：R36 会话树化重施（fork 会话分支面；store 模块独立于 2.0 book-session-store）。
@@ -3375,6 +3381,84 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ book, chapters, nextChapter });
     } catch {
       return c.json({ error: `Book "${id}" not found` }, 404);
+    }
+  });
+
+  // --- Book Title Candidates (R118/1812) ---
+
+  app.post("/api/v1/books/title-candidates", async (c) => {
+    const body = await c.req
+      .json<{ premise?: unknown; genreId?: unknown; count?: unknown }>()
+      .catch(() => ({} as { premise?: unknown; genreId?: unknown; count?: unknown }));
+
+    if (typeof body.premise !== "string" || !body.premise.trim()) {
+      return c.json({ error: "premise must be a non-empty string" }, 400);
+    }
+
+    let genreId: string | undefined;
+    if (body.genreId !== undefined && body.genreId !== null) {
+      if (typeof body.genreId !== "string") {
+        return c.json({ error: "genreId must be a string" }, 400);
+      }
+      const trimmed = body.genreId.trim();
+      if (trimmed) {
+        if (!isSafeGenreId(trimmed)) {
+          return c.json({ error: "Invalid genreId" }, 400);
+        }
+        genreId = trimmed;
+      }
+    }
+
+    let count = DEFAULT_TITLE_CANDIDATE_COUNT;
+    if (body.count !== undefined && body.count !== null) {
+      if (
+        typeof body.count !== "number"
+        || !Number.isFinite(body.count)
+        || !Number.isInteger(body.count)
+        || body.count < 1
+      ) {
+        return c.json({ error: "count must be a positive integer" }, 400);
+      }
+      count = Math.min(body.count, MAX_TITLE_CANDIDATE_COUNT);
+    }
+
+    try {
+      const [language, pipelineConfig] = await Promise.all([
+        currentProjectLanguage(),
+        buildPipelineConfig(),
+      ]);
+
+      let genreLabel: string | undefined;
+      if (genreId) {
+        const genres = await listAvailableGenres(root).catch(() => []);
+        const hit = genres.find((g) => g.id === genreId);
+        genreLabel = hit?.name || genreId;
+      }
+
+      const prompt = buildTitleCandidatesPrompt({
+        premise: body.premise,
+        genreLabel,
+        count,
+        language,
+      });
+
+      const response = await runWorkerAgent(
+        pipelineConfig.client,
+        pipelineConfig.model,
+        [
+          { role: "system", content: prompt.system },
+          { role: "user", content: prompt.user },
+        ],
+        { maxTokens: 1200, signal: c.req.raw.signal },
+      );
+
+      const candidates = parseTitleCandidates(response.content, count);
+      if (candidates.length === 0) {
+        return c.json({ error: "Failed to parse title candidates from model response" }, 500);
+      }
+      return c.json({ candidates });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
     }
   });
 

@@ -8929,3 +8929,246 @@ async fn impact_preview_duel() {
         "1805 影响清单对跑：预览五类两腿 result 全等；保存落未处理清单同构；已知悉消项两腿同构；1808 精确档端到端：改一字失配 stale 三条两腿全等、指纹相同恒空 result=null"
     );
 }
+
+/// R118（1812 号）：书名候选对跑专用 mock LLM（支持流式与非流式双形态，按 user
+/// 提示内容分流：默认 JSON 去重/超长截断、LINE_FALLBACK_PROBE 逐行回退、英文提示分支）。
+async fn spawn_title_candidates_mock_llm() -> String {
+    let long_title_45 = format!("{}超出五字!", "一二三四五六七八九十".repeat(4));
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let long_title_45 = long_title_45.clone();
+            async move {
+                let user_text = body["messages"]
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|m| m["role"].as_str() == Some("user"))
+                            .and_then(|m| m["content"].as_str())
+                    })
+                    .unwrap_or("");
+                let content = if user_text.contains("LINE_FALLBACK_PROBE") {
+                    "1. 《青铜潮汐》 —— 蒸汽与古神交织的海港悬疑\n2、灰烬档案：冷硬派密室探案\n- 「青铜潮汐」 | 重复去重\n4) 1984纪元 | 保留数字开头".to_string()
+                } else if user_text.contains("Generate 4 book title candidates") {
+                    serde_json::json!({
+                        "candidates": [
+                            { "title": "Clockwork Meridian", "positioning": "A heist across a fractured sky-empire." },
+                            { "title": "clockwork meridian!", "positioning": "Duplicate should be dropped." },
+                            { "title": "Iron Wake", "positioning": "Frontier survival thriller." }
+                        ]
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "candidates": [
+                            { "title": "《烬火长明》", "positioning": "末世废土，小人物点燃最后灯塔" },
+                            { "title": "烬火长明", "positioning": "重复标题应被跳过" },
+                            { "title": long_title_45, "tagline": "超长书名按 40 码点截断" }
+                        ]
+                    })
+                    .to_string()
+                };
+
+                if body["stream"].as_bool().unwrap_or(false) {
+                    let chunk = serde_json::json!({
+                        "choices": [{ "delta": { "content": content }, "finish_reason": null }]
+                    });
+                    let finish = serde_json::json!({
+                        "choices": [{ "delta": {}, "finish_reason": "stop" }]
+                    });
+                    let usage = serde_json::json!({
+                        "choices": [],
+                        "usage": { "prompt_tokens": 8, "completion_tokens": 12, "total_tokens": 20 }
+                    });
+                    return axum::response::IntoResponse::into_response((
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: {finish}\n\ndata: {usage}\n\ndata: [DONE]\n\n"),
+                    ));
+                }
+                axum::response::IntoResponse::into_response(axum::Json(serde_json::json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": content },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 8, "completion_tokens": 12, "total_tokens": 20 }
+                })))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// R118（1812 号）：书名候选端点 + 1811 改名面双腿活体对跑。
+///
+/// 同一回环 mock LLM + 同一项目根：
+/// - 场景 A：JSON 结构化返回（去重 + 40 码点上限 + 题材名解析 + 转义）两腿逐键全等
+/// - 场景 B：非 JSON 退化逐行解析两腿逐键全等
+/// - 场景 C：项目语言切换 `en` 后两腿均发英文提示且返回全等
+/// - 场景 D：空 premise / 路径穿越 genreId / 非法 count 三项 400 同文同码
+/// - 场景 E（1811 备案收口）：`PUT /api/v1/books/b1` title trim 落盘 + 空串 400 同文同码
+#[tokio::test]
+async fn title_candidates_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_title_candidates_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    // 场景 A：结构化 JSON（去重 + 超长截断 + 题材名解析）
+    let mut json_bodies = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/title-candidates",
+            Some(r#"{"premise":"义体剑客寻找\"{太虚}\"秘录","genreId":"xianxia","count":10}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 场景 A 失败：{body}");
+        assert_eq!(
+            body["candidates"].as_array().map(Vec::len),
+            Some(2),
+            "{leg} 场景 A 去重后应为 2 条：{body}"
+        );
+        assert_eq!(body["candidates"][0]["title"], "烬火长明");
+        assert_eq!(
+            body["candidates"][1]["title"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            40,
+            "{leg} 超长书名须截断至 40 码点"
+        );
+        json_bodies.insert(leg.to_string(), body);
+    }
+    assert_eq!(
+        json_bodies["rust"], json_bodies["ts"],
+        "场景 A：两腿 JSON 候选响应逐键全等"
+    );
+
+    // 场景 B：JSON 失败退化逐行解析
+    let mut line_bodies = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/title-candidates",
+            Some(r#"{"premise":"LINE_FALLBACK_PROBE","count":10}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 场景 B 失败：{body}");
+        assert_eq!(
+            body["candidates"].as_array().map(Vec::len),
+            Some(3),
+            "{leg} 场景 B 逐行去重后应为 3 条：{body}"
+        );
+        assert_eq!(body["candidates"][2]["title"], "1984纪元");
+        line_bodies.insert(leg.to_string(), body);
+    }
+    assert_eq!(
+        line_bodies["rust"], line_bodies["ts"],
+        "场景 B：两腿逐行回退响应逐键全等"
+    );
+
+    // 场景 C：项目语言切 en → 两腿均发英文提示并产出一致英文候选
+    let cfg_path = root.join("inkos.json");
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    cfg["language"] = serde_json::json!("en");
+    std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+    let mut en_bodies = std::collections::BTreeMap::new();
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::POST,
+            "/api/v1/books/title-candidates",
+            Some(r#"{"premise":"Sky pirates steal a timekeeping relic","count":4}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 场景 C 失败：{body}");
+        assert_eq!(body["candidates"][0]["title"], "Clockwork Meridian");
+        assert_eq!(body["candidates"][1]["title"], "Iron Wake");
+        en_bodies.insert(leg.to_string(), body);
+    }
+    assert_eq!(
+        en_bodies["rust"], en_bodies["ts"],
+        "场景 C：两腿英文语言响应逐键全等"
+    );
+
+    // 场景 D：入参校验 400 同文同码
+    for (payload, expected_err) in [
+        (r#"{"premise":"   "}"#, "premise must be a non-empty string"),
+        (r#"{"premise":"ok","genreId":"../etc"}"#, "Invalid genreId"),
+        (
+            r#"{"premise":"ok","count":0}"#,
+            "count must be a positive integer",
+        ),
+    ] {
+        let mut errs = std::collections::BTreeMap::new();
+        for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+            let (status, body) = send_json(
+                &loopback_client(),
+                base,
+                reqwest::Method::POST,
+                "/api/v1/books/title-candidates",
+                Some(payload),
+            )
+            .await;
+            assert_eq!(status, 400, "{leg} 场景 D {payload} 应 400：{body}");
+            assert_eq!(body["error"], expected_err, "{leg} 场景 D 400 文案");
+            errs.insert(leg.to_string(), body);
+        }
+        assert_eq!(errs["rust"], errs["ts"], "场景 D {payload} 两腿错误体全等");
+    }
+
+    // 场景 E（1811 备案收口）：PUT /api/v1/books/b1 改名面双腿对称
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PUT,
+            "/api/v1/books/b1",
+            Some(r#"{"title":"  新对跑书名  "}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{leg} 改名 200：{body}");
+        assert_eq!(body["ok"], true, "{leg} ok");
+        assert_eq!(body["book"]["id"], "b1", "{leg} id 不变");
+        assert_eq!(body["book"]["title"], "新对跑书名", "{leg} trim 生效");
+
+        let (bad_status, bad_body) = send_json(
+            &loopback_client(),
+            base,
+            reqwest::Method::PUT,
+            "/api/v1/books/b1",
+            Some(r#"{"title":"   "}"#),
+        )
+        .await;
+        assert_eq!(bad_status, 400, "{leg} 空串改名应 400：{bad_body}");
+        assert_eq!(
+            bad_body["error"], "title must be a non-empty string",
+            "{leg} 空串改名 400 同文"
+        );
+    }
+
+    eprintln!(
+        "1812 R118 书名候选+改名面对跑：JSON/逐行回退/en 语言/400 校验/PUT 改名五场景两腿逐键全等"
+    );
+}

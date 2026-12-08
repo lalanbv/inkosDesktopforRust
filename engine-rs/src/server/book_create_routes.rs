@@ -26,8 +26,9 @@ use std::sync::{Arc, OnceLock};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::agents::architect::{
@@ -38,12 +39,17 @@ use crate::agents::foundation_reviewer::{
     build_foundation_review_feedback, review_foundation, FoundationReviewMode, ReviewParams,
 };
 use crate::llm::agent_router::RoutedAgent;
+use crate::llm::provider::{LLMMessage, LLMRole};
 use crate::models::book::{BookConfig, Platform};
 use crate::server::books_routes::BooksRuntime;
 use crate::utils::chapter_splitter::split_chapters;
 use crate::utils::language::WritingLanguage;
 use crate::utils::length_metrics::{
     count_chapter_length, default_chapter_length, resolve_length_counting_mode,
+};
+use crate::utils::title_candidates::{
+    build_title_candidates_prompt, is_safe_genre_id, parse_title_candidates, TitleCandidate,
+    TitleCandidatesPromptInput, DEFAULT_TITLE_CANDIDATE_COUNT, MAX_TITLE_CANDIDATE_COUNT,
 };
 use crate::utils::utc_time::utc_now_iso;
 
@@ -1328,6 +1334,150 @@ async fn copy_dir_deep(src: &std::path::Path, dest: &std::path::Path) {
     }
 }
 
+#[derive(Debug, Serialize)]
+struct TitleCandidatesResponse {
+    candidates: Vec<TitleCandidate>,
+}
+
+/// R118（1812 号）：`POST /api/v1/books/title-candidates` —— 不落盘纯模型书名候选端点。
+///
+/// 契约对齐 `packages/studio/src/api/server.ts`：
+/// - 请求：`{ premise: string, genreId?: string, count?: number }`
+/// - 响应：`200 { candidates: [{ title, positioning }] }`
+/// - 走 `runtime.effective_router()` 热解析（组合层挂 `guarded_post` 守卫）
+/// - 语言随项目 `inkos.json` 的 `language`（`"en"` → en，其余 → zh）
+/// - 零落盘：不创建或修改任何项目文件
+pub async fn generate_title_candidates(
+    State(runtime): State<BooksRuntime>,
+    body: Bytes,
+) -> Response {
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+
+    let Some(premise) = parsed
+        .get("premise")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "premise must be a non-empty string" })),
+        )
+            .into_response();
+    };
+
+    let mut genre_id: Option<String> = None;
+    if let Some(raw_genre) = parsed.get("genreId") {
+        if !raw_genre.is_null() {
+            let Some(s) = raw_genre.as_str() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "genreId must be a string" })),
+                )
+                    .into_response();
+            };
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                if !is_safe_genre_id(trimmed) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "Invalid genreId" })),
+                    )
+                        .into_response();
+                }
+                genre_id = Some(trimmed.to_string());
+            }
+        }
+    }
+
+    let mut count = DEFAULT_TITLE_CANDIDATE_COUNT;
+    if let Some(raw_count) = parsed.get("count") {
+        if !raw_count.is_null() {
+            let valid = raw_count.as_f64().filter(|v| {
+                v.is_finite() && v.fract() == 0.0 && *v >= 1.0 && *v <= 9_007_199_254_740_991.0
+            });
+            let Some(n) = valid else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "count must be a positive integer" })),
+                )
+                    .into_response();
+            };
+            count = (n as usize).min(MAX_TITLE_CANDIDATE_COUNT);
+        }
+    }
+
+    let language =
+        match crate::server::project_config_routes::load_raw_config(runtime.state.project_root())
+            .await
+            .and_then(|v| {
+                v.get("language")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .as_deref()
+        {
+            Some("en") => "en",
+            _ => "zh",
+        };
+
+    let genre_label = if let Some(ref gid) = genre_id {
+        let genres = crate::agents::rules_reader::list_available_genres(
+            runtime.state.project_root(),
+            &runtime.builtin_genres_dir,
+        )
+        .await;
+        genres
+            .into_iter()
+            .find(|g| g.id == *gid)
+            .and_then(|g| (!g.name.is_empty()).then_some(g.name))
+            .or_else(|| Some(gid.clone()))
+    } else {
+        None
+    };
+
+    let prompt = build_title_candidates_prompt(TitleCandidatesPromptInput {
+        premise,
+        genre_label: genre_label.as_deref(),
+        count,
+        language,
+    });
+
+    match runtime
+        .effective_router()
+        .await
+        .chat(
+            "title_candidates",
+            vec![
+                LLMMessage {
+                    role: LLMRole::System,
+                    content: prompt.system.to_string(),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+                LLMMessage {
+                    role: LLMRole::User,
+                    content: prompt.user,
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            ],
+            0.85,
+            Some(1200),
+        )
+        .await
+    {
+        Ok(outcome) => {
+            let candidates = parse_title_candidates(&outcome.content, count);
+            if candidates.is_empty() {
+                return flat_internal("Failed to parse title candidates from model response")
+                    .into_response();
+            }
+            (StatusCode::OK, Json(TitleCandidatesResponse { candidates })).into_response()
+        }
+        Err(error) => flat_internal(error).into_response(),
+    }
+}
+
 #[cfg(test)]
 mod director_card_tests {
     // 500 号：建书完成点导演灵感卡（354 语义回迁；幂等不覆盖）。
@@ -1371,5 +1521,285 @@ mod director_card_tests {
         let raw = std::fs::read_to_string(dir.join("b1.json")).unwrap();
         assert!(raw.contains("旧灵感"), "已有灵感卡必须保留");
         assert!(!raw.contains("新灵感"));
+    }
+}
+
+#[cfg(test)]
+mod title_candidates_route_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    use crate::llm::agent_router::{AgentRouter, LlmEndpointConfig, LLM_UNCONFIGURED_BASE_URL};
+    use crate::server::audit_route::AuditRuntime;
+    use crate::server::sse::BroadcastHub;
+    use crate::server::write_next_route::WriteNextRuntime;
+    use crate::server::{router_books, AppState};
+    use crate::state::manager::StateManager;
+
+    async fn spawn_mock_llm(reply: Arc<Mutex<String>>) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured_clone = Arc::clone(&captured);
+        let app = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let reply = Arc::clone(&reply);
+                let captured = Arc::clone(&captured_clone);
+                async move {
+                    captured.lock().unwrap().push(body);
+                    let content = reply.lock().unwrap().clone();
+                    axum::Json(json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": content },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20 }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// 产品路径路由器装配：启动路由器恒为未配置占位（discard + 空 key），
+    /// 必须经 `effective_router()` 热解析 `inkos.json` 才能打到 mock 上游。
+    fn product_path_router(root: &Path) -> axum::Router {
+        let placeholder = Arc::new(AgentRouter::new(
+            LlmEndpointConfig {
+                base_url: LLM_UNCONFIGURED_BASE_URL.to_string(),
+                api_key: String::new(),
+                model: "unconfigured".to_string(),
+                max_tokens: 8192,
+                extra_headers: HashMap::new(),
+                context_window_tokens: 128_000,
+            },
+            HashMap::new(),
+        ));
+        let hub = Arc::new(BroadcastHub::new());
+        let state = Arc::new(StateManager::new(root));
+        let builtin = root.join("builtin-genres");
+        let books = BooksRuntime {
+            hub: hub.clone(),
+            state: state.clone(),
+            router: placeholder.clone(),
+            builtin_genres_dir: builtin.clone(),
+            revision_gate: Default::default(),
+        };
+        let audit = AuditRuntime {
+            hub: hub.clone(),
+            state: state.clone(),
+            router: placeholder,
+            builtin_genres_dir: builtin,
+        };
+        let runner: crate::server::WriteNextRunner =
+            Arc::new(|_, _, _, _, _, _| Box::pin(async { Err("unused".to_string()) }));
+        let write_next = WriteNextRuntime {
+            hub: hub.clone(),
+            state,
+            runner,
+            project_root: root.to_path_buf(),
+        };
+        router_books(AppState::default(), hub, write_next, audit, books)
+    }
+
+    fn write_project_config(root: &Path, base_url: &str, language: &str) {
+        std::fs::write(
+            root.join("inkos.json"),
+            serde_json::to_string_pretty(&json!({
+                "name": "r118-rust-test",
+                "version": "0.1.0",
+                "language": language,
+                "llm": {
+                    "service": "custom",
+                    "provider": "openai",
+                    "configSource": "studio",
+                    "model": "mock-model",
+                    "services": [{
+                        "service": "custom",
+                        "name": "Mock",
+                        "models": ["mock-model"],
+                        "baseUrl": base_url,
+                        "apiFormat": "chat",
+                        "stream": false
+                    }],
+                    "baseUrl": base_url,
+                    "apiFormat": "chat",
+                    "stream": false
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    async fn post_candidates(app: &axum::Router, body: &str) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/books/title-candidates")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn title_candidates_uses_effective_router_and_writes_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let reply = Arc::new(Mutex::new(
+            json!({
+                "candidates": [
+                    { "title": "《烬火长明》", "positioning": "末世废土，小人物点燃最后灯塔" },
+                    { "title": "烬火长明", "positioning": "重复标题应过滤" },
+                    { "title": "星海遗钟", "positioning": "硬科幻文明考古悬疑" }
+                ]
+            })
+            .to_string(),
+        ));
+        let (base_url, captured) = spawn_mock_llm(reply.clone()).await;
+        write_project_config(root, &base_url, "zh");
+        std::fs::create_dir_all(root.join("genres")).unwrap();
+        std::fs::write(
+            root.join("genres").join("cyber-wuxia.md"),
+            concat!(
+                "---\n",
+                "id: cyber-wuxia\n",
+                "name: 赛博武侠\n",
+                "chapterTypes: [\"战斗章\", \"布局章\"]\n",
+                "fatigueWords: [\"冷笑\"]\n",
+                "numericalSystem: false\n",
+                "powerScaling: true\n",
+                "eraResearch: false\n",
+                "pacingRule: \"快节奏反转\"\n",
+                "satisfactionTypes: [\"智斗碾压\"]\n",
+                "auditDimensions: [1, 2, 3]\n",
+                "---\n\n",
+                "## 题材禁忌\n- 无\n"
+            ),
+        )
+        .unwrap();
+
+        let mut before: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        before.sort();
+
+        let app = product_path_router(root);
+        let (status, body) = post_candidates(
+            &app,
+            r#"{"premise":"义体剑客寻找失落\"{太虚}\"剑谱","genreId":"cyber-wuxia","count":5}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "热解析应走通：{body}");
+        assert_eq!(
+            body,
+            json!({
+                "candidates": [
+                    { "title": "烬火长明", "positioning": "末世废土，小人物点燃最后灯塔" },
+                    { "title": "星海遗钟", "positioning": "硬科幻文明考古悬疑" }
+                ]
+            })
+        );
+        {
+            let calls = captured.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            let user_msg = calls[0]["messages"][1]["content"].as_str().unwrap();
+            assert!(user_msg.contains("5 个候选书名"));
+            assert!(user_msg.contains("题材：赛博武侠"));
+            assert!(user_msg.contains("\\\"\\{太虚\\}\\\""));
+        }
+
+        // 不落盘：项目根文件集合不变
+        let mut after: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        after.sort();
+        assert_eq!(after, before);
+
+        // 逐行回退 + 英文项目语言 + count 夹逼
+        write_project_config(root, &base_url, "en");
+        *reply.lock().unwrap() =
+            "1. Clockwork Meridian — Sky-empire heist\n2. clockwork meridian — duplicate\n3. Iron Wake: Frontier survival".to_string();
+        let (status, body) =
+            post_candidates(&app, r#"{"premise":"Sky pirates","count":25.0}"#).await;
+        assert_eq!(status, StatusCode::OK, "en + line fallback：{body}");
+        assert_eq!(
+            body,
+            json!({
+                "candidates": [
+                    { "title": "Clockwork Meridian", "positioning": "Sky-empire heist" },
+                    { "title": "Iron Wake", "positioning": "Frontier survival" }
+                ]
+            })
+        );
+        {
+            let calls = captured.lock().unwrap();
+            let user_msg = calls[1]["messages"][1]["content"].as_str().unwrap();
+            assert!(user_msg.contains("Generate 20 book title candidates"));
+        }
+    }
+
+    #[tokio::test]
+    async fn title_candidates_validates_inputs_and_handles_empty_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let reply = Arc::new(Mutex::new("```json\n{}\n```".to_string()));
+        let (base_url, captured) = spawn_mock_llm(reply).await;
+        write_project_config(root, &base_url, "zh");
+        let app = product_path_router(root);
+
+        let cases = [
+            ("{}", "premise must be a non-empty string"),
+            (r#"{"premise":"   "}"#, "premise must be a non-empty string"),
+            (
+                r#"{"premise":"ok","genreId":123}"#,
+                "genreId must be a string",
+            ),
+            (
+                r#"{"premise":"ok","genreId":"../secret"}"#,
+                "Invalid genreId",
+            ),
+            (
+                r#"{"premise":"ok","count":0}"#,
+                "count must be a positive integer",
+            ),
+            (
+                r#"{"premise":"ok","count":1.5}"#,
+                "count must be a positive integer",
+            ),
+            (
+                r#"{"premise":"ok","count":"5"}"#,
+                "count must be a positive integer",
+            ),
+        ];
+        for (payload, expected_err) in cases {
+            let (status, body) = post_candidates(&app, payload).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "payload={payload}: {body}");
+            assert_eq!(body["error"], expected_err, "payload={payload}");
+        }
+        assert_eq!(captured.lock().unwrap().len(), 0);
+
+        let (status, body) = post_candidates(&app, r#"{"premise":"太空歌剧"}"#).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body["error"],
+            "Failed to parse title candidates from model response"
+        );
     }
 }

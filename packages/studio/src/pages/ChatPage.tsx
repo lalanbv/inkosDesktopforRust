@@ -9,6 +9,7 @@ import { useSkillsInvalidation } from "../hooks/use-skills-invalidation";
 import type { ChatAttachmentPayload } from "../store/chat/types";
 import { chatSelectors, useChatStore } from "../store/chat";
 import { ContextMeterBadge } from "../components/ContextMeterBadge";
+import { TitleCandidatesPopover, buildBookCreateTitleDraft } from "../components/TitleCandidatesPopover";
 import type { ChatSessionKind } from "../store/chat";
 import { useServiceStore } from "../store/service";
 import { usePreferencesStore } from "../store/preferences";
@@ -1440,6 +1441,23 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
                   disabled={loading || !activeSessionId}
                   isZh={isZh}
                 />
+                {/* R118/1812 号：建书页 AI 书名候选入口——选定书名安全填入建书输入，
+                    建书流程本身不变。 */}
+                {mode === "book-create" && (
+                  <div className="ml-auto">
+                    <TitleCandidatesPopover
+                      align="up"
+                      initialPremise={input}
+                      disabled={loading || !activeSessionId}
+                      t={t}
+                      isZh={isZh}
+                      onSelectTitle={(title, positioning) => {
+                        setInput(buildBookCreateTitleDraft(title, positioning, input, isZh));
+                        textareaRef.current?.focus();
+                      }}
+                    />
+                  </div>
+                )}
                 {isPlaySurface && (
                   <button
                     type="button"

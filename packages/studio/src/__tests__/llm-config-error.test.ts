@@ -32,6 +32,7 @@ describe("LLM configuration problems detected before any model call (1669)", () 
     ["revise", "/api/v1/books/b1/revise/1", { brief: "收紧节奏" }],
     ["foundation/revise", "/api/v1/books/b1/foundation/revise", { feedback: "收紧节奏" }],
     ["books/create", "/api/v1/books/create", { title: "新书", genre: "xuanhuan", platform: "qidian" }],
+    ["books/title-candidates", "/api/v1/books/title-candidates", { premise: "落魄炼丹师获得太初秘录" }],
     ["daemon/start", "/api/v1/daemon/start", {}],
   ];
 
@@ -179,6 +180,7 @@ describe("LLM configuration on the 1670 guard list, TypeScript leg", () => {
     ["radar scan", "/api/v1/radar/scan", {}],
     ["radar analyze", "/api/v1/radar/analyze", { selection: { platforms: [], categories: [] } }],
     ["director directions", "/api/v1/director/directions", { inspiration: { premise: "镜中图书馆" }, count: 3 }],
+    ["books title-candidates", "/api/v1/books/title-candidates", { premise: "落魄炼丹师获得太初秘录" }],
     ["translation run", "/api/v1/translations/t1/run", {}],
   ];
 

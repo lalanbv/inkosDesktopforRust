@@ -89,6 +89,10 @@
       "types": "./dist/utils/text-encoding.d.ts",
       "import": "./dist/utils/text-encoding.js"
     },
+    "./utils/title-candidates": {
+      "types": "./dist/utils/title-candidates.d.ts",
+      "import": "./dist/utils/title-candidates.js"
+    },
     "./utils/chinese-text": {
       "types": "./dist/utils/chinese-text.d.ts",
       "import": "./dist/utils/chinese-text.js"

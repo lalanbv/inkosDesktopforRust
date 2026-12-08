@@ -227,6 +227,21 @@ export {
   type TextEncodingDetection,
   type TextEncodingName,
 } from "./utils/text-encoding.js";
+// R118/1812 号：书名候选提示转义、双语提示构建与双层解析（浏览器安全纯函数双端单源）。
+export {
+  buildTitleCandidatesPrompt,
+  DEFAULT_TITLE_CANDIDATE_COUNT,
+  escapeForPrompt,
+  isSafeGenreId,
+  MAX_POSITIONING_LENGTH,
+  MAX_PREMISE_PROMPT_LENGTH,
+  MAX_TITLE_CANDIDATE_COUNT,
+  MAX_TITLE_LENGTH,
+  parseTitleCandidates,
+  type TitleCandidate,
+  type TitleCandidatesPrompt,
+  type TitleCandidatesPromptInput,
+} from "./utils/title-candidates.js";
 // R84 批一/1745 + 批二/1749 号：AI 参与度报告估算与合规元数据序列化/读回（双端单源）。
 export {
   AI_PROVENANCE_DISCLAIMER,

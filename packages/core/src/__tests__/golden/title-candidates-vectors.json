@@ -1,0 +1,173 @@
+{
+  "_comment": "R118/1812 共享 golden：书名候选提示转义、双语提示构建与双层解析（JSON 结构化 + 逐行回退 + 去重 + 长度上限）。TS/Rust 双端逐值同构锁。",
+  "constants": {
+    "defaultCount": 10,
+    "maxCount": 20,
+    "maxTitleLength": 40,
+    "maxPositioningLength": 120,
+    "maxPremisePromptLength": 2000
+  },
+  "escapeVectors": [
+    {
+      "name": "plain_chinese_unchanged",
+      "input": "少年从废墟中拾起一把断剑，逆天改命",
+      "expected": "少年从废墟中拾起一把断剑，逆天改命"
+    },
+    {
+      "name": "quotes_and_braces_escaped",
+      "input": "书名\"黑铁{纪元}\"与'灰烬'\\路径",
+      "expected": "书名\\\"黑铁\\{纪元\\}\\\"与\\'灰烬\\'\\\\路径"
+    },
+    {
+      "name": "crlf_tab_and_control_chars",
+      "input": "第一行\r\n第二行\t含控制\u0000\u0007完",
+      "expected": "第一行 第二行 含控制完"
+    },
+    {
+      "name": "empty_string",
+      "input": "",
+      "expected": ""
+    }
+  ],
+  "promptVectors": [
+    {
+      "name": "zh_with_genre_and_special_chars",
+      "input": {
+        "premise": "落魄炼丹师获得\"{太初}\"秘录\n开启逆袭",
+        "genreLabel": "东方玄幻",
+        "count": 10,
+        "language": "zh"
+      },
+      "expectedUserContains": [
+        "10 个候选书名",
+        "题材：东方玄幻",
+        "故事前提：落魄炼丹师获得\\\"\\{太初\\}\\\"秘录 开启逆袭"
+      ],
+      "expectedSystemContains": [
+        "{\"candidates\":[{\"title\":\"简洁书名\",\"positioning\":\"一句核心定位与卖点\"}]}",
+        "40"
+      ],
+      "expectedSystemNotContains": [
+        "太初",
+        "东方玄幻"
+      ]
+    },
+    {
+      "name": "en_without_genre_clamps_count",
+      "input": {
+        "premise": "A disgraced archivist discovers a clockwork empire's \"hidden\" {vault}.",
+        "count": 99,
+        "language": "en"
+      },
+      "expectedUserContains": [
+        "Generate 20 book title candidates",
+        "Premise: A disgraced archivist discovers a clockwork empire\\'s \\\"hidden\\\" \\{vault\\}."
+      ],
+      "expectedUserNotContains": [
+        "Genre:"
+      ],
+      "expectedSystemContains": [
+        "{\"candidates\":[{\"title\":\"Concise Book Title\",\"positioning\":\"One-sentence market positioning and hook.\"}]}",
+        "40 characters"
+      ],
+      "expectedSystemNotContains": [
+        "archivist"
+      ]
+    }
+  ],
+  "parseVectors": [
+    {
+      "name": "structured_json_object_dedup_and_wrap_strip",
+      "maxCount": 10,
+      "raw": "{\"candidates\": [{\"title\": \"《烬火长明》\", \"positioning\": \"末世冷峻流，小人物点燃最后灯塔\"}, {\"title\": \"烬火长明\", \"positioning\": \"重复标题应被跳过\"}, {\"title\": \"  **渊海铸星**  \", \"positioning\": \"“硬核奇幻，深海工业与星辰魔法碰撞”\"}, {\"title\": \"\", \"positioning\": \"空标题跳过\"}, {\"title\": \"青铜纪年\", \"tagline\": \"别名键 tagline 兜底定位\"}]}",
+      "expected": [
+        {
+          "title": "烬火长明",
+          "positioning": "末世冷峻流，小人物点燃最后灯塔"
+        },
+        {
+          "title": "渊海铸星",
+          "positioning": "硬核奇幻，深海工业与星辰魔法碰撞"
+        },
+        {
+          "title": "青铜纪年",
+          "positioning": "别名键 tagline 兜底定位"
+        }
+      ]
+    },
+    {
+      "name": "fenced_json_with_preface_and_top_array",
+      "maxCount": 2,
+      "raw": "以下是为您整理的候选书名：\n```json\n[\n  {\"title\": \"Star Forge\", \"positioning\": \"Industrial sci-fi epic.\"},\n  {\"title\": \"star   forge!\", \"positioning\": \"Case and punctuation duplicate.\"},\n  {\"title\": \"Iron Meridian\", \"positioning\": \"Railroad fantasy thriller.\"},\n  {\"title\": \"Third Cut By MaxCount\", \"positioning\": \"Should be truncated by maxCount=2.\"}\n]\n```\n希望您喜欢！",
+      "expected": [
+        {
+          "title": "Star Forge",
+          "positioning": "Industrial sci-fi epic."
+        },
+        {
+          "title": "Iron Meridian",
+          "positioning": "Railroad fantasy thriller."
+        }
+      ]
+    },
+    {
+      "name": "broken_json_fallback_to_line_parser",
+      "maxCount": 10,
+      "raw": "1. 《深渊巡礼》 —— 黑暗奇幻生存悬疑\n2、白塔余烬：双主角权谋与文明复兴\n- 苍穹折翼 - 蒸汽朋克空中史诗\n* 「深渊巡礼」 | 重复应被去重\n4) 1984纪元 | 保留数字开头的书名\n(5) 孤城无名\n",
+      "expected": [
+        {
+          "title": "深渊巡礼",
+          "positioning": "黑暗奇幻生存悬疑"
+        },
+        {
+          "title": "白塔余烬",
+          "positioning": "双主角权谋与文明复兴"
+        },
+        {
+          "title": "苍穹折翼",
+          "positioning": "蒸汽朋克空中史诗"
+        },
+        {
+          "title": "1984纪元",
+          "positioning": "保留数字开头的书名"
+        },
+        {
+          "title": "孤城无名",
+          "positioning": ""
+        }
+      ]
+    },
+    {
+      "name": "length_caps_unicode_safe",
+      "maxCount": 10,
+      "raw": "{\"candidates\": [{\"title\": \"一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十超出五字!\", \"positioning\": \"定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明尾部多出来的十字内容\"}]}",
+      "expected": [
+        {
+          "title": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
+          "positioning": "定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明定位说明"
+        }
+      ]
+    },
+    {
+      "name": "english_colon_subtitle_preserved_in_line_mode",
+      "maxCount": 10,
+      "raw": "1. Re:Zero Clockwork — Time-loop gothic mystery\n2. Ashes of Dawn: A gritty frontier rebellion\n",
+      "expected": [
+        {
+          "title": "Re:Zero Clockwork",
+          "positioning": "Time-loop gothic mystery"
+        },
+        {
+          "title": "Ashes of Dawn",
+          "positioning": "A gritty frontier rebellion"
+        }
+      ]
+    },
+    {
+      "name": "empty_and_noise_returns_empty",
+      "maxCount": 10,
+      "raw": "```json\n{\n}\n```\n   ",
+      "expected": []
+    }
+  ]
+}
