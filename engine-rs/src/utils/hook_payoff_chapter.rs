@@ -175,15 +175,16 @@ pub fn parse_expected_payoff_chapter_cell(raw: &str) -> Option<u32> {
         }
         inner
     } else {
+        // R119/1820 审查轮（F2）：对齐 TS `/^(?:ch\.?|chapter)\s*(\d+)$/i`——`ch\.?`
+        // 允许裸 `ch` 后零空白（"ch8"），1819 轮误加的空白守卫与 TS 分叉且注释假称
+        // 一致；`&trimmed[2..]` 的 char boundary 安全性由「前 2 字节已判 ASCII 'ch'」
+        // 保证（index 2 必为边界）。
         let rest = if trimmed.len() >= 7 && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"chapter")
         {
             &trimmed[7..]
         } else if trimmed.len() >= 3 && trimmed.as_bytes()[..3].eq_ignore_ascii_case(b"ch.") {
             &trimmed[3..]
-        } else if trimmed.len() >= 2
-            && trimmed.as_bytes()[..2].eq_ignore_ascii_case(b"ch")
-            && trimmed.as_bytes()[2].is_ascii_whitespace()
-        {
+        } else if trimmed.len() >= 2 && trimmed.as_bytes()[..2].eq_ignore_ascii_case(b"ch") {
             &trimmed[2..]
         } else {
             return None;
@@ -192,8 +193,6 @@ pub fn parse_expected_payoff_chapter_cell(raw: &str) -> Option<u32> {
         if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        // `ch` 后必须有空白或 `.`（避免 "ch8" 不符 /^chapter|ch\.?\s+/ 语义？Wait：
-        // TS regex 为 `/^(?:ch\.?|chapter)\s*(\d+)$/i`，允许 0 或多空白，完全一致！）
         inner
     };
 
@@ -349,59 +348,71 @@ pub fn format_expected_payoff_chapter_label(
 
 const MIN_DUPLICATE_PLANTING_FINGERPRINT_CHARS: usize = 6;
 
+/// R119/1820 审查轮（F3）：`[\p{P}\p{S}]` 精判回退——1819 轮手列清单必然不全
+/// （箭头 `→`、`↑`、`℃`、U+2010‑2015 各式连字符等 `\p{S}` 成员漏判会让含符号
+/// 备注的重复埋设判定与 TS 分叉）。regex crate 原生支持 Unicode `\p{P}`/`\p{S}`。
+fn unicode_punct_or_symbol_re() -> &'static regex::Regex {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(r"[\p{P}\p{S}]").expect("punct/symbol regex"))
+}
+
+#[inline]
 fn is_unicode_punct_or_symbol(c: char) -> bool {
-    // 对齐 JS `/[\p{P}\p{S}]/u` 覆盖 ASCII 标点/符号与常见中文标点符号。
-    c.is_ascii_punctuation()
-        || matches!(
-            c,
-            '，' | '。'
-                | '、'
-                | '；'
-                | '：'
-                | '？'
-                | '！'
-                | '“'
-                | '”'
-                | '‘'
-                | '’'
-                | '（'
-                | '）'
-                | '【'
-                | '】'
-                | '《'
-                | '》'
-                | '〈'
-                | '〉'
-                | '—'
-                | '…'
-                | '·'
-                | '～'
-                | '￥'
-                | '×'
-                | '÷'
-                | '±'
-                | '§'
-                | '°'
-                | '「'
-                | '」'
-                | '『'
-                | '』'
-                | '〔'
-                | '〕'
-                | '－'
-                | '＿'
-                | '＋'
-                | '＝'
-                | '｜'
-                | '／'
-                | '＼'
-                | '＠'
-                | '＃'
-                | '％'
-                | '＆'
-                | '＊'
-                | '．'
-        )
+    // 0GC 快路径：ASCII 标点与高频中文标点/符号先判（重复埋设检测为池级低频路径，
+    // 未命中再走单字符 regex 精判——判定结果与 JS `/[\p{P}\p{S}]/u` 完全同构）。
+    if c.is_ascii() {
+        return c.is_ascii_punctuation();
+    }
+    matches!(
+        c,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '？'
+            | '！'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '（'
+            | '）'
+            | '【'
+            | '】'
+            | '《'
+            | '》'
+            | '〈'
+            | '〉'
+            | '—'
+            | '…'
+            | '·'
+            | '～'
+            | '￥'
+            | '×'
+            | '÷'
+            | '±'
+            | '§'
+            | '°'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | '〔'
+            | '〕'
+            | '－'
+            | '＿'
+            | '＋'
+            | '＝'
+            | '｜'
+            | '／'
+            | '＼'
+            | '＠'
+            | '＃'
+            | '％'
+            | '＆'
+            | '＊'
+            | '．'
+    ) || unicode_punct_or_symbol_re().is_match(c.encode_utf8(&mut [0u8; 4]))
 }
 
 fn normalize_planting_fingerprint(text: &str) -> (String, usize) {

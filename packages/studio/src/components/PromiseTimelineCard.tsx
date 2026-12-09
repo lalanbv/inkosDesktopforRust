@@ -29,7 +29,7 @@ interface PromisesPayload {
 // R119/1819 号：预计回收章逾期态配色（活跃伏笔才判逾期；终态/延后不标）。
 const PAUSED_OR_TERMINAL_PROMISE_STATES = new Set(["fulfilled", "withdrawn"]);
 
-function payoffChapterBadge(entry: PromiseTimelineEntry, currentChapter: number): {
+function payoffChapterBadge(entry: PromiseTimelineEntry): {
   readonly label: string;
   readonly overdue: boolean;
 } | null {
@@ -37,7 +37,17 @@ function payoffChapterBadge(entry: PromiseTimelineEntry, currentChapter: number)
     return null;
   }
   if (PAUSED_OR_TERMINAL_PROMISE_STATES.has(entry.state)) return null;
-  const overdue = currentChapter >= entry.expectedPayoffChapter;
+  // R119/1820 审查轮（F5）：红档锚 timeline 的 `state === "overdue"` 而非自算
+  // `currentChapter >= chapter`——state 判定在钩子级已豁免终态，且延后（deferred）
+  // 钩子投影为 open/advancing：主动延后是写作决策，不得标红「已过期」（与
+  // hook_health 告警豁免 deferred 的语义对齐）；自算还隐含用 payload 级
+  // currentChapter 二次推断、与 state 判定口径分叉的隐患。
+  // R119/1820 审查轮（F5）：红档锚 timeline 的 `state === "overdue"` 而非自算
+  // `currentChapter >= chapter`——state 判定在钩子级已豁免终态，且延后（deferred）
+  // 钩子投影为 open/advancing：主动延后是写作决策，不得标红「已过期」（与
+  // hook_health 告警豁免 deferred 的语义对齐）；自算还隐含用 payload 级
+  // currentChapter 二次推断、与 state 判定口径分叉的隐患。
+  const overdue = entry.state === "overdue";
   return {
     label: tr(
       `预计第 ${entry.expectedPayoffChapter} 章回收`,
@@ -190,7 +200,7 @@ export function PromiseTimelineCard({ bookId }: { bookId: string }) {
             {entry.summary && <span className="text-muted-foreground line-clamp-1">{entry.summary}</span>}
             {(() => {
               // R119/1819 号：预计回收章徽标——到期/过期红色档，未到期中性紫档。
-              const badge = payoffChapterBadge(entry, payload.currentChapter);
+              const badge = payoffChapterBadge(entry);
               if (!badge) return null;
               return (
                 <span

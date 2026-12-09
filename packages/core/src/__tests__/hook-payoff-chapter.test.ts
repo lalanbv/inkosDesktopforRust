@@ -10,6 +10,7 @@ import {
   parseExpectedPayoffChapterCell,
   type DuplicatePlantingHookInput,
 } from "../utils/hook-payoff-chapter.js";
+import { sanitizeHookExpectedPayoffChapters } from "../agents/writer.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = JSON.parse(
@@ -97,5 +98,67 @@ describe("R119 hook expectedPayoffChapter pure helpers (golden)", () => {
     for (const c of golden.duplicatePlantings) {
       expect(detectDuplicateHookPlantings(c.hooks), c.name).toEqual(c.expected);
     }
+  });
+
+  // R119/1820 审查轮（F1）：结算写面上界夹紧——超 MAX 落盘会让 Rust 腿 u32
+  // 反序列化失败整件回退（双腿混用静默丢伏笔）；夹紧面与 Rust sanitize 同构。
+  it("sanitizes settle-change payoff chapters above MAX to the cap in place", () => {
+    const changes = {
+      hookOps: {
+        upsert: [
+          {
+            hookId: "H01",
+            startChapter: 1,
+            type: "mystery",
+            status: "progressing" as const,
+            lastAdvancedChapter: 2,
+            expectedPayoff: "镜中的信",
+            expectedPayoffChapter: 5_000_000_000,
+            notes: "超限夹到上限",
+          },
+          {
+            hookId: "H02",
+            startChapter: 1,
+            type: "plot",
+            status: "open" as const,
+            lastAdvancedChapter: 1,
+            expectedPayoff: "旧钥匙",
+            expectedPayoffChapter: 12,
+            notes: "合法值不动",
+          },
+          {
+            hookId: "H03",
+            startChapter: 1,
+            type: "emotion",
+            status: "open" as const,
+            lastAdvancedChapter: 1,
+            expectedPayoff: "无计划",
+            notes: "缺省不带键",
+          },
+        ],
+        mention: [],
+        resolve: [],
+        defer: [],
+      },
+      newHookCandidates: [
+        {
+          type: "artifact",
+          expectedPayoff: "玉佩内层",
+          expectedPayoffChapter: 999_999_999,
+          notes: "候选超限同样夹紧",
+        },
+        {
+          type: "information",
+          expectedPayoff: "自由文本",
+          notes: "候选缺省不带键",
+        },
+      ],
+    };
+    sanitizeHookExpectedPayoffChapters(changes);
+    expect(changes.hookOps.upsert[0]!.expectedPayoffChapter).toBe(100_000);
+    expect(changes.hookOps.upsert[1]!.expectedPayoffChapter).toBe(12);
+    expect(changes.hookOps.upsert[2]!.expectedPayoffChapter).toBeUndefined();
+    expect(changes.newHookCandidates[0]!.expectedPayoffChapter).toBe(100_000);
+    expect(changes.newHookCandidates[1]!.expectedPayoffChapter).toBeUndefined();
   });
 });

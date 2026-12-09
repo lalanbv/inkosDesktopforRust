@@ -83,6 +83,27 @@ fn is_withdrawn(status: &str) -> bool {
     )
 }
 
+/// R119/1820 审查轮（F6）：延后族窄词表（对齐 TS DEFERRED_PATTERN，独立声明
+/// 避免宽表误吞 paid_off/complete 等非 is_fulfilled 词表的终态变体）。
+fn is_deferred_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_lowercase().as_str(),
+        "deferred"
+            | "defer"
+            | "paused"
+            | "hold"
+            | "dormant"
+            | "sleeping"
+            | "inactive"
+            | "搁置"
+            | "延后"
+            | "延期"
+            | "暂缓"
+            | "休眠"
+            | "未激活"
+    )
+}
+
 /// 从 expectedPayoff 文本提取期望兑现章号（"第10章" / 裸数字）。
 pub fn parse_expected_chapter(expected_payoff: &str) -> Option<i64> {
     let trimmed = expected_payoff.trim();
@@ -320,10 +341,19 @@ pub fn build_promise_timeline(
             };
             let expected_payoff_chapter = hook.expected_payoff_chapter.filter(|&c| c >= 1);
             // 818 号：撤回终态投影——已撤回前提既非已兑付也非逾期/推进（805 生命周期延伸）。
+            // R119/1820 审查轮（F6）：延后（deferred 族全词表）是显式写作决策——预计章
+            // 已过不构成「已逾期」，投影回 open（与 hook_health 告警豁免同构；已知到达
+            // 此分支者非终态，命中即延后族）。对齐 TS promise-ledger 同分支。
             let state = if is_withdrawn(&hook.status) {
                 "withdrawn"
             } else if is_fulfilled(&hook.status) {
                 "fulfilled"
+            } else if is_deferred_status(&hook.status) {
+                // R119/1820 审查轮（F6）：延后族窄词表独立判定——预计章已过不构成
+                // 「已逾期」，投影回 open（与 hook_health 告警豁免 deferred 同构）。
+                // 不复用终态+延后宽表：paid_off/complete 等不在 is_fulfilled 窄表
+                // 内的终态词不得被误投影为 open。对齐 TS promise-ledger 同分支。
+                "open"
             } else {
                 // R119/1819 号：结构化 expected_payoff_chapter 优先于自由文本正则猜测。
                 let expected = expected_payoff_chapter

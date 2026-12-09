@@ -648,6 +648,68 @@
           "expectedPayoffChapter": 3
         }
       ]
+    },
+    {
+      "name": "r119-deferred-hook-not-overdue-f6",
+      "input": {
+        "currentChapter": 12,
+        "hooks": [
+          {
+            "hookId": "H01",
+            "startChapter": 2,
+            "lastAdvancedChapter": 4,
+            "status": "deferred",
+            "expectedPayoff": "旧钥匙",
+            "expectedPayoffChapter": 5,
+            "notes": "主动延后，章号已过不逾期"
+          },
+          {
+            "hookId": "H02",
+            "startChapter": 2,
+            "lastAdvancedChapter": 4,
+            "status": "paused",
+            "expectedPayoff": "第6章",
+            "notes": "延后别名+自由文本章号同样豁免"
+          },
+          {
+            "hookId": "H03",
+            "startChapter": 2,
+            "lastAdvancedChapter": 4,
+            "status": "open",
+            "expectedPayoff": "镜中的信",
+            "expectedPayoffChapter": 8,
+            "notes": "活跃逾期照常置顶"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "hookId": "H03",
+          "summary": "活跃逾期照常置顶",
+          "openedAt": 2,
+          "lastAdvancedAt": 4,
+          "expectedPayoff": "镜中的信",
+          "expectedPayoffChapter": 8,
+          "state": "overdue"
+        },
+        {
+          "hookId": "H01",
+          "summary": "主动延后，章号已过不逾期",
+          "openedAt": 2,
+          "lastAdvancedAt": 4,
+          "expectedPayoff": "旧钥匙",
+          "expectedPayoffChapter": 5,
+          "state": "open"
+        },
+        {
+          "hookId": "H02",
+          "summary": "延后别名+自由文本章号同样豁免",
+          "openedAt": 2,
+          "lastAdvancedAt": 4,
+          "expectedPayoff": "第6章",
+          "state": "open"
+        }
+      ]
     }
   ],
   "contract": {

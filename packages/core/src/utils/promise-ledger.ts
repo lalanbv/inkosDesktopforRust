@@ -75,6 +75,15 @@ function isWithdrawn(hook: StoredHook): boolean {
   return WITHDRAWN_PATTERN.test((hook.status ?? "").trim());
 }
 
+// R119/1820 审查轮（F6）：延后族窄词表（与 hook-payoff-chapter 的延后组同集，
+// 独立声明避免宽表误吞 paid_off/complete 等非本函数词表的终态变体）。
+const DEFERRED_PATTERN =
+  /^(deferred|defer|paused|hold|dormant|sleeping|inactive|搁置|延后|延期|暂缓|休眠|未激活)$/i;
+
+function isDeferredStatus(status: string): boolean {
+  return DEFERRED_PATTERN.test(status.trim());
+}
+
 /** 从 expectedPayoff 文本提取期望兑现章号（"第10章" / 裸数字），提取不到返回 undefined。 */
 export function parseExpectedChapter(expectedPayoff: string): number | undefined {
   const trimmed = (expectedPayoff ?? "").trim();
@@ -201,11 +210,18 @@ export function buildPromiseTimeline(
         ? hook.expectedPayoffChapter
         : undefined;
     let state: PromiseTimelineEntry["state"];
-    // 818 号：撤回终态投影——已撤回前提既非已兑付也非逾期/推进（805 生命周期的时间线延伸）。
+    // 818 号：撤回终态投影——已撤回前提既非已兑付也非逾期/推进（805 生命周期延伸）。
     if (isWithdrawn(hook)) {
       state = "withdrawn";
     } else if (isFulfilled(hook)) {
       state = "fulfilled";
+    } else if (isDeferredStatus(hook.status ?? "")) {
+      // R119/1820 审查轮（F6）：延后（deferred 族窄词表）是显式写作决策——预计章
+      // 已过不构成「已逾期」，投影回 open（与 hook_health 告警豁免 deferred 同构；
+      // 此前延后钩子会被结构化章号/自由文本顶到 overdue 置顶误导创作排序）。
+      // 独立窄表而非复用终态+延后宽表：paid_off/complete 等不在 isFulfilled
+      // 窄表内的终态词不得被本分支误投影为 open（零意外回归面）。
+      state = "open";
     } else {
       // R119/1819 号：结构化 expectedPayoffChapter 优先于自由文本正则猜测。
       const expected = expectedPayoffChapter ?? parseExpectedChapter(hook.expectedPayoff ?? "");

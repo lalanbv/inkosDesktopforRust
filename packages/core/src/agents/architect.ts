@@ -3,6 +3,7 @@ import type { BookConfig, FanficMode } from "../models/book.js";
 import { join } from "node:path";
 import { readdir } from "node:fs/promises";
 import { renderHooksProjection } from "../state/state-projections.js";
+import { clampExpectedPayoffChapter } from "../utils/hook-payoff-chapter.js";
 import { BookRulesSchema, type BookRules } from "../models/book-rules.js";
 import { FoundationDetailsToolSchema, FoundationOutlineToolSchema, validateFoundationSpan, renderFoundationVolumes, FoundationCastIndexToolSchema, foundationCastDocumentsToolSchema } from "./architect-tool.js";
 import type { HookRecord } from "../models/runtime-state.js";
@@ -319,8 +320,17 @@ ${reviseFrom.userFeedback || "（无）"}
       status: "deferred",
       lastAdvancedChapter: 0,
       expectedPayoff: hook.expectedPayoff.trim(),
+      // R119/1820 审查轮（F1b）：初始钩子写面上界夹紧——TypeBox 无上界，超限值
+      // 落盘会让 Rust 腿 u32 反序列化失败整件回退；夹到 MAX（TypeBox 已保 ≥1，
+      // 与 Rust markdown 15 列解析的 1..=MAX 域判定对齐）。
       ...(hook.expectedPayoffChapter !== undefined
-        ? { expectedPayoffChapter: hook.expectedPayoffChapter }
+        ? {
+            expectedPayoffChapter: clampExpectedPayoffChapter(
+              hook.expectedPayoffChapter,
+              1,
+              null,
+            ).value,
+          }
         : {}),
       notes: hook.notes.trim(),
     }));

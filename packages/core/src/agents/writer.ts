@@ -12,6 +12,7 @@ import type { ChapterIntent, ChapterMemo, ContextPackage } from "../models/input
 import type { LengthSpec } from "../models/length-governance.js";
 import type { ChapterMeta } from "../models/chapter.js";
 import { RuntimeStateDeltaSchema, type RuntimeStateDelta } from "../models/runtime-state.js";
+import { MAX_EXPECTED_PAYOFF_CHAPTER } from "../utils/hook-payoff-chapter.js";
 import { buildLengthSpec, countChapterLength, assertChapterLength, chapterLengthDelivery } from "../utils/length-metrics.js";
 import {
   buildRuntimeStateArtifacts,
@@ -390,6 +391,13 @@ export class WriterAgent extends BaseAgent {
     if (process.env.WALKTHROUGH_MOCK_DEBUG === "1") {
       console.error(`[settle-decode] ch${params.chapterNumber} upsert sc: ${changes.hookOps.upsert.map((hook) => `${hook.hookId}:${hook.startChapter}`).join(",")}`);
     }
+    // R119/1820 审查轮（F1）：结算写面上界夹紧——TypeBox `minimum: 1` 拒 ≤0/小数/
+    // 字符串，但不设上界；LLM 给超 `MAX_EXPECTED_PAYOFF_CHAPTER` 的整数会原样落盘
+    // hooks.json，Rust 腿 `u32` 反序列化失败会让整件 HooksState 回退重建（双腿混用
+    // 静默丢伏笔）。此处与 Rust `settler_delta_parser::sanitize_entry_expected_payoff_
+    // chapter` 逐格同构：超限夹到 `MAX`（upsert/candidate 同为 min=1 语义——TypeBox
+    // 已保证 ≥1，候选越下界同样归 `MAX` 之上的唯一活分支）。
+    sanitizeHookExpectedPayoffChapters(changes);
     const runtimeStateDelta = RuntimeStateDeltaSchema.parse({
       chapter: params.chapterNumber,
       ...changes,
@@ -682,6 +690,35 @@ ${selectedContext || "- none"}\n`;
       .replace(/[/\\?%*:|"<>]/g, "")
       .replace(/\s+/g, "_")
       .slice(0, 50);
+  }
+}
+
+/**
+ * R119/1820 审查轮（F1）：结算增量写面的 `expectedPayoffChapter` 上界夹紧。
+ *
+ * 与 Rust `settler_delta_parser::sanitize_entry_expected_payoff_chapter`
+ * （min=1 语义）逐格同构：TypeBox decode 已拒 ≤0 / 小数 / 字符串，此处只处理
+ * 「合法整数但超出 `MAX_EXPECTED_PAYOFF_CHAPTER`」——夹到 `MAX`，绝不因可选
+ * 字段拒收整条伏笔或整份 delta。就地改写入参（结构化工具产出的一次性对象）。
+ */
+export function sanitizeHookExpectedPayoffChapters(
+  changes: Pick<RuntimeStateDelta, "hookOps" | "newHookCandidates">,
+): void {
+  for (const hook of changes.hookOps.upsert) {
+    if (
+      hook.expectedPayoffChapter !== undefined
+      && hook.expectedPayoffChapter > MAX_EXPECTED_PAYOFF_CHAPTER
+    ) {
+      hook.expectedPayoffChapter = MAX_EXPECTED_PAYOFF_CHAPTER;
+    }
+  }
+  for (const candidate of changes.newHookCandidates) {
+    if (
+      candidate.expectedPayoffChapter !== undefined
+      && candidate.expectedPayoffChapter > MAX_EXPECTED_PAYOFF_CHAPTER
+    ) {
+      candidate.expectedPayoffChapter = MAX_EXPECTED_PAYOFF_CHAPTER;
+    }
   }
 }
 

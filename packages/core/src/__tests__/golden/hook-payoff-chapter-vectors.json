@@ -64,6 +64,26 @@
     {
       "input": "第一卷末",
       "expected": null
+    },
+    {
+      "input": "ch8",
+      "expected": 8
+    },
+    {
+      "input": "chapter8",
+      "expected": 8
+    },
+    {
+      "input": "CH. 9",
+      "expected": 9
+    },
+    {
+      "input": "ch.",
+      "expected": null
+    },
+    {
+      "input": "chx",
+      "expected": null
     }
   ],
   "clamp": [
@@ -292,6 +312,33 @@
           "firstHookId": "h-1",
           "duplicateHookId": "h-2",
           "startChapter": 5,
+          "reason": "same_normalized_notes"
+        }
+      ]
+    },
+    {
+      "name": "r119-symbol-arrow-notes-still-flagged-f3",
+      "hooks": [
+        {
+          "hookId": "h-1",
+          "startChapter": 6,
+          "status": "open",
+          "expectedPayoff": "回收一",
+          "notes": "铁印→午夜发光→消失"
+        },
+        {
+          "hookId": "h-2",
+          "startChapter": 6,
+          "status": "open",
+          "expectedPayoff": "回收二",
+          "notes": "铁印 - 午夜发光 - 消失！"
+        }
+      ],
+      "expected": [
+        {
+          "firstHookId": "h-1",
+          "duplicateHookId": "h-2",
+          "startChapter": 6,
           "reason": "same_normalized_notes"
         }
       ]
