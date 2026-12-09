@@ -16,11 +16,15 @@
 //
 // 已知代价：clippy 升级引入新 lint 时门禁可能突然转红——这是门禁的
 // 本义（与 bench:gate 同纪律），修掉即可，禁止注 restore/allow 洗门禁。
+//
+// 1822 号：cargo clippy 经 gate-runner.mjs 有界运行（此前无超时的 execFileSync 管道
+// 捕获——构建锁等待 / rustc 僵死即无限等，与 testgate 同族）；挂死即止并按 124 退出。
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { describeAbort, HANG_EXIT_CODE, runBounded } from "./gate-runner.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -30,7 +34,7 @@ const crates = targets.length ? targets : ["engine-rs", "src-tauri"];
 
 function clippyAvailable() {
   try {
-    execFileSync("cargo", ["clippy", "--version"], { stdio: "pipe" });
+    execFileSync("cargo", ["clippy", "--version"], { stdio: "pipe", timeout: 15_000 });
     return true;
   } catch {
     return false;
@@ -44,6 +48,7 @@ if (!clippyAvailable()) {
 }
 
 let failed = false;
+let abortedReason = null;
 
 for (const crate of crates) {
   const dir = join(repoRoot, crate);
@@ -54,17 +59,19 @@ for (const crate of crates) {
   }
 
   console.log(`\n== ${crate} ==`);
-  let output = "";
-  try {
-    execFileSync(
-      "cargo",
-      ["clippy", "--all-targets", "--", "-D", "warnings"],
-      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-    );
-  } catch (err) {
-    // -D warnings 下任一告警即非零退出，诊断在 stdout/stderr 各半
-    output = `${err.stdout ?? ""}\n${err.stderr ?? ""}`;
+  const run = await runBounded(`clippy-${crate}`, "cargo", ["clippy", "--all-targets", "--", "-D", "warnings"], {
+    cwd: dir,
+    splitStreams: true,
+  });
+  if (run.aborted) {
+    // 红报（击杀前进程树 / 日志尾部 / 堆栈采样路径）由运行器打印；挂死之后不再扫下一把。
+    console.error(`✗ ${crate}: clippy ${describeAbort(run.abortReason)}（${run.abortReason}）`);
+    failed = true;
+    abortedReason = run.abortReason;
+    break;
   }
+  // -D warnings 下任一告警即非零退出，诊断在 stdout/stderr 各半
+  const output = run.status === 0 ? "" : `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
 
   if (output.trim() === "") {
     console.log(`✓ ${crate}: 0 告警`);
@@ -84,4 +91,4 @@ for (const crate of crates) {
   failed = true;
 }
 
-process.exit(failed ? 1 : 0);
+process.exit(abortedReason !== null ? HANG_EXIT_CODE : failed ? 1 : 0);

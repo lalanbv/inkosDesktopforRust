@@ -55,7 +55,7 @@ if (engine !== "rust" && engine !== "node") {
 // （INKOS_SMOKE_RUST_BIN，517 形态外部产物）=显式声明新鲜度调用方自管，放行。
 if (engine === "rust") {
   const { ensureRustBinFresh } = await import(pathToFileURL(join(scriptDir, "ensure-rust-bin.mjs")).href);
-  const verdict = ensureRustBinFresh(repoRoot);
+  const verdict = await ensureRustBinFresh(repoRoot);
   console.log(`[rcm] rust-bin 新鲜度闸：${verdict.status}${verdict.detail ? `（${verdict.detail}）` : ""}`);
   const refusedDetail = verdict.status === "skipped"
     ? "（GATE_TS_SKIP_RUST_BIN=1——rust 证据需 cargo 指纹同源，请清除该 env 重跑）"

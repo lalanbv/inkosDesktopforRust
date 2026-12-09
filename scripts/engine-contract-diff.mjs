@@ -13,13 +13,15 @@
 //   - 键集合与剩余值必须逐字节一致
 // 输出 DIVERGE 清单；退出码非零 = 存在契约漂移。供双引擎改动后回归。
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 643 号：rust 活体腿二进制新鲜度闸（与 gate:ts rust-bin 步骤同源实现）。
 import { ensureRustBinFreshOrExit } from "./ensure-rust-bin.mjs";
+// 1822 号：夹具播种经门禁有界运行器（此前无超时的 execFileSync——夹具挂死即差分器无限等）。
+import { runChecked } from "./gate-runner.mjs";
 // 1741 号：端口未指定时自动取空闲端口（并发活体腿不撞端口）。
 import { resolvePort } from "./live-ports.mjs";
 
@@ -61,7 +63,7 @@ class ProbeEarlyExit extends Error {}
 // 643 号：差分器的存在意义就是双引擎对照——先过活体腿新鲜度闸（默认 debug
 // 路径 cargo build 核验/重建；env 外部产物 517 形态仅核在，新鲜度调用方自管）。
 // 二进制缺失时快速失败并给可行动指引（旧形态 spawn 失败后要等 30s 启动超时才崩）。
-ensureRustBinFreshOrExit(repoRoot);
+await ensureRustBinFreshOrExit(repoRoot);
 if (!existsSync(rustBinary)) {
   console.error(`[diff] ✗ Rust 二进制缺失（${rustBinary}）——先在 engine-rs 下 cargo build，或设 INKOS_SMOKE_RUST_BIN 指定外部产物`);
   process.exit(1);
@@ -544,7 +546,7 @@ try {
   for (const engine of engines) {
     try {
       // mock 端口显式传参（第 4 参）：夹具的 argv[4] 缺省是 1234，端口自动化后不能再靠隐式默认。
-      execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), engine.root, engine.port, String(mockPort)], {
+      await runChecked("walkthrough-fixture", "node", [join(scriptDir, "walkthrough-fixture.mjs"), engine.root, engine.port, String(mockPort)], {
         cwd: repoRoot,
         // 698 号：报告模式下 TS 腿播种 canonical 形态 + index（2.0 进度链语义，
         // 双腿各单一章节 → chaptersWritten 对称）；严格模式两腿保持 687 原播种。
@@ -553,7 +555,8 @@ try {
           ...(twoDomainReportMode ? { WALKTHROUGH_REPORT_MODE: "1" } : {}),
           ...(twoDomainReportMode && engine.name === "node" ? { WALKTHROUGH_SEED_REPORT: "1" } : {}),
         },
-        stdio: ["ignore", "ignore", "inherit"],
+        echo: true,
+        timeoutMs: 10 * 60_000,
       });
     } catch (error) {
       // 695 号：报告模式下 TS 腿（2.0 严格 schema）对 fork 段夹具的部分拒绝不致命
@@ -617,9 +620,10 @@ try {
   const runLegacyChannel = async () => {
     for (const engine of engines) {
       console.log(`[diff] legacy 夹具播种：${engine.name} root=${engine.root}`);
-      execFileSync("node", [join(scriptDir, "legacy-fixture.mjs"), engine.root, engine.port], {
+      await runChecked("legacy-fixture", "node", [join(scriptDir, "legacy-fixture.mjs"), engine.root, engine.port], {
         cwd: repoRoot,
-        stdio: ["ignore", "inherit", "inherit"],
+        echo: true,
+        timeoutMs: 10 * 60_000,
       });
     }
     const LEGACY_BOOK = "legacy-book";
@@ -690,9 +694,10 @@ try {
   const runSearchChannel = async () => {
     for (const engine of engines) {
       console.log(`[diff] search 夹具播种：${engine.name} root=${engine.root}`);
-      execFileSync("node", [join(scriptDir, "search-fixture.mjs"), engine.root], {
+      await runChecked("search-fixture", "node", [join(scriptDir, "search-fixture.mjs"), engine.root], {
         cwd: repoRoot,
-        stdio: ["ignore", "inherit", "inherit"],
+        echo: true,
+        timeoutMs: 10 * 60_000,
       });
     }
     const SEARCH_BOOK = "search-book";

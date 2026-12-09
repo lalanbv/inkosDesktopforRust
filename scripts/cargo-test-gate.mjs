@@ -27,14 +27,22 @@
 //   576vs578 口径差备案）。
 // - 已知代价：test 目标编译缓存冷时首轮耗时数分钟——门禁本义，与
 //   clippy:gate 同纪律，禁止为提速注 skip/过滤洗门禁。
+//
+// 1822 号（门禁卡死修复）：三处 cargo 与前置 audit 全部经 gate-runner.mjs 有界运行
+// ——此前是无超时的 spawnSync 管道捕获：任一测试二进制挂死（无界网络 / 探活无
+// deadline / 死锁）即整条门禁无限等；测试拉起的引擎 / sidecar 泄漏并握着管道时，
+// cargo 早已打印完 `test result:` 门禁也不返回。现在：engine-rs 90 分钟 / src-tauri
+// 45 分钟预算 + 零输出看门狗（cargo 编译期不计）+ 子进程退出即返回 + 整树回收；
+// 挂死即止并按 124 退出，红报自带击杀前进程树与挂起进程堆栈采样。
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_TIMEOUT_MS, describeAbort, HANG_EXIT_CODE, pruneDirsByMtime, runBounded } from "./gate-runner.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -298,38 +306,9 @@ const LOG_DIR_MIN_AGE_MS = 5 * 60_000;
 
 /** 唯一清理路径：真清理与自检共用——自检证明的就是这段代码真会删、且只删该删的。 */
 function pruneGateLogs(tmpRoot, { keep, now, minAgeMs }) {
-  let entries;
-  try {
-    entries = readdirSync(tmpRoot, { withFileTypes: true });
-  } catch {
-    return { removed: 0, kept: 0, errors: ["tmpdir 不可读"] };
-  }
-  const dirs = [];
-  const errors = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith(LOG_DIR_PREFIX)) continue;
-    try {
-      dirs.push({ path: join(tmpRoot, entry.name), mtimeMs: statSync(join(tmpRoot, entry.name)).mtimeMs });
-    } catch (error) {
-      errors.push(`${entry.name}: ${error.message}`);
-    }
-  }
-  dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  let removed = 0;
-  let kept = 0;
-  dirs.forEach((dir, index) => {
-    if (index < keep || now - dir.mtimeMs < minAgeMs) {
-      kept += 1;
-      return;
-    }
-    try {
-      rmSync(dir.path, { recursive: true, force: true });
-      removed += 1;
-    } catch (error) {
-      errors.push(`${dir.path}: ${error.message}`);
-    }
-  });
-  return { removed, kept, errors };
+  // 1822 号：实现迁入门禁运行器的通用保留器（与 inkos-gate-logs 同一清理路径）；
+  // 本函数保留为入口——下方的必红自检仍从这里进。
+  return pruneDirsByMtime(tmpRoot, { match: (name) => name.startsWith(LOG_DIR_PREFIX), keep, now, minAgeMs });
 }
 
 /** 清理器必红自检：旧目录真删、按新旧保留、无关目录与在用目录不动。 */
@@ -481,7 +460,7 @@ if (selfCheckOnly) {
 
 function cargoAvailable() {
   try {
-    execFileSync("cargo", ["--version"], { stdio: "pipe" });
+    execFileSync("cargo", ["--version"], { stdio: "pipe", timeout: 15_000 });
     return true;
   } catch {
     return false;
@@ -499,20 +478,30 @@ if (!cargoAvailable()) {
 // 与 audit:npm（gate:ts 内强制）不对称，517 号 rustls 清零靠的是当时手动
 // 跑过；接入后「改依赖即审计」成为机械纪律。cargo-audit 缺失按 audit-rust
 // 自身纪律非零退出（exit 3），不静默绿灯。
+// 1822 号：经有界运行器（advisory DB 经代理拉取无界是挂死的一环——10 分钟预算），
+// 输出实时转写（与旧 stdio: inherit 同观感）。
+const AUDIT_TIMEOUT_MS = 10 * 60_000;
+// engine-rs 全目标测试的墙钟预算：热缓存实测 97–142s；冷编译（依赖 / 工具链升级后）
+// 可达十余分钟——90 分钟留足余量，真挂死远早于此被看门狗或预算拦截。
+const ENGINE_TEST_TIMEOUT_MS = 90 * 60_000;
+const SCHEMA_EXPORT_TIMEOUT_MS = 20 * 60_000;
 {
-  const audit = spawnSync(process.execPath, [join(scriptDir, "audit-rust.mjs")], {
+  const audit = await runBounded("audit-rust", process.execPath, [join(scriptDir, "audit-rust.mjs")], {
     cwd: repoRoot,
-    stdio: "inherit",
+    echo: true,
+    timeoutMs: AUDIT_TIMEOUT_MS,
   });
-  if (audit.status !== 0) {
+  if (audit.aborted || audit.status !== 0) {
     console.error(
-      `✗ Rust 供应链审计未通过（exit ${audit.status ?? 1}）——先清漏洞再进测试门禁`,
+      `✗ Rust 供应链审计未通过（exit ${audit.status ?? 1}${audit.aborted ? `，中止原因 ${audit.abortReason}` : ""}）——先清漏洞再进测试门禁`,
     );
-    process.exit(audit.status ?? 1);
+    process.exit(audit.aborted ? HANG_EXIT_CODE : audit.status ?? 1);
   }
 }
 
 let failed = false;
+let abortedReason = null;
+let abortedCrate = "";
 
 for (const crate of crates) {
   const dir = join(repoRoot, crate);
@@ -534,12 +523,22 @@ for (const crate of crates) {
     env.INKOS_DUEL = "1";
     env[DUEL_LEDGER_ENV] = duelLedgerFile;
   }
-  const run = spawnSync("cargo", ["test", "--all-targets"], {
+  const run = await runBounded(`cargo-test-${crate}`, "cargo", ["test", "--all-targets"], {
     cwd: dir,
-    encoding: "utf8",
     env,
-    maxBuffer: 64 * 1024 * 1024,
+    logDir,
+    splitStreams: true,
+    timeoutMs: crate === "engine-rs" ? ENGINE_TEST_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
   });
+  if (run.aborted) {
+    // 红报（击杀前进程树 / 日志尾部 / 堆栈采样路径）由运行器打印；挂死的 crate 之后
+    // 不再跑下一把（机器状态已不可信）。
+    console.error(`✗ ${crate}: 测试门禁中止（${run.abortReason}）；日志目录 ${logDir}`);
+    failed = true;
+    abortedReason = run.abortReason;
+    abortedCrate = crate;
+    break;
+  }
   const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
   try {
     writeFileSync(logFile, output);
@@ -582,11 +581,19 @@ for (const crate of crates) {
 
     // 1770 号：R68 schema-export 新鲜度守卫常驻入主门禁（增量 ~0.1s；
     // 终结 1726→1769 潜伏 43 轮未重导出 golden/schema-parity/*.json 的盲区）。
-    const schemaRun = spawnSync(
+    const schemaRun = await runBounded(
+      "schema-export",
       "cargo",
       ["test", "--features", "schema-export", "--lib", "--", "schema_export"],
-      { cwd: dir, encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 },
+      { cwd: dir, env, logDir, splitStreams: true, timeoutMs: SCHEMA_EXPORT_TIMEOUT_MS },
     );
+    if (schemaRun.aborted) {
+      console.error(`✗ ${crate}: schema-export 新鲜度守卫中止（${schemaRun.abortReason}）；日志目录 ${logDir}`);
+      failed = true;
+      abortedReason = schemaRun.abortReason;
+      abortedCrate = crate;
+      break;
+    }
     const schemaOutput = `${schemaRun.stdout ?? ""}\n${schemaRun.stderr ?? ""}`;
     const schemaVerdict = checkSchemaExportResult(schemaRun.status, schemaOutput);
     if (!schemaVerdict.ok) {
@@ -612,4 +619,7 @@ for (const crate of crates) {
   }
 }
 
-process.exit(failed ? 1 : 0);
+if (abortedReason !== null) {
+  console.error(`✗ ${abortedCrate} 的子进程${describeAbort(abortedReason)}（${abortedReason}），后续目标未跑，按 ${HANG_EXIT_CODE} 退出`);
+}
+process.exit(abortedReason !== null ? HANG_EXIT_CODE : failed ? 1 : 0);

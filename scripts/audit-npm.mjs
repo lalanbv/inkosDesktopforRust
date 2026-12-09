@@ -28,7 +28,7 @@
 //（2026-10 新发，dev-server mock 注册代码注入）从未被定性，仅因模块名顺带放行。现
 // 每条白名单钉定其定性过的 GHSA id 集合，未钉定 id 一律拦截（自检加第 4 夹具锁该路径）。
 
-import { execFileSync } from "node:child_process";
+import { runBounded } from "./gate-runner.mjs";
 
 const REGISTRY = "https://registry.npmjs.org/";
 
@@ -173,23 +173,21 @@ function classifyAdvisories(parsed) {
   return { accepted, unaccepted };
 }
 
-let raw;
-try {
-  raw = execFileSync("pnpm", ["audit", "--json", `--registry=${REGISTRY}`], {
-    encoding: "utf-8",
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 64 * 1024 * 1024,
-  });
-} catch (error) {
-  const stdout = typeof error.stdout === "string" ? error.stdout : "";
-  if (stdout.trim().startsWith("{")) {
-    raw = stdout; // pnpm audit 发现漏洞时以非零码退出，stdout 仍是 JSON
-  } else {
-    console.error("[audit-npm] pnpm audit 执行失败（registry 不可达？）");
-    console.error(error.stderr ?? error.message);
-    process.exit(3);
-  }
+// 1822 号：pnpm audit 经 gate-runner.mjs 有界运行（registry 经代理不可达 / 握手悬挂
+// 时旧的无超时 execFileSync 会把 gate:ts 整条挂死）——10 分钟预算，中止即「未知≠绿灯」。
+const AUDIT_TIMEOUT_MS = 10 * 60_000;
+const auditRun = await runBounded("pnpm-audit", "pnpm", ["audit", "--json", `--registry=${REGISTRY}`], {
+  splitStreams: true,
+  timeoutMs: AUDIT_TIMEOUT_MS,
+});
+const auditStdout = auditRun.stdout ?? "";
+// pnpm audit 发现漏洞时以非零码退出，stdout 仍是 JSON——按 JSON 形状判可用性，不按退出码。
+if (auditRun.aborted || auditRun.spawnError || (auditRun.status !== 0 && !auditStdout.trim().startsWith("{"))) {
+  console.error(`[audit-npm] pnpm audit 执行失败（registry 不可达？${auditRun.aborted ? `中止原因 ${auditRun.abortReason}` : ""}）`);
+  console.error(auditRun.spawnError ?? auditRun.stderr?.slice(-4000) ?? "");
+  process.exit(3);
 }
+const raw = auditStdout;
 
 let parsed;
 try {

@@ -30,7 +30,7 @@ const rustBinary = process.env.INKOS_SMOKE_RUST_BIN
 const keep = process.argv.includes("--keep");
 const fetchT = (input, init = {}) => fetch(input, { ...init, signal: AbortSignal.timeout(20_000) });
 
-ensureRustBinFreshOrExit(repoRoot);
+await ensureRustBinFreshOrExit(repoRoot);
 if (!existsSync(rustBinary)) {
   console.error(`[alt] ✗ Rust 二进制缺失（${rustBinary}）——先在 engine-rs 下 cargo build`);
   process.exit(1);

@@ -20,12 +20,14 @@
 //
 // 本脚本只编排不造数据——数据面单点在 walkthrough-fixture.mjs（405/406 号）。
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 // 1741 号：spawn 前清场的会话安全形态（只回收 PPID=1 的孤儿）。
 import { killOrphans, selfCheckOrphanCleanup } from "./smoke-orphans.mjs";
+// 1822 号：--build 的两步构建经门禁有界运行器（此前无超时的 spawnSync）。
+import { HANG_EXIT_CODE, runBounded } from "./gate-runner.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -63,18 +65,18 @@ const studioDist = join(repoRoot, "packages", "studio", "dist");
 const mockScript = join(scriptDir, "walkthrough-mock.mjs");
 const fixtureScript = join(scriptDir, "walkthrough-fixture.mjs");
 
-function run(cmd, cmdArgs, cwd, label) {
+async function run(cmd, cmdArgs, cwd, label, slug) {
   console.log(`[env] ${label}: ${cmd} ${cmdArgs.join(" ")}`);
-  const r = spawnSync(cmd, cmdArgs, { cwd, stdio: "inherit" });
-  if (r.status !== 0) {
+  const r = await runBounded(slug, cmd, cmdArgs, { cwd, echo: true });
+  if (r.aborted || r.status !== 0) {
     console.error(`[env] ✗ ${label} 失败`);
-    process.exit(1);
+    process.exit(r.aborted ? HANG_EXIT_CODE : 1);
   }
 }
 
 // ── 前置检查（--build 时自动补齐）──
 if (args.engine === "rust" && !existsSync(engineBin)) {
-  if (args.build) run("cargo", ["build"], join(repoRoot, "engine-rs"), "构建引擎");
+  if (args.build) await run("cargo", ["build"], join(repoRoot, "engine-rs"), "构建引擎", "build-engine");
   else {
     console.error(`[env] ✗ 引擎二进制缺失：${engineBin}`);
     console.error("    先构建：cd engine-rs && cargo build（或本脚本加 --build）");
@@ -82,7 +84,7 @@ if (args.engine === "rust" && !existsSync(engineBin)) {
   }
 }
 if (!existsSync(join(studioDist, "index.html"))) {
-  if (args.build) run("pnpm", ["--filter", "./packages/studio", "build"], repoRoot, "构建 studio");
+  if (args.build) await run("pnpm", ["--filter", "./packages/studio", "build"], repoRoot, "构建 studio", "build-studio");
   else {
     console.error(`[env] ✗ studio dist 缺失：${studioDist}`);
     console.error("    先构建：pnpm --filter ./packages/studio build（或本脚本加 --build）");

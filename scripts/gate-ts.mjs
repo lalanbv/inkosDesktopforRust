@@ -25,11 +25,19 @@
 //     「已实现 axum handler 但 mod.rs 未挂路由」的注册完整性哨）
 // Rust 门禁（clippy:gate / audit:rust / cargo test / duel / bench）不受本脚本
 // 管理——Xcode 许可阻断期间亦不影响本脚本可用性。
+//
+// 1822 号：全部步骤经 gate-runner.mjs 有界运行（此前是零超时的 spawnSync 管道捕获
+// ——任一步内的测试 / 网络 / 锁等待无界即整条门禁无限等，且测试拉起的孙进程握着管道
+// 时步骤早已跑完也不返回）。现在：每步 45 分钟预算 + 零输出看门狗 + 子进程退出即
+// 返回 + 整树回收；挂死即止（后续步骤在脏机器上无意义）并以 124 退出。子进程输出
+// 落盘到 tmpdir()/inkos-gate-logs/<时间戳>-gate-ts-*/，步骤超 60s 每 60s 打一次心跳；
+// INKOS_GATE_VERBOSE=1 实时转写步骤输出。
 
-import { spawnSync } from "node:child_process";
+import { describeAbort, HANG_EXIT_CODE, runBounded } from "./gate-runner.mjs";
 
 const args = process.argv.slice(2);
 const fast = args.includes("--fast");
+const verbose = process.env.INKOS_GATE_VERBOSE === "1";
 const repoRoot = process.cwd();
 
 const steps = [
@@ -71,6 +79,12 @@ const steps = [
   // R78 件四/1759 号：第三方许可证清单聚合器测试入常驻（npm 聚合三形态/
   // 合成排序/新鲜度三态）。
   ["generate-licenses:test", ["node", ["scripts/generate-licenses.test.mjs"]]],
+  // 1822 号：门禁有界运行器的必红自检入常驻（无限挂死 / 零输出静默 / 孙进程握管道 /
+  // 逃逸会话 / 输出超限 / 外部信号——每类卡死一个真进程夹具，断言拦得住且收得回；
+  // 运行器退化 = 全部门禁重新变回「可能无限等」，必须常驻可见）。
+  ["gate-runner:test", ["node", ["scripts/gate-runner.test.mjs"]]],
+  // 1822 号：bench 门禁复测判定纯函数自检入常驻（噪声自愈不洗基线的边界）。
+  ["bench-gate:test", ["node", ["scripts/bench-gate.test.mjs"]]],
   // 1770 号：第三方许可证清单本体两锁 sha256 指纹校验入常驻（1761 已内容指纹化、
   // 纯文件读 ~0.1s 零外部依赖，--fast 亦跑；此前仅 release-check 调 --check，
   // 改锁忘刷清单在日常门禁无拦）。
@@ -112,11 +126,24 @@ const steps = [
 
 const results = [];
 let failed = 0;
+let abortedReason = null;
+let abortedName = "";
+let logDir = null;
 for (const [name, [cmd, cmdArgs]] of steps) {
   const startedAt = Date.now();
   process.stdout.write(`▶ ${name} ... `);
-  const res = spawnSync(cmd, cmdArgs, { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+  const res = await runBounded(name, cmd, cmdArgs, { cwd: repoRoot, splitStreams: true, echo: verbose });
   const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+  logDir = res.logDir;
+  if (res.aborted) {
+    // 红报（击杀前进程树 / 日志尾部 / 堆栈采样路径）由运行器打印。
+    console.log(`✗ ${seconds}s（${res.abortReason}）`);
+    results.push([name, false, seconds]);
+    failed += 1;
+    abortedReason = res.abortReason;
+    abortedName = name;
+    break;
+  }
   if (res.status === 0) {
     console.log(`✓ ${seconds}s`);
     // 643 号：rust-bin 的重建/降级信息属于活体证据面（增量重建 or cargo 不可用
@@ -127,6 +154,7 @@ for (const [name, [cmd, cmdArgs]] of steps) {
     failed += 1;
     console.log(`✗ ${seconds}s`);
     results.push([name, false, seconds]);
+    if (res.spawnError) console.error(res.spawnError);
     if (res.stdout) console.log(res.stdout.slice(-1500));
     if (res.stderr) console.error(res.stderr.slice(-1500));
   }
@@ -135,6 +163,11 @@ for (const [name, [cmd, cmdArgs]] of steps) {
 console.log("\n──────── 门禁汇总 ────────");
 for (const [name, ok, seconds] of results) {
   console.log(`${ok ? "✓" : "✗"} ${name} (${seconds}s)`);
+}
+if (logDir) console.log(`步骤日志：${logDir}`);
+if (abortedReason !== null) {
+  console.error(`[gate-ts] ✗ ${abortedName} 步子进程${describeAbort(abortedReason)}（${abortedReason}），后续步骤未跑，按 ${HANG_EXIT_CODE} 退出`);
+  process.exit(HANG_EXIT_CODE);
 }
 if (failed > 0) {
   console.error(`[gate-ts] ✗ ${failed} 项失败`);

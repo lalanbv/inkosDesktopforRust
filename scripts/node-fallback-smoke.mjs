@@ -18,13 +18,15 @@
 // Rust 腿需要 target/debug 二进制；cargo 链接受阻（如 Xcode 许可）时自动
 // 降级为跳过并告警，不算失败。
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 643 号：rust 活体腿二进制新鲜度闸（与 gate:ts rust-bin 步骤同源实现）。
 import { ensureRustBinFreshOrExit } from "./ensure-rust-bin.mjs";
+// 1822 号：夹具播种经门禁有界运行器（此前无超时的 execFileSync——夹具挂死即整腿无限等）。
+import { runChecked } from "./gate-runner.mjs";
 // 1741 号：spawn 前清场的会话安全形态（只回收 PPID=1 的孤儿）+ 必红自检。
 import { killOrphans, selfCheckOrphanCleanup, SMOKE_ORPHAN_PATTERNS } from "./smoke-orphans.mjs";
 // 1741 号：端口未指定时自动取空闲端口（并发活体腿不撞端口）。
@@ -197,9 +199,10 @@ async function runEngineLeg(engine) {
 
   // fixture 一致性套件（resync → write-next → 压缩留痕 → promises）。
   // mock 端口显式传参（第 4 参）：夹具的 argv[4] 缺省是 1234，端口自动化后不能再靠隐式默认。
-  execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort, String(mockPort)], {
+  await runChecked("walkthrough-fixture", "node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort, String(mockPort)], {
     cwd: repoRoot,
-    stdio: "inherit",
+    echo: true,
+    timeoutMs: 10 * 60_000,
   });
   check(`[${engine}] fixture 一致性套件（resync/write-next/promises/run-log）`, true);
 
@@ -383,7 +386,7 @@ async function runEngineLeg(engine) {
 // 新鲜时亚秒空转）；INKOS_SMOKE_RUST_BIN 外部产物由调用方自管（517 形态）。
 // 置于任何子进程 spawn 之前：build 失败早退不留孤儿子进程。node 单腿不消费
 // Rust 二进制，不启用。
-if (engineMode !== "node") ensureRustBinFreshOrExit(repoRoot);
+if (engineMode !== "node") await ensureRustBinFreshOrExit(repoRoot);
 
 // 903 号：spawn 前清场——上一轮异常死亡留下的 detached 孤儿（api/engine/
 // mock）占端口并拖垮系统（903 实证 ~600 孤儿使后续门禁步 35s→1573s+

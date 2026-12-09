@@ -4,6 +4,7 @@
   "benches": {
     "ai_tells/scan_3000zh": 5696.909203468492,
     "ai_tells/scan_en": 40619.58427754655,
+    "annotation/annotation_locate_view_30x50k": 414000,
     "backup_export/run_export_12ch": 12804281.583004689,
     "book_search/cold_300ch": 32941727.21551627,
     "book_search/warm_300ch": 1905839.1566284702,
@@ -45,6 +46,5 @@
     "tool_registry/lookup_last_hit": 28.3445411511429,
     "tool_registry/lookup_miss": 31.58949911771645,
     "tool_registry/schemas_book_session_layer": 2736.479049703797
-  },
-  "annotation/annotation_locate_view_30x50k": 414
+  }
 }

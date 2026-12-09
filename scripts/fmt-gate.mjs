@@ -14,11 +14,15 @@
 // 已知边缘：文件头空行是 rustfmt 非幂等区（fmt 不修但 --check 报，
 // 1487 实测 src/engine/node/tests.rs）——此类情况手改文件头即可，
 // 禁止注 #[rustfmt::skip] 洗门禁。
+//
+// 1822 号：cargo fmt 经 gate-runner.mjs 有界运行（与 testgate / clippy:gate 同一 spawn 面；
+// cargo 自身卡死或锁等待不再无限等），挂死按 124 退出。
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { describeAbort, HANG_EXIT_CODE, runBounded } from "./gate-runner.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -28,7 +32,7 @@ const crates = targets.length ? targets : ["engine-rs", "src-tauri"];
 
 function rustfmtAvailable() {
   try {
-    execFileSync("cargo", ["fmt", "--version"], { stdio: "pipe" });
+    execFileSync("cargo", ["fmt", "--version"], { stdio: "pipe", timeout: 15_000 });
     return true;
   } catch {
     return false;
@@ -49,6 +53,7 @@ try {
   execFileSync("cargo", ["fmt", "--check"], {
     cwd: fixture,
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: 120_000,
   });
 } catch {
   fixtureSeesDrift = true;
@@ -61,6 +66,7 @@ console.log("== 必红自检（scripts/fixtures/fmt-gate） ==");
 console.log("✓ 自检：未格式化夹具检出漂移——检测器活着");
 
 let failed = false;
+let abortedReason = null;
 
 for (const crate of crates) {
   const dir = join(repoRoot, crate);
@@ -71,17 +77,15 @@ for (const crate of crates) {
   }
 
   console.log(`\n== ${crate} ==`);
-  let output = "";
-  try {
-    execFileSync("cargo", ["fmt", "--check"], {
-      cwd: dir,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (err) {
-    // 任一漂移即非零退出，diff 全量在 stdout
-    output = err.stdout ?? "";
+  const run = await runBounded(`fmt-${crate}`, "cargo", ["fmt", "--check"], { cwd: dir, splitStreams: true });
+  if (run.aborted) {
+    console.error(`✗ ${crate}: cargo fmt ${describeAbort(run.abortReason)}（${run.abortReason}）`);
+    failed = true;
+    abortedReason = run.abortReason;
+    break;
   }
+  // 任一漂移即非零退出，diff 全量在 stdout
+  const output = run.status === 0 ? "" : (run.stdout ?? "");
 
   const drifts = output.match(/^Diff in .+$/gm) ?? [];
   if (drifts.length === 0) {
@@ -96,4 +100,4 @@ for (const crate of crates) {
   failed = true;
 }
 
-process.exit(failed ? 1 : 0);
+process.exit(abortedReason !== null ? HANG_EXIT_CODE : failed ? 1 : 0);

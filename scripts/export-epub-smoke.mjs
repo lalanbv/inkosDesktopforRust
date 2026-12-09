@@ -16,6 +16,8 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // 643 号：rust 活体腿二进制新鲜度闸（与 gate:ts rust-bin 步骤同源实现）。
 import { ensureRustBinFreshOrExit } from "./ensure-rust-bin.mjs";
+// 1822 号：夹具播种经门禁有界运行器（此前无超时的 execFileSync——夹具挂死即整腿无限等）。
+import { runChecked } from "./gate-runner.mjs";
 // 1741 号：spawn 前清场的会话安全形态（只回收 PPID=1 的孤儿）+ 必红自检。
 import { killOrphans, selfCheckOrphanCleanup, SMOKE_ORPHAN_PATTERNS } from "./smoke-orphans.mjs";
 // 1741 号：端口未指定时自动取空闲端口（并发活体腿不撞端口）。
@@ -119,7 +121,7 @@ print(json.dumps(result, ensure_ascii=False))
 `;
 
 const validateEpub = (epubPath) => {
-  const out = execFileSync("python3", ["-c", VALIDATE_PY, epubPath], { encoding: "utf-8" });
+  const out = execFileSync("python3", ["-c", VALIDATE_PY, epubPath], { encoding: "utf-8", timeout: 30_000 });
   return JSON.parse(out.trim().split("\n").pop());
 };
 
@@ -176,9 +178,10 @@ async function runLeg(engine) {
   if (!up) throw new Error(`${engine} server failed to start`);
 
   // mock 端口显式传参（第 4 参）：夹具的 argv[4] 缺省是 1234，端口自动化后不能再靠隐式默认。
-  execFileSync("node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort, String(mockPort)], {
+  await runChecked("walkthrough-fixture", "node", [join(scriptDir, "walkthrough-fixture.mjs"), root, legPort, String(mockPort)], {
     cwd: repoRoot,
-    stdio: ["ignore", "ignore", "inherit"],
+    echo: true,
+    timeoutMs: 10 * 60_000,
   });
 
   // 700 号（1662 修订判据 /api/v1/health）：契约源自适应——health 404 ⇒ 该腿为上游 2.0（fork 契约断言
@@ -212,7 +215,7 @@ function check(name, ok, detail = "") {
 // ── 编排 ──
 // 643 号：活体腿自带新鲜度闸（置于任何子进程 spawn 之前，build 失败早退不留
 // 孤儿子进程；node 单腿不消费 Rust 二进制，不启用）。
-if (engineMode !== "node") ensureRustBinFreshOrExit(repoRoot);
+if (engineMode !== "node") await ensureRustBinFreshOrExit(repoRoot);
 
 // 903 号：spawn 前清场（node-fallback-smoke 同款）——回收上一轮异常死亡
 // 留下的 detached 孤儿（903 实证 ~600 孤儿拖垮后续门禁步）。特征限定本

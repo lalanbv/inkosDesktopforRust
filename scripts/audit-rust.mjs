@@ -40,12 +40,19 @@
 // lastIndex 跨调用有状态，噪声行隔行漏进错误尾部；行级判断改字面量 includes，计数保留 g。
 // ③新增恰 1 条 advisory 的夹具锁**单数汇总行**解析（多漏洞夹具的 ≥1 断言永远走不到
 // 单数分支），且自检加 stderr 汇总数 = stdout 条目数的一致性断言（部分解析=检测器退化）。
+//
+// 1822 号：cargo audit 经 gate-runner.mjs 有界运行（advisory DB 经代理 / 镜像 git 拉取
+// 无界是 testgate 前置哨兵挂死的一环——此前无超时的 spawnSync 管道捕获）。预算到点
+// 判「审计结论未知，不放行」，与 DB 拉取失败同语义。
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runBounded } from "./gate-runner.mjs";
+
+const AUDIT_TIMEOUT_MS = 10 * 60_000;
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -84,6 +91,7 @@ function advisoryDbAgeDays() {
   try {
     const date = execFileSync("git", ["-C", dbDir, "log", "-1", "--format=%cI"], {
       encoding: "utf8",
+      timeout: 15_000,
     }).trim();
     const seconds = (Date.now() - Date.parse(date)) / 1000;
     return Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds / 86400)) : null;
@@ -94,7 +102,7 @@ function advisoryDbAgeDays() {
 
 function cargoAuditAvailable() {
   try {
-    execFileSync("cargo", ["audit", "--version"], { stdio: "pipe" });
+    execFileSync("cargo", ["audit", "--version"], { stdio: "pipe", timeout: 15_000 });
     return true;
   } catch {
     return false;
@@ -102,12 +110,18 @@ function cargoAuditAvailable() {
 }
 
 /** 跑一次 cargo audit，stdout/stderr 分开捕获（汇总行与拉取失败只在 stderr）。 */
-function runAudit(cwd, extraArgs) {
-  return spawnSync("cargo", ["audit", ...extraArgs], {
+async function runAudit(cwd, extraArgs) {
+  const run = await runBounded("cargo-audit", "cargo", ["audit", ...extraArgs], {
     cwd,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
+    splitStreams: true,
+    timeoutMs: AUDIT_TIMEOUT_MS,
   });
+  if (run.aborted) {
+    process.stderr.write(
+      `✗ cargo audit 被中止（${run.abortReason}；预算 ${AUDIT_TIMEOUT_MS}ms）——审计结论未知，不放行\n`,
+    );
+  }
+  return run;
 }
 
 /** 真审计与必红自检共用的唯一解析路径——自检证明的就是这段代码还能看见红。 */
@@ -126,6 +140,8 @@ function parseAudit(run) {
     .filter((l) => /^(Crate|Title|ID|Severity|Solution|URL):/.test(l.trim()));
   return {
     status: run.status,
+    aborted: Boolean(run.aborted),
+    abortReason: run.abortReason ?? null,
     stderr,
     vulns: vulnMatch ? Number(vulnMatch[1]) : 0,
     warns: warnMatch ? Number(warnMatch[1]) : 0,
@@ -154,10 +170,17 @@ if (!selfCheckOnly) {
 
     console.log(`\n== ${crate} ==`);
     // yank 核验保留（yanked=维护者撤包，常含安全/健全性原因；本脚本按 warning 处理）。
-    let result = parseAudit(runAudit(dir, []));
+    let result = parseAudit(await runAudit(dir, []));
     const ageDays = advisoryDbAgeDays();
     const ageLabel = ageDays === null ? "未知" : `${ageDays} 天前`;
     console.log(`  advisory-db 最新提交：${ageLabel}`);
+
+    // 审计进程被运行器中止（预算到点 / 零输出静默）：没扫完=未知，不放行。
+    if (result.aborted) {
+      console.error(`✗ ${crate}: cargo audit 未跑完（${result.abortReason}）——结论未知≠绿灯`);
+      failed = true;
+      continue;
+    }
 
     // DB 拉取失败时 cargo-audit 不扫描直接非零退出——结论未知≠绿灯。
     if (result.dbFetchFailed) {
@@ -173,7 +196,12 @@ if (!selfCheckOnly) {
         `⚠ ${crate}: advisory DB 拉取失败，--allow-stale-db 已显式开启——改用本地 DB`
         + `（最新提交 ${ageLabel}）扫描，结论仅在该窗口内可信`,
       );
-      result = parseAudit(runAudit(dir, ["-n"]));
+      result = parseAudit(await runAudit(dir, ["-n"]));
+      if (result.aborted) {
+        console.error(`✗ ${crate}: 本地 DB 审计未跑完（${result.abortReason}）——结论未知≠绿灯`);
+        failed = true;
+        continue;
+      }
     }
 
     if (result.vulns > 0) {
@@ -212,10 +240,10 @@ for (const fixture of SELF_CHECK_FIXTURES) {
     failed = true;
     continue;
   }
-  const check = parseAudit(runAudit(repoRoot, ["-n", "--no-yanked", "-f", fixture.path]));
+  const check = parseAudit(await runAudit(repoRoot, ["-n", "--no-yanked", "-f", fixture.path]));
   const sawIds = check.pickedVulnLines.filter((l) => /^ID:\s+RUSTSEC-/.test(l.trim())).length;
   // stderr 汇总数与 stdout 条目数须一致（部分解析=检测器退化）；expected=1 锁单数汇总行。
-  const parity = check.vulns === sawIds;
+  const parity = check.vulns === sawIds && !check.aborted;
   const enough = check.vulns >= 1 && (fixture.expected === null || check.vulns === fixture.expected);
   if (parity && enough) {
     console.log(`✓ 自检：已知漏洞锁检出 ${check.vulns} 个漏洞（${sawIds} 条 RUSTSEC 条目）——检测器活着`);

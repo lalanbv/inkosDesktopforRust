@@ -19,20 +19,26 @@
 //
 // 三个活体套件（node-fallback-smoke / engine-contract-diff / export-epub-smoke）
 // import 本模块，独立运行同样受保；本脚本亦可作为 gate:ts 步骤直接运行。
+//
+// 1822 号：`cargo build` 经 gate-runner.mjs 有界运行（此前无超时的 spawnSync 管道捕获
+// ——构建锁等待 / rustc 僵死 / 冷编译无界即整条门禁无限等）；预算到点按 build-failed
+// 处理（宁红勿以陈旧产物出具活体证据的既有语义不变）。本模块因此改为 async：调用面
+// 一律 `await ensureRustBinFreshOrExit(...)`。
 
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runBounded } from "./gate-runner.mjs";
 
 export const defaultRustBinary = (repoRoot) =>
   join(repoRoot, "engine-rs", "target", "debug", "inkos-engine-server");
 
 /**
  * 保证活体腿消费的 Rust 二进制与 engine-rs 当前源码同源。
- * @returns {{status: "fresh"|"rebuilt"|"override"|"skipped"|"uncertified"|"missing"|"build-failed", rustBinary: string, detail?: string}}
+ * @returns {Promise<{status: "fresh"|"rebuilt"|"override"|"skipped"|"uncertified"|"missing"|"build-failed", rustBinary: string, detail?: string}>}
  */
-export function ensureRustBinFresh(repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")) {
+export async function ensureRustBinFresh(repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")) {
   const rustBinary = process.env.INKOS_SMOKE_RUST_BIN ?? defaultRustBinary(repoRoot);
   if (process.env.GATE_TS_SKIP_RUST_BIN === "1") {
     console.warn("[rust-bin] ⏭ 新鲜度闸跳过（GATE_TS_SKIP_RUST_BIN=1）");
@@ -42,7 +48,7 @@ export function ensureRustBinFresh(repoRoot = resolve(dirname(fileURLToPath(impo
     console.log(`[rust-bin] INKOS_SMOKE_RUST_BIN 已设——外部产物新鲜度由调用方自管（${rustBinary}）`);
     return { status: "override", rustBinary };
   }
-  const probe = spawnSync("cargo", ["--version"], { encoding: "utf-8" });
+  const probe = spawnSync("cargo", ["--version"], { encoding: "utf-8", timeout: 15_000 });
   if (probe.error) {
     if (!existsSync(rustBinary)) {
       console.warn(`[rust-bin] cargo 不可用且二进制缺失（${rustBinary}）——活体套件将按缺失语义跳过/报错`);
@@ -51,10 +57,13 @@ export function ensureRustBinFresh(repoRoot = resolve(dirname(fileURLToPath(impo
     console.warn(`[rust-bin] ⚠ cargo 不可用（${probe.error.code ?? probe.error}）——二进制新鲜度无法自证（${rustBinary}）`);
     return { status: "uncertified", rustBinary };
   }
-  const build = spawnSync("cargo", ["build"], { cwd: join(repoRoot, "engine-rs"), encoding: "utf-8" });
-  if (build.status !== 0) {
+  const build = await runBounded("rust-bin-cargo-build", "cargo", ["build"], {
+    cwd: join(repoRoot, "engine-rs"),
+    splitStreams: true,
+  });
+  if (build.aborted || build.status !== 0) {
     const tail = `${build.stdout ?? ""}${build.stderr ?? ""}`.slice(-2000);
-    console.error(`[rust-bin] ✗ cargo build 失败——拒绝以陈旧二进制出具活体证据\n${tail}`);
+    console.error(`[rust-bin] ✗ cargo build ${build.aborted ? `被中止（${build.abortReason}）` : "失败"}——拒绝以陈旧二进制出具活体证据\n${tail}`);
     return { status: "build-failed", rustBinary, detail: tail };
   }
   if (!existsSync(rustBinary)) {
@@ -68,14 +77,14 @@ export function ensureRustBinFresh(repoRoot = resolve(dirname(fileURLToPath(impo
 }
 
 /** 套件/门禁调用面：build 失败即终止进程（失败早退须发生在任何子进程 spawn 之前）。 */
-export function ensureRustBinFreshOrExit(repoRoot) {
-  const res = ensureRustBinFresh(repoRoot);
+export async function ensureRustBinFreshOrExit(repoRoot) {
+  const res = await ensureRustBinFresh(repoRoot);
   if (res.status === "build-failed") process.exit(1);
   return res;
 }
 
-function main() {
-  ensureRustBinFreshOrExit();
+async function main() {
+  await ensureRustBinFreshOrExit();
 }
 
 // 直接运行（gate:ts 步骤）vs 被套件 import——两者共用同一实现。
@@ -92,4 +101,10 @@ function invokedDirectly() {
   }
 }
 
-if (invokedDirectly()) main();
+// 直接运行时的未处理拒绝不得静默：运行器配置非法等异常显式红退。
+if (invokedDirectly()) {
+  main().catch((error) => {
+    console.error(`[rust-bin] ✗ ${error?.message ?? error}`);
+    process.exit(1);
+  });
+}
