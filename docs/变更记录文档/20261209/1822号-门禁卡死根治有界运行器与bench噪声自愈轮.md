@@ -193,3 +193,18 @@ U+FFFD 零；`grep MUTANT scripts/*.mjs` 零残渣。
 
 - **备案：bindings 的真实数是 202**。主树此前报的 203 多算了一个 `LengthNormalizeMode.ts`——该类型早已从源码删除，文件是 8 月 19 日留在 gitignore 目录里的残留；该门禁按磁盘上的 `.ts` 计数且不清陈旧文件（无害：干净检出上 build / typecheck 全过，说明无人引用）。
 - bench 这一轮是本轮新机制在重负载下的完整实战：旧形态下 127%/核的起跑负载要么被负载闸拒跑（随后进入等窗口循环），要么满屏假回退。
+
+**事故备案（本轮造成，已修复）**：独立检出的 `node_modules`（根与各包）用了**整目录软链**指向主树，违背了并行会话手册的正解（各包 node_modules 必须是真目录、逐项软链）。后果：检出里 pnpm 的一次安装类操作（23:43:09）经软链写进了主树。
+
+- 主树 `node_modules/.modules.yaml` 的 `virtualStoreDir` 被记成指向检出的相对路径——此后主树里任何 `pnpm install` 都会提示「modules 目录将被删除并从头重装」。
+- 主树 `packages/{core,studio,cli}/node_modules` 里约 80 条依赖链接被改写成指向检出，检出删除后悬空。**23:43 到 00:07:32 之间，主树的 tsc / vitest / build 会报找不到模块**，该时段其他会话在主树跑的构建和测试可能因此受过影响。这批链接在 00:07:32 被并行会话的重连恢复，不是本会话所为。
+- 22 个 `.bin` 启动脚本的 `NODE_PATH` 里被追加了检出的虚拟仓路径（不致命，主树自己的条目仍在）；另有 1244 条 vitest 结果缓存带着检出路径。
+
+修复（00:11–00:16）：
+
+- `virtualStoreDir` 改回 `.pnpm`。取值不是凭记忆：用临时项目让本机 pnpm 9.15.9 实写出标准 `.modules.yaml` 作对照。
+- 22 个启动脚本精确替换为主树路径，并实跑校验（tsx / vitest / tsc 三个包全通，执行目标零缺失）。
+- 删除带检出路径的缓存条目。
+- 修后 `pnpm install --frozen-lockfile --lockfile-only` 175ms 直接通过、不再提示重装；`.pnpm` 之外零悬空链接；锁文件内容未变。
+
+正解：独立检出的 `node_modules` 应当在检出里 `pnpm install --offline --frozen-lockfile` 自建（store 是热的，很快），或按手册用真目录逐项软链；**绝不整目录软链**。
