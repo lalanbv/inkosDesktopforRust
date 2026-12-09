@@ -266,6 +266,44 @@ http.createServer((req, res) => {
         // timer 立刻清掉、流永不推进（644 号走查首跑挂死根因）。
         res.on("close", () => clearInterval(timer));
       };
+      // 1827 复验轮：批注统一修改协议分派（system 含「针对读者批注」的纯 JSON
+      // 修改报告，runWorkerAgent 流式）——此前无应答器，统一修改恒「LLM returned
+      // empty response from stream」。按请求里的未决批注行解析 annotationId 与
+      // 引文，在正文里定位后产出逐字回链可过的单块报告（find 与下标严格一致）。
+      {
+        const systemMsg = msgs.find((m) => m.role === "system");
+        const systemText = typeof systemMsg?.content === "string" ? systemMsg.content : "";
+        if (systemText.includes("针对读者批注")) {
+          const userMsg = msgs.find((m) => m.role === "user");
+          const userText = typeof userMsg?.content === "string" ? userMsg.content : "";
+          const idMatch = /- (a-\d+):/.exec(userText);
+          const quoteMatch = /引文：([^）]+)）/.exec(userText);
+          const bodyMatch = /正文：\n?([\s\S]*)$/.exec(userText);
+          const chapterText = bodyMatch ? bodyMatch[1] : "";
+          const annotationId = idMatch ? idMatch[1] : "a-000001";
+          const quote = quoteMatch ? quoteMatch[1] : "";
+          const start = quote ? chapterText.indexOf(quote) : -1;
+          const report = start >= 0 && quote
+            ? {
+                blocks: [{
+                  annotationId,
+                  summary: "按批注对引文句做定点改写。",
+                  find: quote,
+                  replace: `${quote}（已按批注修订）`,
+                  findStart: start,
+                  findEnd: start + quote.length,
+                }],
+              }
+            : { blocks: [] };
+          const finish = { choices: [{ delta: {}, finish_reason: "stop" }] };
+          if (!wantStream) {
+            emitJson({ role: "assistant", content: JSON.stringify(report) }, "stop");
+            return;
+          }
+          emitSseSlow(JSON.stringify(report), finish);
+          return;
+        }
+      }
       const lastRole = msgs.length ? msgs[msgs.length - 1].role : "user";
       // 714 号：TS planner 工具协议分派（submitStructured submit_chapter_memo）
       // ——此前落 lastRole=user 的 propose_action 支，pi-ai worker 收未注册工具
@@ -278,6 +316,23 @@ http.createServer((req, res) => {
           threadRefs: ["H01"],
         });
         const toolCall = { id: `call_memo_${++PROPOSE_SEQ}`, type: "function", function: { name: "submit_chapter_memo", arguments: args } };
+        if (!wantStream) {
+          emitJson({ role: "assistant", content: null, tool_calls: [toolCall] }, "tool_calls");
+          return;
+        }
+        const chunk = { choices: [{ delta: { tool_calls: [{ index: 0, id: toolCall.id, function: toolCall.function }] }, finish_reason: null }] };
+        const finish = { choices: [{ delta: {}, finish_reason: "tool_calls" }] };
+        emitSse(chunk, finish);
+        return;
+      }
+      // 1827 复验轮：draft 管线 prep 的长度指令识别（submitStructured
+      // submit_chapter_length_bounds）——此前无应答器，prep 未缓存的路径
+      // （对话页 write_next 快速动作等）恒「provider completed without the
+      // required tool call」（transport 预算耗尽）。按工具校验器钉死的零值
+      // 形态应答：无指令 → 零值 + 空引文，走 fallback LengthSpec。
+      if (toolNames.includes("submit_chapter_length_bounds")) {
+        const args = JSON.stringify({ target: 0, minimum: 0, maximum: 0, sourceQuote: "" });
+        const toolCall = { id: `call_bounds_${++PROPOSE_SEQ}`, type: "function", function: { name: "submit_chapter_length_bounds", arguments: args } };
         if (!wantStream) {
           emitJson({ role: "assistant", content: null, tool_calls: [toolCall] }, "tool_calls");
           return;

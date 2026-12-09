@@ -1287,6 +1287,8 @@ async function executeConfirmedProductionAction(args: {
   readonly sourceRequestId?: string;
   readonly signal: AbortSignal;
   readonly onTaskChange: (exec: CollectedToolExec) => Promise<void>;
+  /** 1827 复验轮：write_next 组参须取 durable 链权威下一章（794 号契约）。 */
+  readonly getNextChapterNumber: (bookId: string) => Promise<number>;
 }): Promise<{
   readonly execution: CollectedToolExec;
   readonly actionResult: ActionResult;
@@ -1382,6 +1384,10 @@ async function executeConfirmedProductionAction(args: {
     params = {
       bookId: args.bookId,
       instruction: args.instruction,
+      // 794 号：startChapterNumber 必填（WriteChaptersParams 契约）。write-next
+      // 路由落了同款补法，本分支漏补——对话页快速动作「写下一章」自 794 起
+      // capability decode 恒拒（活体走查实证 0s 失败卡）。1827 复验轮补齐。
+      startChapterNumber: await args.getNextChapterNumber(args.bookId),
       chapterCount,
     };
   } else if (args.requestedIntent === "generate_cover") {
@@ -10192,6 +10198,7 @@ function yamlScalar(value: unknown): string {
             taskId,
             sourceRequestId,
             signal: taskController.signal,
+            getNextChapterNumber: (bookId) => state.getNextChapterNumber(bookId),
             onTaskChange: (taskExec) => persistConfirmedTask(
               bookSession.sessionId,
               confirmedIntent,
