@@ -50,6 +50,11 @@ describe("quality-trend canonical derivation (808)", () => {
         { hookId: "H01", startChapter: 1, type: "suspense", status: "open", lastAdvancedChapter: 2, expectedPayoff: "第8章", notes: "" },
         { hookId: "H02", startChapter: 1, type: "plot", status: "resolved", lastAdvancedChapter: 3, expectedPayoff: "", notes: "" },
         { hookId: "H03", startChapter: 2, type: "emotion", status: "superseded", lastAdvancedChapter: 2, expectedPayoff: "第9章", notes: "撤回" },
+        // 1823 号：延后族咬合——1821 号 F7 给过滤集扩了延后族十三词但夹具只有
+        // resolved/superseded 两终态，正则摘掉延后族词时没有用例红（与 Rust db 分支
+        // M12 残渣同族的「过滤集无咬合」盲区）。预计章 9 已过 currentChapter 4：
+        // 若延后排除失效，H04 会以逾期紧迫度闯进列表。
+        { hookId: "H04", startChapter: 1, type: "emotion", status: "deferred", lastAdvancedChapter: 0, expectedPayoff: "第9章", notes: "苏檀线" },
       ],
     }), "utf-8");
 
@@ -68,7 +73,7 @@ describe("quality-trend canonical derivation (808)", () => {
     expect(body.trend.scoredChapters).toBe(0); // 2.0 审改协议无数值分
     expect(body.trend.averageScore).toBeUndefined();
     expect(body.trend.failingChapters).toEqual([2]);
-    // resolved 与 superseded 均不进紧迫度。
+    // resolved / superseded / deferred（延后族）均不进紧迫度。
     expect(body.urgency.map((item) => item.hookId)).toEqual(["H01"]);
   });
 

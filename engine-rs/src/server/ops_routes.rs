@@ -1840,16 +1840,144 @@ pub async fn get_quality_trend(
     let book_dir = runtime.state.project_root().join("books").join(&book_id);
     let db_path = book_dir.join("story").join("memory.db");
     if !db_path.exists() {
-        // 705 号：averageScore 省键镜像 fork TS（JSON.stringify undefined 语义）。
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "trend": { "points": [], "scoredChapters": 0, "failingChapters": [] },
-                "urgency": [],
-                "currentChapter": 0
-            })),
+        // R119/1821 号（F7b）：808 号遗留不对称清偿——无 memory.db（2.0 原生书）
+        // 不再返回死空壳，镜像 TS 正典派生分支：已审章=索引行带 observations 键
+        // （issue 观察数=warning；overallScore/verdict 在 2.0 审改协议不存在，
+        // scoredChapters/averageScore 诚实为空）；urgency 走正典 state hooks.json
+        // （R119 结构化 expectedPayoffChapter 优先）+ 台账第 15 列补齐，延后族/
+        // 终态排除与 db 分支同集。
+        // R119/1821 号（F7b）：正典派生分支同样消费 target_chapters（分支内自取，
+        // 不动 db 分支的定义顺序）。
+        let target_chapters = runtime
+            .state
+            .load_book_config(&book_id)
+            .await
+            .ok()
+            .map(|book| i64::from(book.target_chapters));
+        let index_path = book_dir.join("chapters").join("index.json");
+        let hooks_json_path = book_dir.join("story").join("state").join("hooks.json");
+        if !index_path.exists() && !hooks_json_path.exists() {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "trend": { "points": [], "scoredChapters": 0, "failingChapters": [] },
+                    "urgency": [],
+                    "currentChapter": 0
+                })),
+            )
+                .into_response();
+        }
+        let index_raw = tokio::fs::read_to_string(&index_path)
+            .await
+            .unwrap_or_default();
+        let hooks_raw = tokio::fs::read_to_string(&hooks_json_path).await.ok();
+        let hooks_markdown =
+            tokio::fs::read_to_string(book_dir.join("story").join("pending_hooks.md"))
+                .await
+                .unwrap_or_default();
+        let result = tokio::task::spawn_blocking(
+            move || -> Result<serde_json::Value, crate::EngineError> {
+                // trend：索引行 observations 非空=已审章（reviewChapter 写入观察；
+                // import 种子/无观察=未审，TS 侧 `!== undefined` 在 2.0 写链下同语义）。
+                let mut rows: Vec<crate::utils::quality_trend::ReviewMetricRow> = Vec::new();
+                if !index_raw.is_empty() {
+                    let index: Vec<crate::models::chapter::ChapterMeta> =
+                        serde_json::from_str(&index_raw).unwrap_or_default();
+                    for chapter in &index {
+                        if chapter.observations.is_empty() {
+                            continue;
+                        }
+                        let issues = chapter
+                            .observations
+                            .iter()
+                            .filter(|observation| {
+                                matches!(
+                                    observation.assessment,
+                                    Some(crate::models::observation::ObservationAssessment::Issue)
+                                )
+                            })
+                            .count();
+                        rows.push(crate::utils::quality_trend::ReviewMetricRow {
+                            chapter: i64::from(chapter.number),
+                            overall_score: None,
+                            passed: issues == 0,
+                            critical_count: 0,
+                            warning_count: i64::try_from(issues).unwrap_or(0),
+                            info_count: 0,
+                            recorded_at: chapter.updated_at.clone(),
+                        });
+                    }
+                    rows.sort_by_key(|row| row.chapter);
+                }
+                let trend = crate::utils::quality_trend::build_quality_trend(&rows);
+                // TS 808 正典分支锚：currentChapter = 已审行末章 + 1（无已审行 = 1，
+                // 无 summaries 兜底——镜像保持逐字同语义，防双腿 currentChapter 分叉）。
+                let current_chapter = rows.last().map(|row| row.chapter + 1).unwrap_or(1);
+                // urgency：正典 state hooks.json（结构化 expectedPayoffChapter 优先）
+                // + 台账第 15 列补齐；延后族/终态排除与 db 分支同集。
+                let parsed_md_hooks =
+                    crate::utils::story_markdown::parse_pending_hooks_markdown(&hooks_markdown);
+                let mut payoff_chapter_by_id: std::collections::HashMap<String, u32> =
+                    std::collections::HashMap::new();
+                for hook in &parsed_md_hooks {
+                    if let Some(ch) = hook.expected_payoff_chapter.filter(|&c| c >= 1) {
+                        payoff_chapter_by_id.insert(hook.hook_id.clone(), ch);
+                    }
+                }
+                let state_hooks: crate::models::runtime_state::HooksState =
+                    serde_json::from_str(hooks_raw.as_deref().unwrap_or_default())
+                        .unwrap_or_default();
+                let mut urgency: Vec<crate::utils::promise_ledger::PromiseUrgency> = state_hooks
+                    .hooks
+                    .iter()
+                    // 1823 号：终态+延后族排除单源（is_urgency_excluded_status）——db 分支
+                    // 同判（1821 号前此处与 db 分支各自内联词表，db 分支漂移出「延后族
+                    // 未排除」缺陷）。
+                    .filter(|hook| {
+                        !crate::utils::promise_ledger::is_urgency_excluded_status(
+                            crate::utils::hook_lifecycle::hook_status_text(hook),
+                        )
+                    })
+                    .map(|hook| crate::utils::promise_ledger::PromiseHookInput {
+                        hook_id: hook.hook_id.clone(),
+                        start_chapter: i64::from(hook.start_chapter),
+                        status: crate::utils::hook_lifecycle::hook_status_text(hook).to_string(),
+                        last_advanced_chapter: i64::from(hook.last_advanced_chapter),
+                        expected_payoff: hook.expected_payoff.clone(),
+                        expected_payoff_chapter: hook
+                            .expected_payoff_chapter
+                            .filter(|&c| c >= 1)
+                            .or_else(|| payoff_chapter_by_id.get(&hook.hook_id).copied()),
+                        notes: hook.notes.clone(),
+                        core_hook: false,
+                        kind: None,
+                    })
+                    .map(|input| {
+                        crate::utils::promise_ledger::resolve_promise_urgency(
+                            &input,
+                            current_chapter,
+                            target_chapters,
+                        )
+                    })
+                    .collect();
+                urgency.sort_by(|a, b| {
+                    b.urgency
+                        .cmp(&a.urgency)
+                        .then_with(|| a.hook_id.cmp(&b.hook_id))
+                });
+                Ok(serde_json::json!({
+                    "trend": trend,
+                    "urgency": urgency,
+                    "currentChapter": current_chapter
+                }))
+            },
         )
-            .into_response();
+        .await;
+        return match result {
+            Ok(Ok(payload)) => (StatusCode::OK, Json(payload)).into_response(),
+            Ok(Err(error)) => flat_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+            Err(error) => flat_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        };
     }
     // 764 号：load_book_config 与 db 结果无依赖，先 await；db 查询+纯投影
     // 整体移入 spawn_blocking（metrics/hooks 全量读为 runtime 线程最大阻塞面）。
@@ -1878,6 +2006,19 @@ pub async fn get_quality_trend(
                 .collect();
             let trend = crate::utils::quality_trend::build_quality_trend(&rows);
             let hooks = db.get_all_hooks()?;
+            // R119/1821 号（F7）：sqlite 8 列不落结构化章号——从 pending_hooks.md 台账
+            // 第 15 列补齐（与 promises 路由 801 号 kind 同源策略同款）。
+            let hooks_markdown =
+                std::fs::read_to_string(book_dir.join("story").join("pending_hooks.md"))
+                    .unwrap_or_default();
+            let mut payoff_chapter_by_id: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            for hook in crate::utils::story_markdown::parse_pending_hooks_markdown(&hooks_markdown)
+            {
+                if let Some(ch) = hook.expected_payoff_chapter.filter(|&c| c >= 1) {
+                    payoff_chapter_by_id.insert(hook.hook_id.clone(), ch);
+                }
+            }
             let current_chapter = metrics
                 .iter()
                 .map(|metric| metric.chapter)
@@ -1887,20 +2028,15 @@ pub async fn get_quality_trend(
             let mut urgency: Vec<crate::utils::promise_ledger::PromiseUrgency> = hooks
                 .iter()
                 .filter(|hook| {
-                    // 805/808 号：终态排除含 superseded 组（已撤回前提不再是未来承诺；
-                    // 与 TS quality-trend TERMINAL_HOOK_STATUS 同集）。
-                    !matches!(
-                        hook.status.trim().to_lowercase().as_str(),
-                        "resolved"
-                            | "closed"
-                            | "done"
-                            | "已回收"
-                            | "已解决"
-                            | "superseded"
-                            | "withdrawn"
-                            | "已撤回"
-                            | "撤回"
-                    )
+                    // 805/808 号：终态排除含 superseded 组（已撤回前提不再是未来承诺）；
+                    // F6/1821 号：延后族排除——延后是显式写作决策，预计章已过不构成紧迫债
+                    // 置顶（与 timeline F6、hook_health 告警豁免同语义）。
+                    // 1823 号（残渣清偿）：1821 号 M12 变异「延后族排除摘除」在此分支
+                    // 未复原、且该分支漏扩延后族——携 memory.db 的存量书 deferred 钩
+                    // 闯入紧迫度排序（TS 腿单点 regex 与 Rust 正典分支均 22 词，唯此
+                    // 分支 9 词）。两分支现同走 is_urgency_excluded_status 单源，见
+                    // quality_trend_db_branch_excludes_deferred_and_fills_md_column 测试。
+                    !crate::utils::promise_ledger::is_urgency_excluded_status(&hook.status)
                 })
                 .map(|hook| {
                     crate::utils::promise_ledger::PromiseHookInput {
@@ -1909,7 +2045,7 @@ pub async fn get_quality_trend(
                         status: hook.status.clone(),
                         last_advanced_chapter: hook.last_advanced_chapter,
                         expected_payoff: hook.expected_payoff.clone(),
-                        expected_payoff_chapter: None,
+                        expected_payoff_chapter: payoff_chapter_by_id.get(&hook.hook_id).copied(),
                         notes: hook.notes.clone(),
                         core_hook: false,
                         // 紧迫度投影无 kind 字段（R23/396 号仅 timeline 透传）。
@@ -2054,9 +2190,22 @@ pub async fn get_promises(
                     .as_deref()
                     .and_then(|raw| serde_json::from_str(raw).ok());
             if let Some(state_hooks) = &parsed_state_hooks {
-                // 正典 state JSON 中的 expectedPayoffChapter 与 kind 优先于 markdown 镜像。
-                // M4 变异（暂态）：摘除结构化章号透传。
-                let _ = state_hooks;
+                // 正典 state JSON 中的 expectedPayoffChapter 与 kind 优先于 markdown 镜像
+                // （后写覆盖：同 id 同时有 JSON 键与台账第 15 列/第 14 列时以正典 JSON 为准
+                // ——TS promises 路由 `jsonPayoffChapter ?? payoffChapterById` 同语义）。
+                // 1823 号（残渣清偿）：1819 号 M4 变异「摘除结构化章号透传」未复原随
+                // bbdd084c 入库——db 分支的书（携 memory.db）结构化章号/kind 只剩
+                // markdown 镜像一源，正典 JSON 键静默失效（duel 夹具书无 memory.db
+                // 走不到本分支，故两轮验收未咬）。恢复 JSON 优先写入，见
+                // promises_db_branch_json_priority_over_mirror 咬合测试。
+                for hook in &state_hooks.hooks {
+                    if let Some(chapter) = hook.expected_payoff_chapter.filter(|&c| c >= 1) {
+                        payoff_chapter_by_id.insert(hook.hook_id.clone(), chapter);
+                    }
+                    if let Some(kind) = hook.kind {
+                        kind_by_id.insert(hook.hook_id.clone(), kind);
+                    }
+                }
             }
 
             let (hook_inputs, weak_rows, current_chapter) = if has_db {
@@ -3026,6 +3175,159 @@ mod tests {
             .path()
             .join("books/b1/story/deconstruction/拆书·卷二.md")
             .is_file());
+    }
+
+    /// 1823 号（残渣清偿咬合）：db 分支（携 memory.db 的存量书）的 promises 透传
+    /// 以正典 state hooks.json 为优先源——1819 号 M4 变异「摘除结构化章号透传」
+    /// 未复原随 bbdd084c 入库后，此分支只剩 markdown 镜像一源（镜像 7 冒充正典 9、
+    /// kind 丢键）。duel 夹具书无 memory.db 走不到本分支，故这里的活体路由测试
+    /// 是该分支的第一道咬合：JSON=9 压过镜像=7、kind 透传（变异两处各咬一牙）。
+    #[tokio::test]
+    async fn promises_db_branch_json_priority_over_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("books").join("b1");
+        std::fs::create_dir_all(book.join("story").join("state")).unwrap();
+        std::fs::create_dir_all(book.join("chapters")).unwrap();
+        // memory.db 在场 → has_db 分支；sqlite 8 列不落结构化章号/kind（expected_payoff
+        // 留空——自由文本正则也不得成为数据来源，镜像/正典二选一才可判优先级）。
+        {
+            let db = crate::state::memory_db::MemoryDb::open(&book).unwrap();
+            db.upsert_hook(&crate::state::memory_db::StoredHook {
+                hook_id: "H01".into(),
+                start_chapter: 1,
+                r#type: "mystery".into(),
+                status: "open".into(),
+                last_advanced_chapter: 2,
+                expected_payoff: String::new(),
+                payoff_timing: String::new(),
+                notes: "镜框后的字条".into(),
+            })
+            .unwrap();
+        }
+        // markdown 镜像：第 15 列 = 7（与正典 9 相异——同值即掩蔽咬合，1701 号教训）。
+        std::fs::write(
+            book.join("story").join("pending_hooks.md"),
+            "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | 预计回收章 |\n\
+             | H01 | 1 | mystery | open | 2 | 镜中的信 | slow-burn | 无 |  | 否 |  |  | 镜框后的字条 | suspense | 7 |",
+        )
+        .unwrap();
+        // 正典 state JSON：expectedPayoffChapter=9 + kind。
+        std::fs::write(
+            book.join("story").join("state").join("hooks.json"),
+            r#"{"hooks":[{"hookId":"H01","startChapter":1,"type":"mystery","status":"open","lastAdvancedChapter":2,"expectedPayoff":"镜中的信","notes":"镜框后的字条","expectedPayoffChapter":9,"kind":"suspense"}]}"#,
+        )
+        .unwrap();
+        let app = axum::Router::new()
+            .route("/api/v1/books/{id}/promises", get(get_promises))
+            .with_state(runtime_for(dir.path()));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/books/b1/promises")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!(
+                "promises 响应非 JSON（status {status}）：{error}；原文：{}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        let timeline = parsed["timeline"]
+            .as_array()
+            .unwrap_or_else(|| panic!("promises 响应非时间线形状：{parsed}"));
+        assert_eq!(timeline.len(), 1);
+        assert_eq!(timeline[0]["hookId"], "H01");
+        // 正典 JSON 优先：9（而非镜像 7，也非缺失——三态互斥，恰一态为真）。
+        assert_eq!(
+            timeline[0]["expectedPayoffChapter"], 9,
+            "正典 state JSON 的章号必须压过 markdown 镜像（M4 变异=7 或缺键即此红）：{parsed}"
+        );
+        assert_eq!(
+            timeline[0]["kind"], "suspense",
+            "正典 state JSON 的 kind 必须透传（M4 变异=缺键即此红）：{parsed}"
+        );
+    }
+
+    /// 1823 号（残渣清偿咬合）：quality-trend db 分支的延后族排除 + 台账第 15 列
+    /// 补齐——1821 号 M12 变异「延后族排除摘除」在此分支未复原（9 词旧表 vs
+    /// TS/正典分支 22 词），携 memory.db 的存量书 deferred 钩闯入紧迫度排序。
+    /// 变异=H05（deferred）出现在 urgency 即此红。
+    #[tokio::test]
+    async fn quality_trend_db_branch_excludes_deferred_and_fills_md_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("books").join("b1");
+        std::fs::create_dir_all(book.join("story")).unwrap();
+        {
+            let db = crate::state::memory_db::MemoryDb::open(&book).unwrap();
+            for (hook_id, status) in [("H01", "open"), ("H05", "deferred")] {
+                db.upsert_hook(&crate::state::memory_db::StoredHook {
+                    hook_id: hook_id.into(),
+                    start_chapter: 1,
+                    r#type: "emotion".into(),
+                    status: status.into(),
+                    last_advanced_chapter: 1,
+                    expected_payoff: String::new(),
+                    payoff_timing: String::new(),
+                    notes: "苏檀线".into(),
+                })
+                .unwrap();
+            }
+        }
+        // 台账第 15 列：H01=8（sqlite 不落 → md 是 db 分支唯一章号源）；H05=9（延后
+        // 排除后不可见——若排除失效，9 会随 H05 一起冒出来）。
+        std::fs::write(
+            book.join("story").join("pending_hooks.md"),
+            "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | 预计回收章 |\n\
+             | H01 | 1 | emotion | open | 1 | 苏檀婚约 | near-term | 无 |  | 否 |  |  | 苏檀线 | emotion | 8 |\n\
+             | H05 | 1 | emotion | deferred | 0 | 苏檀婚约 | near-term | 无 |  | 否 |  |  | 苏檀线 | emotion | 9 |",
+        )
+        .unwrap();
+        let app = axum::Router::new()
+            .route("/api/v1/books/{id}/quality-trend", get(get_quality_trend))
+            .with_state(runtime_for(dir.path()));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/books/b1/quality-trend")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let urgency = parsed["urgency"].as_array().unwrap();
+        let ids: Vec<&str> = urgency
+            .iter()
+            .map(|entry| entry["hookId"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["H01"],
+            "延后（deferred）必须被排除出紧迫度排序（M12 变异=H05 闯入即此红）：{parsed}"
+        );
+        // 台账补齐 + 结构化判定面：targetChapter=8、confidence=explicit（自由文本为空，
+        // 唯一章号源=台账第 15 列）。
+        assert_eq!(
+            urgency[0]["targetChapter"], 8,
+            "台账第 15 列必须补齐 db 分支章号：{parsed}"
+        );
+        assert_eq!(
+            urgency[0]["confidence"], "explicit",
+            "台账章号须判 explicit：{parsed}"
+        );
     }
 }
 

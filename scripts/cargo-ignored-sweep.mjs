@@ -39,18 +39,24 @@
 // （timeoutMs）。keychain 锁定（dark wake）/securityd 异常会让 e2e_secrets
 // 阻塞无限期（898「无界等待」教训同族）——哨兵把无限挂死变成有限超时 + 红报
 // + 孤儿清理指引。预算含编译余量：release scope 最宽（陈旧缓存时数分钟）。
-// 已知边界：spawnSync 的 kill 只达 cargo 直接子进程，测试二进制可能成孤儿
+// 1822 号（门禁卡死修复）：各 scope 与前置脚本改经 gate-runner.mjs 有界运行。旧形态
+// 是 spawnSync 管道捕获 + SIGKILL 只达 cargo 直接子进程——测试二进制成孤儿后握着管道，
+// 预算到点门禁也回不来（「有限超时」名不副实）。现在预算到点先取证（击杀前进程树 +
+// 挂起堆栈采样）再整树回收（含逃逸会话的引擎 / sidecar），红报列出残留；前置脚本
+// 同样带 20 分钟预算；外部信号（Ctrl-C / SIGTERM）先回收整树再退出。
+// 历史边界（已清偿）：spawnSync 的 kill 只达 cargo 直接子进程，测试二进制可能成孤儿
 // （903 族）——超时报文自带特征清理指引；下次 sweep 的 supervisor 端口预检
-// 与 e2e_startup 独占启动也会暴露残留。孤儿自愈由脚本头尾的 recoverOrphans
+// 与 e2e_startup 独占启动也会暴露残留。跨轮孤儿自愈仍由脚本头尾的 recoverOrphans
 // 承担（1435 号补）：Node 回退 sidecar 走 pkill 特征（路径+tmp 根参数），引擎
 // 孤儿走 ps 扫描 PPID=1 过滤（本仓路径特征，用户拉起的引擎 PPID≠1 不误伤）；
 // 无差别 pkill 引擎/桌面 app 仍不做——误伤用户进程面。
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { describeAbort, HANG_EXIT_CODE, runBounded } from "./gate-runner.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -137,7 +143,7 @@ const INVENTORY = [
 
 function cargoAvailable() {
   try {
-    execFileSync("cargo", ["--version"], { stdio: "pipe" });
+    execFileSync("cargo", ["--version"], { stdio: "pipe", timeout: 15_000 });
     return true;
   } catch {
     return false;
@@ -167,13 +173,13 @@ const engineOrphanNeedle = "src-tauri/target/release/engine-rust/inkos-engine-se
 
 function recoverOrphans(label) {
   try {
-    execFileSync("pkill", ["-f", tsOrphanPattern], { stdio: "ignore" });
+    execFileSync("pkill", ["-f", tsOrphanPattern], { stdio: "ignore", timeout: 15_000 });
   } catch {
     /* 无匹配=正常（pkill 无匹配时非零退出） */
   }
   const engineOrphans = [];
   try {
-    const out = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
+    const out = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", timeout: 15_000 });
     for (const line of out.split("\n")) {
       const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
       if (!m) continue;
@@ -200,14 +206,24 @@ function recoverOrphans(label) {
 recoverOrphans("pre-clean");
 
 let failed = false;
+let abortedReason = null;
+// 外部信号中止时实际停下的 scope（null = 未因信号提前停——预算中止的路径各 scope 照常跑完）。
+let stoppedAtScope = null;
+// 前置脚本（引擎组装，陈旧缓存时含构建）的预算：此前无界。
+const PRE_TIMEOUT_MS = 20 * 60_000;
 
 for (const inv of INVENTORY) {
   if (inv.pre) {
-    const pre = spawnSync("bash", inv.pre, { cwd: repoRoot, stdio: "inherit" });
-    if (pre.status !== 0) {
+    const pre = await runBounded("pre", "bash", inv.pre, { cwd: repoRoot, echo: true, timeoutMs: PRE_TIMEOUT_MS });
+    if (pre.aborted || pre.status !== 0) {
       console.error(
-        `✗ [${inv.scope}] 前置脚本失败（exit ${pre.status ?? 1}）：bash ${inv.pre.join(" ")}`,
+        `✗ [${inv.scope}] 前置脚本失败（exit ${pre.status ?? 1}${pre.aborted ? `，中止原因 ${pre.abortReason}` : ""}）：bash ${inv.pre.join(" ")}`,
       );
+      if (pre.aborted) {
+        abortedReason = pre.abortReason;
+        if (pre.abortReason === "interrupted") stoppedAtScope = inv.scope;
+        break;
+      }
       failed = true;
       continue;
     }
@@ -217,25 +233,24 @@ for (const inv of INVENTORY) {
   const logDir = mkdtempSync(join(tmpdir(), "cargo-ignored-sweep-"));
   const logFile = join(logDir, "output.log");
   const args = inv.scope.split(" ").concat(["--", "--ignored"], inv.extraTestArgs ?? []);
-  const run = spawnSync("cargo", ["test", ...args], {
+  const run = await runBounded(inv.scope, "cargo", ["test", ...args], {
     cwd: tauriDir,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    // 992 号超时哨兵：预算到点 SIGKILL cargo（无限挂死→有限超时+红报）
-    timeout: inv.timeoutMs,
-    killSignal: "SIGKILL",
+    logDir,
+    splitStreams: true,
+    // 992 号超时哨兵：预算到点整树回收（无限挂死→有限超时+红报）
+    timeoutMs: inv.timeoutMs,
   });
-  const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
 
-  // 超时分支先行：SIGKILL 非零退出 + 无完整 test result 可解析——keychain
-  // 锁定（dark wake）/securityd 异常/编译器僵死都是此形状。测试二进制可能
-  // 成孤儿（spawnSync kill 只达 cargo 直接子进程，903 族），红报自带清理指引。
-  if (run.signal === "SIGKILL" || run.error?.code === "ETIMEDOUT") {
+  // 超时分支先行：无完整 test result 可解析——keychain 锁定（dark wake）/securityd
+  // 异常/编译器僵死都是此形状。红报（击杀前进程树 / 日志尾部 / 堆栈采样路径）由运行器
+  // 打印；测试二进制与它拉起的引擎随树回收，残留会在红报里点名。
+  if (run.aborted) {
+    const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
     console.error(
       [
-        `✗ [${inv.scope}] 超时哨兵触发（预算 ${inv.timeoutMs}ms 被 SIGKILL）：`,
+        `✗ [${inv.scope}] ${run.abortReason === "interrupted" ? "外部信号中止" : "超时哨兵触发"}（预算 ${inv.timeoutMs}ms；中止原因 ${run.abortReason}）：`,
         "  高概率根因 = keychain 锁定（dark wake）/securityd 异常（e2e_secrets、lib keyring 面）/编译僵死。",
-        "  解锁屏幕确认 keychain 可达后重跑；孤儿清理特征：",
+        "  解锁屏幕确认 keychain 可达后重跑；若红报仍列残留，手工清理特征：",
         "    pkill -f inkos-desktop; pkill -f inkos-engine-server; pkill -f 'sync_watcher_io|e2e_secrets|inkos_desktop-'",
         `    pkill -f '${tsOrphanPattern}'  # Node 回退 sidecar 孤儿组（1435 号，spawn 前清场同款特征）`,
         output.slice(-800),
@@ -249,8 +264,16 @@ for (const inv of INVENTORY) {
       /* 目录删不掉不致命 */
     }
     failed = true;
+    abortedReason = run.abortReason;
+    // 各 scope 相互独立：挂死回收后照常跑下一个（旧语义）；外部信号中止则必须停——
+    // 进程即将终止，再拉起的子进程会成孤儿。
+    if (run.abortReason === "interrupted") {
+      stoppedAtScope = inv.scope;
+      break;
+    }
     continue;
   }
+  const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
   try {
     writeFileSync(logFile, output);
   } catch {
@@ -306,4 +329,15 @@ for (const inv of INVENTORY) {
 
 recoverOrphans("post-clean");
 
-process.exit(failed ? 1 : 0);
+if (abortedReason !== null) {
+  // 1823 号：措辞与事实对齐——scope 挂死（非信号）时各 scope 相互独立、后续照常跑完
+  // （旧语义），只有外部信号中止才真正停在当前 scope；一概称「后续 scope 未跑」会把
+  // 实际已跑完的 scope 说成没跑。
+  const stoppedHere = stoppedAtScope !== null;
+  console.error(
+    `✗ 子进程${describeAbort(abortedReason)}（${abortedReason}）${
+      stoppedHere ? `，停在 ${stoppedAtScope}、后续 scope 未跑` : "，其余 scope 已照常跑完（各 scope 相互独立）"
+    }，按 ${HANG_EXIT_CODE} 退出`,
+  );
+}
+process.exit(abortedReason !== null ? HANG_EXIT_CODE : failed ? 1 : 0);

@@ -67,7 +67,7 @@ pub fn hook_activity_strength(text: &str) -> HookActivityStrength {
 }
 
 /// TS `RESOLVED_PATTERN`：resolved/closed/done/已回收/已解决。
-fn is_fulfilled(status: &str) -> bool {
+pub fn is_fulfilled(status: &str) -> bool {
     matches!(
         status.trim().to_lowercase().as_str(),
         "resolved" | "closed" | "done" | "已回收" | "已解决"
@@ -76,7 +76,7 @@ fn is_fulfilled(status: &str) -> bool {
 
 /// 818 号：撤回终态（与 TS WITHDRAWN_PATTERN 同集）——已撤回前提非已兑付，
 /// 亦无回收义务（时间线投影 withdrawn / 不计节奏债）。
-fn is_withdrawn(status: &str) -> bool {
+pub fn is_withdrawn(status: &str) -> bool {
     matches!(
         status.trim().to_lowercase().as_str(),
         "superseded" | "withdrawn" | "已撤回" | "撤回"
@@ -85,7 +85,7 @@ fn is_withdrawn(status: &str) -> bool {
 
 /// R119/1820 审查轮（F6）：延后族窄词表（对齐 TS DEFERRED_PATTERN，独立声明
 /// 避免宽表误吞 paid_off/complete 等非 is_fulfilled 词表的终态变体）。
-fn is_deferred_status(status: &str) -> bool {
+pub fn is_deferred_status(status: &str) -> bool {
     matches!(
         status.trim().to_lowercase().as_str(),
         "deferred"
@@ -102,6 +102,15 @@ fn is_deferred_status(status: &str) -> bool {
             | "休眠"
             | "未激活"
     )
+}
+
+/// 1823 号：紧迫度投影的状态排除单源（quality-trend 两腿/两分支同集）——
+/// 终态（is_fulfilled ∪ is_withdrawn）+ 延后族（is_deferred_status）。
+/// 机制教训：1821 号 F7「过滤集扩延后族」只在 TS 腿（单点 regex）与 Rust 正典派生
+/// 分支落地，Rust db 分支仍是旧 9 词内联表——同集三处内联漂移出一处（M12 残渣
+/// 形态）。此后两分支一律经本函数，词表新增只改这里。
+pub fn is_urgency_excluded_status(status: &str) -> bool {
+    is_fulfilled(status) || is_withdrawn(status) || is_deferred_status(status)
 }
 
 /// 从 expectedPayoff 文本提取期望兑现章号（"第10章" / 裸数字）。
@@ -503,7 +512,14 @@ pub fn resolve_promise_urgency(
         };
     }
 
-    let explicit = parse_expected_chapter(&hook.expected_payoff);
+    // R119/1821 号（F7）：结构化 expected_payoff_chapter 优先于自由文本正则猜测——
+    // 与 timeline overdue 判定同源，消除「时间线判逾期、紧迫度宽松」的双投影口径
+    // 分歧；无结构化键时回落既有正则解析（存量零回归）。对齐 TS 同函数。
+    let explicit = hook
+        .expected_payoff_chapter
+        .filter(|&chapter| chapter >= 1)
+        .map(i64::from)
+        .or_else(|| parse_expected_chapter(&hook.expected_payoff));
     let (target, confidence, target_window) = if let Some(explicit) = explicit {
         (
             explicit,
