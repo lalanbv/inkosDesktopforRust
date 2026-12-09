@@ -91,6 +91,12 @@ describe("quality trend contract (R3)", () => {
 
   it("resolves promise urgency per shared vectors", () => {
     for (const vector of vectors.urgency) {
+      // R119/1821 号（F7）：结构化 expectedPayoffChapter 透传（缺省不带键）。
+      const structuredChapter =
+        typeof vector.hook.expectedPayoffChapter === "number"
+        && vector.hook.expectedPayoffChapter >= 1
+          ? vector.hook.expectedPayoffChapter
+          : undefined;
       const hook = {
         hookId: vector.hook.hookId,
         startChapter: vector.hook.startChapter ?? 0,
@@ -100,6 +106,7 @@ describe("quality trend contract (R3)", () => {
         expectedPayoff: vector.hook.expectedPayoff ?? "",
         payoffTiming: vector.hook.payoffTiming,
         notes: vector.hook.notes ?? "",
+        ...(structuredChapter !== undefined ? { expectedPayoffChapter: structuredChapter } : {}),
       } as StoredHook;
       const got = resolvePromiseUrgency({
         hook,

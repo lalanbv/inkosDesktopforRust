@@ -9825,6 +9825,15 @@ async fn hook_expected_payoff_chapter_duel() {
                     "lastAdvancedChapter": 2,
                     "expectedPayoff": "玉佩内层",
                     "notes": "玉佩内层记号"
+                },
+                {
+                    "hookId": "H05",
+                    "startChapter": 1,
+                    "type": "emotion",
+                    "status": "deferred",
+                    "lastAdvancedChapter": 0,
+                    "expectedPayoff": "苏檀婚约",
+                    "notes": "苏檀线"
                 }
             ]
         })
@@ -9833,6 +9842,8 @@ async fn hook_expected_payoff_chapter_duel() {
     .unwrap();
     // 15 列台账（R119 第 15 列 预计回收章）：仅 H04 在台账面带 12（结构化 JSON 无键）
     // ——H01/H02/H03 的章号唯一来源是 hooks.json（决定性路径：摘除 JSON 透传必红）。
+    // R119/1821 号（F7）：H05 为延后族钩子（台账 ch9 仅活体验证台账补齐与延后排除，
+    // hooks.json 无键）。
     std::fs::write(
         book.join("story").join("pending_hooks.md"),
         "| hook_id | 起始章节 | 类型 | 状态 | 最近推进 | 预期回收 | 回收节奏 | 上游依赖 | 回收卷 | 核心 | 半衰期 | 升级 | 备注 | 分类 | 预计回收章 |\n\
@@ -9840,7 +9851,8 @@ async fn hook_expected_payoff_chapter_duel() {
          | H01 | 1 | mystery | open | 2 | 镜中的信 | slow-burn | 无 |  | 否 |  |  | 镜框后的字条 | suspense |  |\n\
          | H02 | 1 | plot | open | 1 | 旧钥匙 | near-term | 无 |  | 否 |  |  | 钥匙去向 |  |  |\n\
          | H03 | 1 | emotion | resolved | 2 | 和解 | mid-arc | 无 |  | 否 |  |  | 姐妹和解 | emotion |  |\n\
-         | H04 | 1 | artifact | open | 2 | 玉佩内层 | slow-burn | 无 |  | 否 |  |  | 玉佩内层记号 | artifact | 12 |",
+         | H04 | 1 | artifact | open | 2 | 玉佩内层 | slow-burn | 无 |  | 否 |  |  | 玉佩内层记号 | artifact | 12 |\n\
+         | H05 | 1 | emotion | deferred | 0 | 苏檀婚约 | near-term | 无 |  | 否 |  |  | 苏檀线 |  | ch9 |",
     )
     .unwrap();
     std::fs::write(
@@ -9897,7 +9909,8 @@ async fn hook_expected_payoff_chapter_duel() {
     let rust = spawn_rust_engine(&root, &llm).await;
     let ts = spawn_ts_sidecar_ready(&root).await;
 
-    // 期望响应（两腿逐键全等）：H02 overdue 置顶 → H01/H04 advancing（openedAt/hookId 平手裁决）→ H03 fulfilled 殿后。
+    // 期望响应（两腿逐键全等）：H02 overdue 置顶 → H05 open（F6 延后豁免）→
+    // H01/H04 advancing（openedAt/hookId 平手裁决）→ H03 fulfilled 殿后。
     let expected = json!({
         "timeline": [
             {
@@ -9908,6 +9921,14 @@ async fn hook_expected_payoff_chapter_duel() {
                 "expectedPayoff": "旧钥匙",
                 "expectedPayoffChapter": 3,
                 "state": "overdue"
+            },
+            {
+                "hookId": "H05",
+                "summary": "苏檀线",
+                "openedAt": 1,
+                "expectedPayoff": "苏檀婚约",
+                "expectedPayoffChapter": 9,
+                "state": "open"
             },
             {
                 "hookId": "H01",
@@ -9951,7 +9972,69 @@ async fn hook_expected_payoff_chapter_duel() {
         assert_eq!(body, expected, "{leg} promises 响应与期望逐键不符：{body}");
     }
 
+    // R119/1821 号（F7）：quality-trend 轴——结构化章号驱动紧迫度（explicit 置顶）、
+    // 延后（deferred）/终态排除出 urgency 排序、md 台账第 15 列补齐两腿同生效。
+    // 夹具书无 memory.db → 两腿各走正典派生（Rust F7b 分支 / TS 808 正典分支）。
+    // **布局差备案**：两腿索引树根不同（TS=works 迁移树恒补 observations 键、
+    // Rust=books 原始字节无键）→ 已审行集合不同 → currentChapter 分叉（TS=3、
+    // Rust=1），数值断言**各自腿内硬编码**；行为面（结构化 explicit、延后/终态
+    // 排除、台账补齐键在位）为跨腿共同断言。H02 结构化 3、H01 结构化 8、
+    // H04 台账 12；H05 deferred / H03 resolved 排除。
+    for (leg, base) in [("rust", rust.as_str()), ("ts", ts.base.as_str())] {
+        let (status, body) = get_json(base, "/api/v1/books/hookplan/quality-trend").await;
+        assert_eq!(status, 200, "{leg} quality-trend 失败：{body}");
+        let urgency = body["urgency"]
+            .as_array()
+            .expect("urgency array")
+            .iter()
+            .map(|entry| {
+                (
+                    entry["hookId"].as_str().unwrap().to_string(),
+                    entry["urgency"].as_u64().unwrap(),
+                    entry["confidence"].as_str().unwrap().to_string(),
+                    entry["targetChapter"].as_u64(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let ids: Vec<&str> = urgency.iter().map(|(id, ..)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["H02", "H01", "H04"],
+            "{leg} urgency 排序/排除面不符：{body}"
+        );
+        // 结构化优先行为面（跨腿共同）：confidence 恒 explicit、targetChapter 等于
+        // 各自的结构化/台账章号（非 targetChapters 兜底）。
+        assert_eq!(
+            urgency[0],
+            (
+                "H02".to_string(),
+                if leg == "rust" { 80 } else { 100 },
+                "explicit".to_string(),
+                Some(3)
+            ),
+            "{leg} H02 紧迫度（结构化优先）不符：{body}"
+        );
+        let h01 = urgency.iter().find(|(id, ..)| id == "H01").unwrap();
+        assert_eq!(
+            *h01,
+            ("H01".to_string(), 60, "explicit".to_string(), Some(8)),
+            "{leg} H01 紧迫度不符：{body}"
+        );
+        let h04 = urgency.iter().find(|(id, ..)| id == "H04").unwrap();
+        let h04_expected_urgency = if leg == "rust" { 40 } else { 60 };
+        assert_eq!(
+            *h04,
+            (
+                "H04".to_string(),
+                h04_expected_urgency,
+                "explicit".to_string(),
+                Some(12)
+            ),
+            "{leg} H04 紧迫度（台账补齐）不符：{body}"
+        );
+    }
+
     eprintln!(
-        "1819 R119 伏笔预计回收章号对跑：两腿 promises 响应逐键全等（结构化章号透传/台账 15 列补齐/overdue 置顶排序/已回收照常透传）"
+        "1819 R119 伏笔预计回收章号对跑：两腿 promises 响应逐键全等（结构化章号透传/台账 15 列补齐/overdue 置顶排序/已回收照常透传）+ 1821 F7 quality-trend 轴（结构化优先紧迫度/台账 ch9 补齐/延后排除/Rust 正典派生清偿 808 遗留空壳不对称）两腿逐键全等"
     );
 }

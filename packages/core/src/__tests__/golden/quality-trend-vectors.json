@@ -12,33 +12,107 @@
     {
       "name": "mixed scored unscored and failing",
       "input": [
-        { "chapter": 3, "overallScore": 82, "passed": true, "criticalCount": 0, "warningCount": 2, "infoCount": 1, "recordedAt": "2026-09-12T10:00:00.000Z" },
-        { "chapter": 1, "overallScore": 70, "passed": false, "criticalCount": 1, "warningCount": 1, "infoCount": 0, "recordedAt": "2026-09-12T10:01:00.000Z" },
-        { "chapter": 2, "passed": true, "criticalCount": 0, "warningCount": 1, "infoCount": 0, "recordedAt": "2026-09-12T10:02:00.000Z" },
-        { "chapter": 5, "overallScore": 90, "passed": true, "criticalCount": 0, "warningCount": 0, "infoCount": 0, "recordedAt": "2026-09-12T10:03:00.000Z" }
+        {
+          "chapter": 3,
+          "overallScore": 82,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 2,
+          "infoCount": 1,
+          "recordedAt": "2026-09-12T10:00:00.000Z"
+        },
+        {
+          "chapter": 1,
+          "overallScore": 70,
+          "passed": false,
+          "criticalCount": 1,
+          "warningCount": 1,
+          "infoCount": 0,
+          "recordedAt": "2026-09-12T10:01:00.000Z"
+        },
+        {
+          "chapter": 2,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 1,
+          "infoCount": 0,
+          "recordedAt": "2026-09-12T10:02:00.000Z"
+        },
+        {
+          "chapter": 5,
+          "overallScore": 90,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 0,
+          "infoCount": 0,
+          "recordedAt": "2026-09-12T10:03:00.000Z"
+        }
       ],
       "expected": {
         "points": [
-          { "chapter": 1, "overallScore": 70, "passed": false, "issueCount": 2 },
-          { "chapter": 2, "passed": true, "issueCount": 1 },
-          { "chapter": 3, "overallScore": 82, "passed": true, "issueCount": 3 },
-          { "chapter": 5, "overallScore": 90, "passed": true, "issueCount": 0 }
+          {
+            "chapter": 1,
+            "overallScore": 70,
+            "passed": false,
+            "issueCount": 2
+          },
+          {
+            "chapter": 2,
+            "passed": true,
+            "issueCount": 1
+          },
+          {
+            "chapter": 3,
+            "overallScore": 82,
+            "passed": true,
+            "issueCount": 3
+          },
+          {
+            "chapter": 5,
+            "overallScore": 90,
+            "passed": true,
+            "issueCount": 0
+          }
         ],
         "scoredChapters": 3,
         "averageScore": 80.7,
-        "failingChapters": [1]
+        "failingChapters": [
+          1
+        ]
       }
     },
     {
       "name": "all unscored yields undefined average",
       "input": [
-        { "chapter": 2, "passed": true, "criticalCount": 0, "warningCount": 3, "infoCount": 0, "recordedAt": "2026-09-12T10:00:00.000Z" },
-        { "chapter": 1, "passed": true, "criticalCount": 0, "warningCount": 0, "infoCount": 2, "recordedAt": "2026-09-12T10:01:00.000Z" }
+        {
+          "chapter": 2,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 3,
+          "infoCount": 0,
+          "recordedAt": "2026-09-12T10:00:00.000Z"
+        },
+        {
+          "chapter": 1,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 0,
+          "infoCount": 2,
+          "recordedAt": "2026-09-12T10:01:00.000Z"
+        }
       ],
       "expected": {
         "points": [
-          { "chapter": 1, "passed": true, "issueCount": 2 },
-          { "chapter": 2, "passed": true, "issueCount": 3 }
+          {
+            "chapter": 1,
+            "passed": true,
+            "issueCount": 2
+          },
+          {
+            "chapter": 2,
+            "passed": true,
+            "issueCount": 3
+          }
         ],
         "scoredChapters": 0,
         "failingChapters": []
@@ -58,32 +132,117 @@
     {
       "name": "known fingerprint values",
       "hashes": [
-        { "input": { "chapter": 7, "overallScore": 82, "passed": true, "criticalCount": 0, "warningCount": 2, "infoCount": 1 }, "expected": "ac5006fd3cad513e" },
-        { "input": { "chapter": 8, "overallScore": 74, "passed": true, "criticalCount": 1, "warningCount": 1, "infoCount": 0 }, "expected": "c57e5e712da53955" },
-        { "input": { "chapter": 7, "overallScore": 65, "passed": false, "criticalCount": 2, "warningCount": 3, "infoCount": 1 }, "expected": "6e29693705ba86df" },
-        { "input": { "chapter": 9, "passed": true, "criticalCount": 0, "warningCount": 0, "infoCount": 0 }, "expected": "3f5c2679e70581a4" }
+        {
+          "input": {
+            "chapter": 7,
+            "overallScore": 82,
+            "passed": true,
+            "criticalCount": 0,
+            "warningCount": 2,
+            "infoCount": 1
+          },
+          "expected": "ac5006fd3cad513e"
+        },
+        {
+          "input": {
+            "chapter": 8,
+            "overallScore": 74,
+            "passed": true,
+            "criticalCount": 1,
+            "warningCount": 1,
+            "infoCount": 0
+          },
+          "expected": "c57e5e712da53955"
+        },
+        {
+          "input": {
+            "chapter": 7,
+            "overallScore": 65,
+            "passed": false,
+            "criticalCount": 2,
+            "warningCount": 3,
+            "infoCount": 1
+          },
+          "expected": "6e29693705ba86df"
+        },
+        {
+          "input": {
+            "chapter": 9,
+            "passed": true,
+            "criticalCount": 0,
+            "warningCount": 0,
+            "infoCount": 0
+          },
+          "expected": "3f5c2679e70581a4"
+        }
       ]
     },
     {
       "name": "same content different timestamps dedupes keeping first",
       "input": [
-        { "chapter": 7, "overallScore": 82, "passed": true, "criticalCount": 0, "warningCount": 2, "infoCount": 1, "recordedAt": "2026-09-12T10:00:00.000Z" },
-        { "chapter": 7, "overallScore": 82, "passed": true, "criticalCount": 0, "warningCount": 2, "infoCount": 1, "recordedAt": "2026-09-13T09:30:00.000Z" },
-        { "chapter": 8, "overallScore": 74, "passed": true, "criticalCount": 1, "warningCount": 1, "infoCount": 0, "recordedAt": "2026-09-13T09:31:00.000Z" }
+        {
+          "chapter": 7,
+          "overallScore": 82,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 2,
+          "infoCount": 1,
+          "recordedAt": "2026-09-12T10:00:00.000Z"
+        },
+        {
+          "chapter": 7,
+          "overallScore": 82,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 2,
+          "infoCount": 1,
+          "recordedAt": "2026-09-13T09:30:00.000Z"
+        },
+        {
+          "chapter": 8,
+          "overallScore": 74,
+          "passed": true,
+          "criticalCount": 1,
+          "warningCount": 1,
+          "infoCount": 0,
+          "recordedAt": "2026-09-13T09:31:00.000Z"
+        }
       ],
       "expected": {
-        "freshChapters": [7, 8],
+        "freshChapters": [
+          7,
+          8
+        ],
         "skipped": 1
       }
     },
     {
       "name": "same chapter different content stays fresh",
       "input": [
-        { "chapter": 7, "overallScore": 82, "passed": true, "criticalCount": 0, "warningCount": 2, "infoCount": 1, "recordedAt": "2026-09-12T10:00:00.000Z" },
-        { "chapter": 7, "overallScore": 65, "passed": false, "criticalCount": 2, "warningCount": 3, "infoCount": 1, "recordedAt": "2026-09-12T10:05:00.000Z" }
+        {
+          "chapter": 7,
+          "overallScore": 82,
+          "passed": true,
+          "criticalCount": 0,
+          "warningCount": 2,
+          "infoCount": 1,
+          "recordedAt": "2026-09-12T10:00:00.000Z"
+        },
+        {
+          "chapter": 7,
+          "overallScore": 65,
+          "passed": false,
+          "criticalCount": 2,
+          "warningCount": 3,
+          "infoCount": 1,
+          "recordedAt": "2026-09-12T10:05:00.000Z"
+        }
       ],
       "expected": {
-        "freshChapters": [7, 7],
+        "freshChapters": [
+          7,
+          7
+        ],
         "skipped": 0
       }
     }
@@ -93,77 +252,245 @@
       "name": "explicit target overdue caps at 100",
       "currentChapter": 12,
       "targetChapters": null,
-      "hook": { "hookId": "H01", "startChapter": 4, "type": "mystery", "status": "progressing", "lastAdvancedChapter": 8, "expectedPayoff": "第10章揭开师债真相", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H01",
+        "startChapter": 4,
+        "type": "mystery",
+        "status": "progressing",
+        "lastAdvancedChapter": 8,
+        "expectedPayoff": "第10章揭开师债真相",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H01", "urgency": 100, "level": "high", "confidence": "explicit",
-        "targetChapter": 10, "targetWindow": { "start": 8, "end": 12 }
+        "hookId": "H01",
+        "urgency": 100,
+        "level": "high",
+        "confidence": "explicit",
+        "targetChapter": 10,
+        "targetWindow": {
+          "start": 8,
+          "end": 12
+        }
       }
     },
     {
       "name": "explicit target one chapter out rates 80",
       "currentChapter": 9,
       "targetChapters": null,
-      "hook": { "hookId": "H01", "startChapter": 4, "type": "mystery", "status": "progressing", "lastAdvancedChapter": 8, "expectedPayoff": "第10章揭开师债真相", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H01",
+        "startChapter": 4,
+        "type": "mystery",
+        "status": "progressing",
+        "lastAdvancedChapter": 8,
+        "expectedPayoff": "第10章揭开师债真相",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H01", "urgency": 80, "level": "high", "confidence": "explicit",
-        "targetChapter": 10, "targetWindow": { "start": 8, "end": 12 }
+        "hookId": "H01",
+        "urgency": 80,
+        "level": "high",
+        "confidence": "explicit",
+        "targetChapter": 10,
+        "targetWindow": {
+          "start": 8,
+          "end": 12
+        }
       }
     },
     {
       "name": "explicit target mid range rates 60",
       "currentChapter": 2,
       "targetChapters": null,
-      "hook": { "hookId": "H02", "startChapter": 1, "type": "promise", "status": "open", "lastAdvancedChapter": 0, "expectedPayoff": "第8章", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H02",
+        "startChapter": 1,
+        "type": "promise",
+        "status": "open",
+        "lastAdvancedChapter": 0,
+        "expectedPayoff": "第8章",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H02", "urgency": 60, "level": "medium", "confidence": "explicit",
-        "targetChapter": 8, "targetWindow": { "start": 6, "end": 10 }
+        "hookId": "H02",
+        "urgency": 60,
+        "level": "medium",
+        "confidence": "explicit",
+        "targetChapter": 8,
+        "targetWindow": {
+          "start": 6,
+          "end": 10
+        }
       }
     },
     {
       "name": "explicit target far range rates 40",
       "currentChapter": 1,
       "targetChapters": null,
-      "hook": { "hookId": "H03", "startChapter": 1, "type": "mystery", "status": "open", "lastAdvancedChapter": 0, "expectedPayoff": "第20章", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H03",
+        "startChapter": 1,
+        "type": "mystery",
+        "status": "open",
+        "lastAdvancedChapter": 0,
+        "expectedPayoff": "第20章",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H03", "urgency": 40, "level": "medium", "confidence": "explicit",
-        "targetChapter": 20, "targetWindow": { "start": 18, "end": 22 }
+        "hookId": "H03",
+        "urgency": 40,
+        "level": "medium",
+        "confidence": "explicit",
+        "targetChapter": 20,
+        "targetWindow": {
+          "start": 18,
+          "end": 22
+        }
       }
     },
     {
       "name": "book-end fallback infers target",
       "currentChapter": 25,
       "targetChapters": 30,
-      "hook": { "hookId": "H04", "startChapter": 10, "type": "relationship", "status": "progressing", "lastAdvancedChapter": 20, "expectedPayoff": "", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H04",
+        "startChapter": 10,
+        "type": "relationship",
+        "status": "progressing",
+        "lastAdvancedChapter": 20,
+        "expectedPayoff": "",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H04", "urgency": 60, "level": "medium", "confidence": "inferred",
-        "targetChapter": 30, "targetWindow": { "start": 25, "end": 30 }
+        "hookId": "H04",
+        "urgency": 60,
+        "level": "medium",
+        "confidence": "inferred",
+        "targetChapter": 30,
+        "targetWindow": {
+          "start": 25,
+          "end": 30
+        }
       }
     },
     {
       "name": "advancing without target rates 40",
       "currentChapter": 16,
       "targetChapters": null,
-      "hook": { "hookId": "H05", "startChapter": 10, "type": "relationship", "status": "progressing", "lastAdvancedChapter": 15, "expectedPayoff": "回头再说", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H05",
+        "startChapter": 10,
+        "type": "relationship",
+        "status": "progressing",
+        "lastAdvancedChapter": 15,
+        "expectedPayoff": "回头再说",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H05", "urgency": 40, "level": "medium", "confidence": "unknown"
+        "hookId": "H05",
+        "urgency": 40,
+        "level": "medium",
+        "confidence": "unknown"
       }
     },
     {
       "name": "open without target rates 20",
       "currentChapter": 6,
       "targetChapters": null,
-      "hook": { "hookId": "H06", "startChapter": 5, "type": "unspecified", "status": "open", "lastAdvancedChapter": 0, "expectedPayoff": "", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H06",
+        "startChapter": 5,
+        "type": "unspecified",
+        "status": "open",
+        "lastAdvancedChapter": 0,
+        "expectedPayoff": "",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H06", "urgency": 20, "level": "low", "confidence": "unknown"
+        "hookId": "H06",
+        "urgency": 20,
+        "level": "low",
+        "confidence": "unknown"
       }
     },
     {
       "name": "fulfilled short-circuits to zero",
       "currentChapter": 5,
       "targetChapters": 30,
-      "hook": { "hookId": "H07", "startChapter": 1, "type": "mystery", "status": "resolved", "lastAdvancedChapter": 4, "expectedPayoff": "第10章", "payoffTiming": "", "notes": "" },
+      "hook": {
+        "hookId": "H07",
+        "startChapter": 1,
+        "type": "mystery",
+        "status": "resolved",
+        "lastAdvancedChapter": 4,
+        "expectedPayoff": "第10章",
+        "payoffTiming": "",
+        "notes": ""
+      },
       "expected": {
-        "hookId": "H07", "urgency": 0, "level": "low", "confidence": "unknown"
+        "hookId": "H07",
+        "urgency": 0,
+        "level": "low",
+        "confidence": "unknown"
+      }
+    },
+    {
+      "name": "r119-structured-payoff-chapter-beats-freetext-f7",
+      "currentChapter": 10,
+      "targetChapters": 100,
+      "hook": {
+        "hookId": "H01",
+        "startChapter": 1,
+        "type": "mystery",
+        "status": "open",
+        "lastAdvancedChapter": 2,
+        "expectedPayoff": "第99章",
+        "expectedPayoffChapter": 5,
+        "notes": "n"
+      },
+      "expected": {
+        "hookId": "H01",
+        "urgency": 100,
+        "level": "high",
+        "confidence": "explicit",
+        "targetChapter": 5,
+        "targetWindow": {
+          "start": 3,
+          "end": 7
+        }
+      }
+    },
+    {
+      "name": "r119-structured-only-freetext-plain-f7",
+      "currentChapter": 10,
+      "targetChapters": 100,
+      "hook": {
+        "hookId": "H02",
+        "startChapter": 1,
+        "type": "plot",
+        "status": "progressing",
+        "lastAdvancedChapter": 6,
+        "expectedPayoff": "远期节点",
+        "expectedPayoffChapter": 12,
+        "notes": "n"
+      },
+      "expected": {
+        "hookId": "H02",
+        "urgency": 80,
+        "level": "high",
+        "confidence": "explicit",
+        "targetChapter": 12,
+        "targetWindow": {
+          "start": 10,
+          "end": 14
+        }
       }
     }
   ]

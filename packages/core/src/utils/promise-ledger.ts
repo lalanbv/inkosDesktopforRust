@@ -300,7 +300,16 @@ export function resolvePromiseUrgency(params: {
     return { hookId: hook.hookId, urgency: 0, level: "low", confidence: "unknown" };
   }
 
-  const explicit = parseExpectedChapter(hook.expectedPayoff ?? "");
+  // R119/1821 号（F7）：结构化 expectedPayoffChapter 优先于自由文本正则猜测——
+  // 与 timeline overdue 判定（R119/1819 起）同源，消除「时间线判逾期、紧迫度宽松」
+  // 的双投影口径分歧；无结构化键时回落既有正则解析（存量零回归）。
+  const structuredChapter =
+    typeof hook.expectedPayoffChapter === "number"
+    && Number.isSafeInteger(hook.expectedPayoffChapter)
+    && hook.expectedPayoffChapter >= 1
+      ? hook.expectedPayoffChapter
+      : undefined;
+  const explicit = structuredChapter ?? parseExpectedChapter(hook.expectedPayoff ?? "");
   let target: number | undefined;
   let confidence: UrgencyConfidence;
   let targetWindow: PromiseUrgency["targetWindow"];

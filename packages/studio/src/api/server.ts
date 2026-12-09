@@ -6833,7 +6833,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const id = c.req.param("id");
     // 805/808 号：承诺紧迫度排除终态——resolved 组 + superseded 组（已撤回前提
     // 不再是未来承诺；与 Rust ops_routes get_quality_trend 同集）。
-    const TERMINAL_HOOK_STATUS = /^(resolved|closed|done|已回收|已解决|superseded|withdrawn|已撤回|撤回)$/i;
+    // R119/1821 号（F7 连带）：延后族排除——延后是显式写作决策，预计章已过不构成
+    // 紧迫债置顶（与 timeline F6 豁免同语义；Rust matches! 同集）。
+    const TERMINAL_HOOK_STATUS = /^(resolved|closed|done|已回收|已解决|superseded|withdrawn|已撤回|撤回|deferred|defer|paused|hold|dormant|sleeping|inactive|搁置|延后|延期|暂缓|休眠|未激活)$/i;
     let targetChapters: number | undefined;
     try {
       const book = await state.loadBookConfig(id);
@@ -6862,7 +6864,25 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const currentChapter = metrics.length > 0
           ? metrics[metrics.length - 1]!.chapter + 1
           : 1;
-        return c.json({ trend, urgency: rankUrgency(memory.getAllHooks(), currentChapter), currentChapter });
+        // R119/1821 号（F7）：sqlite 8 列不落结构化章号——从 pending_hooks.md 台账
+        // 第 15 列补齐（与 promises 路由 801 号 kind 同源策略同款；Rust ops_routes
+        // get_quality_trend db 分支镜像）。
+        const mdHooks = await readFile(
+          join(root, "books", id, "story", "pending_hooks.md"),
+          "utf-8",
+        ).catch(() => readFile(join(state.bookDir(id), "story", "pending_hooks.md"), "utf-8").catch(() => ""));
+        const payoffChapterById = new Map(
+          parsePendingHooks(mdHooks)
+            .filter((hook) => hook.expectedPayoffChapter !== undefined)
+            .map((hook) => [hook.id, hook.expectedPayoffChapter!]),
+        );
+        const urgencyHooks = memory.getAllHooks().map((hook) => ({
+          ...hook,
+          ...(payoffChapterById.get(hook.hookId) !== undefined
+            ? { expectedPayoffChapter: payoffChapterById.get(hook.hookId) }
+            : {}),
+        }));
+        return c.json({ trend, urgency: rankUrgency(urgencyHooks, currentChapter), currentChapter });
       } catch (e) {
         return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
       }
@@ -6875,6 +6895,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     // 登记为协议扩展后再记录（795 号 submit_chapter_review 契约面）。
     try {
       const index = await state.loadChapterIndex(id);
+      // 808 号契约维持：observations 键存在性=已审（显式 [] = 已审零发现；导入
+      // 种子无键 = 未审）。R119/1821 号备案：works 树索引经迁移器恒补 observations
+      // 键，books 树原始字节无键——两腿布局根不同（TS=works / Rust=books），键
+      // 存在性判定各吃各树字节属既定双栈现实；跨腿 quality-trend 数值对跑因此
+      // 改为「各自腿内硬编码 + 行为面断言」（duel 1821 F7 段）。
       const rows = index
         .filter((chapter) => chapter.observations !== undefined)
         .map((chapter) => {
@@ -6892,6 +6917,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const trend = buildQualityTrend(rows);
       const currentChapter = rows.length > 0 ? rows[rows.length - 1]!.chapter + 1 : 1;
       // hooks：正典 state（798 号 promises 同源；账本是投影，state 是真相）。
+      // R119/1821 号（F7）：结构化 expectedPayoffChapter 之外再从 pending_hooks.md
+      // 台账第 15 列补齐（与 Rust get_quality_trend F7b 正典派生分支同款，防双腿
+      // 「JSON 无键 + 台账有键」场景分叉）。
       const hooks: Array<Parameters<typeof resolvePromiseUrgency>[0]["hook"]> = await readFile(
         join(state.bookDir(id), "story", "state", "hooks.json"),
         "utf-8",
@@ -6899,7 +6927,23 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const parsed = JSON.parse(raw) as { hooks?: unknown };
         return Array.isArray(parsed.hooks) ? parsed.hooks as Array<Parameters<typeof resolvePromiseUrgency>[0]["hook"]> : [];
       }).catch(() => []);
-      return c.json({ trend, urgency: rankUrgency(hooks, currentChapter), currentChapter });
+      const mdHooks = await readFile(
+        join(root, "books", id, "story", "pending_hooks.md"),
+        "utf-8",
+      ).catch(() => readFile(join(state.bookDir(id), "story", "pending_hooks.md"), "utf-8").catch(() => ""));
+      const payoffChapterById = new Map(
+        parsePendingHooks(mdHooks)
+          .filter((hook) => hook.expectedPayoffChapter !== undefined)
+          .map((hook) => [hook.id, hook.expectedPayoffChapter!]),
+      );
+      const enrichedUrgencyHooks = hooks.map((hook) => ({
+        ...hook,
+        ...(hook.expectedPayoffChapter === undefined
+          && payoffChapterById.get(String(hook.hookId ?? "")) !== undefined
+          ? { expectedPayoffChapter: payoffChapterById.get(String(hook.hookId ?? "")) }
+          : {}),
+      }));
+      return c.json({ trend, urgency: rankUrgency(enrichedUrgencyHooks, currentChapter), currentChapter });
     } catch (e) {
       return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
     }
