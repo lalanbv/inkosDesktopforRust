@@ -8,7 +8,9 @@
 //! 同系列多书消费；book 同名条目覆盖 series 条目（覆盖即省略）。
 //! 截断/计数与 TS 逐字一致（码元 = chars；禁 locale 感知排序）。
 
-use crate::utils::entity_codex::{CodexMatch, EntityCodexCard};
+use crate::utils::entity_codex::{
+    first_chapter_from_value, json_integer_of, CodexMatch, EntityCodexCard,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -110,29 +112,25 @@ fn sanitize_entry(raw: &Value) -> Option<EntityCodexCard> {
             items
                 .iter()
                 .filter_map(|relation| {
-                    let rel = relation.as_object()?;
-                    let target = rel
-                        .get("target")
-                        .and_then(Value::as_str)?
-                        .trim()
-                        .to_string();
-                    if target.is_empty() {
+                    // R107/1826 号：单条关系的宽容解析单源（立场键随投影携带，
+                    // 闭集外摘除）；系列面额外要求 target 非空白并截断 note。
+                    let mut parsed = crate::utils::entity_codex::relationship_from_value(relation)?;
+                    parsed.target = parsed.target.trim().to_string();
+                    if parsed.target.is_empty() {
                         return None;
                     }
-                    let note = clamp_text(
-                        rel.get("note").and_then(Value::as_str).unwrap_or(""),
-                        CODEX_LIMITS_RELATIONSHIP_NOTE,
-                    );
-                    Some(crate::utils::entity_codex::CodexRelationship { target, note })
+                    parsed.note = clamp_text(&parsed.note, CODEX_LIMITS_RELATIONSHIP_NOTE);
+                    Some(parsed)
                 })
                 .take(CODEX_LIMITS_RELATIONSHIPS)
                 .collect()
         })
         .unwrap_or_default();
+    // R107/1826 号：整数读法与实体卡读面共用（TS `Number.isInteger` 口径——
+    // `"firstChapter": 2.0` 在 JS 里就是 2，此前裸 `as_i64` 把它丢了）。
     let first_chapter = record
         .get("firstChapter")
-        .and_then(Value::as_i64)
-        .filter(|chapter| *chapter >= 0);
+        .and_then(first_chapter_from_value);
     Some(EntityCodexCard {
         name,
         aliases,
@@ -144,10 +142,11 @@ fn sanitize_entry(raw: &Value) -> Option<EntityCodexCard> {
     })
 }
 
-/// 解析系列正典文件（version/seriesId 整包校验；坏条目跳过；name 码元序）。
+/// 解析系列正典文件（version/seriesId 整包校验；坏条目跳过；name 码点序）。
 pub fn parse_series_canon_file(raw: &Value) -> Option<SeriesCanonFile> {
     let record = raw.as_object()?;
-    if record.get("version").and_then(Value::as_i64) != Some(SERIES_CANON_VERSION) {
+    // 版本号的整数读法同 TS（`record.version !== 1`：`1.0` 放行）。
+    if record.get("version").and_then(json_integer_of) != Some(SERIES_CANON_VERSION) {
         return None;
     }
     let series_id = record.get("seriesId").and_then(Value::as_str)?;
@@ -169,7 +168,7 @@ pub fn parse_series_canon_file(raw: &Value) -> Option<SeriesCanonFile> {
 pub struct CodexLayerMerge {
     /// 书内卡片（原样返回，顺序不变）。
     pub book: Vec<EntityCodexCard>,
-    /// 幸存 series 条目（同名被 book 覆盖剔除后，name 码元序）。
+    /// 幸存 series 条目（同名被 book 覆盖剔除后，name 码点序）。
     pub series: Vec<EntityCodexCard>,
 }
 
@@ -236,7 +235,12 @@ pub fn render_series_codex_block(
                     "关系：".to_string()
                 });
                 for relation in &card.relationships {
-                    lines.push(format!("- {}: {}", relation.target, relation.note));
+                    lines.push(format!(
+                        "- {}{}: {}",
+                        relation.target,
+                        crate::utils::entity_codex::relationship_kind_suffix(relation.kind, is_en),
+                        relation.note
+                    ));
                 }
             }
             lines.join("\n")
@@ -280,4 +284,53 @@ pub fn save_series_canon(
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     // 779 号：手搓固定名 tmp+rename 收敛到共享助手（唯一临时名 + sync_all）。
     crate::utils::atomic_file_set::write_file_atomic_sync(&path, body.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1826 号：JSON 数值的 `x.0` 记法在 JS 里就是整数（TS 腿 `1.0 === 1`、
+    /// `Number.isInteger(2.0)` 为真），serde_json 却读成 f64、裸 `as_i64` 拒收。
+    /// 共享 golden 表达不了这一条（JS 写盘会把 `2.0` 规范成 `2`），故以字面量
+    /// 钉在 Rust 腿：version 与 firstChapter 两处都走 `json_integer_of`。
+    #[test]
+    fn fraction_notation_numbers_read_like_js_integers() {
+        let parsed = parse_series_canon_file(
+            &serde_json::from_str(
+                r#"{"version":1.0,"seriesId":"wu_dong","entries":[
+                    {"name":"林动","firstChapter":2.0},
+                    {"name":"林啸","firstChapter":0.0},
+                    {"name":"绫清竹","firstChapter":2.5},
+                    {"name":"青阳镇","firstChapter":-1.0},
+                    {"name":"应默存","firstChapter":"3"}
+                ]}"#,
+            )
+            .unwrap(),
+        )
+        .expect("version 1.0 须与 TS 同样放行");
+        let first_chapter_of = |name: &str| {
+            parsed
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .and_then(|entry| entry.first_chapter)
+        };
+        assert_eq!(first_chapter_of("林动"), Some(2), "2.0 即整数 2");
+        assert_eq!(first_chapter_of("林啸"), Some(0), "0.0 即整数 0");
+        assert_eq!(first_chapter_of("绫清竹"), None, "小数不是登记章");
+        assert_eq!(first_chapter_of("青阳镇"), None, "负数不是登记章");
+        assert_eq!(first_chapter_of("应默存"), None, "字符串不是登记章");
+
+        for rejected in [
+            r#"{"version":1.5,"seriesId":"wu_dong","entries":[]}"#,
+            r#"{"version":"1","seriesId":"wu_dong","entries":[]}"#,
+        ] {
+            let raw: Value = serde_json::from_str(rejected).unwrap();
+            assert!(
+                parse_series_canon_file(&raw).is_none(),
+                "version 须拒收：{rejected}"
+            );
+        }
+    }
 }

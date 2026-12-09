@@ -1158,6 +1158,17 @@ export {
   type CodexMatch,
   type CodexRelationship,
   type EntityCodexCard,
+  // R107/1826 号：关系立场闭集 + 读面单源（GET codex 双腿共用）+ 图谱度量层。
+  RELATIONSHIP_KIND_IDS,
+  normalizeRelationshipKind,
+  relationshipKindLabel,
+  relationshipKindSuffix,
+  mergeCodexView,
+  buildRelationshipGraph,
+  type RelationshipKind,
+  type RelationshipGraph,
+  type RelationshipGraphEdge,
+  type RelationshipGraphNode,
 } from "./utils/entity-codex.js";
 export {
   buildContextLens,

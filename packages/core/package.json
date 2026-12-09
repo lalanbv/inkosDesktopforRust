@@ -81,6 +81,10 @@
       "types": "./dist/utils/trash-countdown.d.ts",
       "import": "./dist/utils/trash-countdown.js"
     },
+    "./utils/entity-codex": {
+      "types": "./dist/utils/entity-codex.d.ts",
+      "import": "./dist/utils/entity-codex.js"
+    },
     "./utils/entity-highlight": {
       "types": "./dist/utils/entity-highlight.d.ts",
       "import": "./dist/utils/entity-highlight.js"

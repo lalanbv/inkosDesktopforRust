@@ -55,4 +55,31 @@ describe("normalizeCodexCards（518 号）", () => {
     expect(cards[0]).toMatchObject({ aliases: ["别名"], firstChapter: 2 });
     expect(cards[0]!.relationships).toEqual([{ target: "另", note: "敌" }]);
   });
+
+  // R107/1826 号：关系条目的消费面容错与 Rust 宽容读逐字段同构——此前这里要求
+  // note 必须是字符串，缺 note 的关系被整条丢弃。
+  it("关系缺 note 保留并补空串；闭集外 kind 摘除、大小写归一；关系上的未知键保留", () => {
+    const [card] = normalizeCodexCards([
+      {
+        name: "林动",
+        relationships: [
+          { target: "应默存", note: "授业恩师", kind: "SUPERIOR", source: "dossier" },
+          { target: "林琅天", kind: "enemy" },
+          { target: "林小龙" },
+          // 纯空白对方保留：读面只认字符串类型（Rust `relationship_from_value`
+          // 同口径），空白对方只在图谱层跳过。
+          { target: "   " },
+          { note: "没有对方" },
+          { target: 42 },
+          "不是对象",
+        ],
+      },
+    ]);
+    expect(card!.relationships).toEqual([
+      { target: "应默存", note: "授业恩师", kind: "superior", source: "dossier" },
+      { target: "林琅天", note: "" },
+      { target: "林小龙", note: "" },
+      { target: "   ", note: "" },
+    ]);
+  });
 });

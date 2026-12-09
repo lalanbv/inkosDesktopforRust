@@ -27,6 +27,16 @@ ENGINE="$ROOT/src-tauri/engine"
 echo "[engine] 检查 inkos 构建产物 ..."
 if [ -f packages/cli/dist/index.js ] && [ -f packages/studio/dist/index.html ]; then
   echo "[engine] packages/*/dist 已存在，跳过构建"
+elif [ -L node_modules ] && [ "$(cd node_modules 2>/dev/null && pwd -P)" != "$(pwd -P)/node_modules" ]; then
+  # 1826 号：与其他检出共享 node_modules 的检出（如 scripts/dev-worktree.mjs 供给的
+  # 工作树——根 node_modules 软链主树）绝不能 pnpm install：它会把**主树**的 pnpm
+  # 状态按本检出路径重写（.modules.yaml 的 virtualStoreDir 指向本检出；删本检出后
+  # 主树提示从头重装、包级软链悬空）。1822 号追记与 1826 号各中招一次。
+  echo "FAIL: 本检出的 node_modules 是指向仓库外的软链（与其他检出共享）——此处禁止 pnpm install"
+  echo "      修复：在主树执行 pnpm build 后重试（产物齐备即走跳过分支），"
+  echo "            或重新执行 node scripts/dev-worktree.mjs <name>（预构建含 cli）；"
+  echo "            独立检出需要自己的依赖时，在检出内离线自建 node_modules，不要整目录软链"
+  exit 1
 else
   echo "[engine] 安装依赖 + 构建 inkos ..."
   pnpm install --frozen-lockfile

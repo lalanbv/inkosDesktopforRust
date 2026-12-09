@@ -10038,3 +10038,171 @@ async fn hook_expected_payoff_chapter_duel() {
         "1819 R119 伏笔预计回收章号对跑：两腿 promises 响应逐键全等（结构化章号透传/台账 15 列补齐/overdue 置顶排序/已回收照常透传）+ 1821 F7 quality-trend 轴（结构化优先紧迫度/台账 ch9 补齐/延后排除/Rust 正典派生清偿 808 遗留空壳不对称）两腿逐键全等"
     );
 }
+
+/// R107/1826 号：实体卡读面对跑——GET codex 两腿走同一规则（文件卡 + 名册派生卡
+/// 合并、`firstChapter` 自名册 registeredAt 补缺）。修前 Rust 腿只回文件卡（TS 377 号
+/// 的名册派生合并在 Rust 腿缺席——默认引擎上名册确认后实体卡面板恒空），TS 腿遇
+/// 文件里的 null 元素直接 500（`card.name` 取值崩溃）。夹具在两棵树同源播种（迁移
+/// 到 works 布局）；响应面用字面期望钉死（防「两腿同错」回声室假绿——1671 号夹具
+/// 纪律：对跑还要独立字面断言）。
+#[tokio::test]
+async fn codex_read_face_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture_book(&root, &[]);
+    write_fixture_llm(&root, &llm);
+
+    let story = root.join("books").join("b1").join("story");
+    std::fs::create_dir_all(&story).unwrap();
+    std::fs::write(
+        story.join("entity_codex.json"),
+        r#"{"version":1,"cards":[{"id":"card_lin","name":"林动","kind":"person","summary":"主角。","facts":["佩祖符"],"relationships":[{"target":"应默存","note":"授业恩师","kind":"superior"},{"target":"林琅天","note":"","kind":"enemy"},{"target":"林小龙"}]},{"name":"应默存","kind":"person","summary":"","facts":[],"relationships":[],"firstChapter":7},{"name":"林琅天","kind":"person","summary":"","facts":[],"relationships":[],"firstChapter":null},{"id":"card_orphan"},null]}"#,
+    )
+    .unwrap();
+    std::fs::write(story.join("entity_roster.md"), CODEX_ROSTER).unwrap();
+    migrate_fixture_to_works(&root);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+    let client = loopback_client();
+    let path = "/api/v1/books/b1/codex";
+
+    let (rust_status, rust_body, ts_status, ts_body) =
+        duel_pair(&client, &rust, &ts, reqwest::Method::GET, path, None).await;
+    assert_eq!(rust_status, 200, "rust: {rust_body}");
+    assert_eq!(ts_status, 200, "ts: {ts_body}");
+    assert_eq!(
+        rust_body, ts_body,
+        "GET codex 两腿读面不等价（文件卡 + 名册派生卡 + firstChapter 补缺须同一规则）"
+    );
+    let raw_relationships = json!([
+        { "target": "应默存", "note": "授业恩师", "kind": "superior" },
+        { "target": "林琅天", "note": "", "kind": "enemy" },
+        { "target": "林小龙" }
+    ]);
+    for (leg, body) in [("rust", &rust_body), ("ts", &ts_body)] {
+        let cards = body["cards"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{leg} cards 应为数组：{body}"));
+        let names: Vec<String> = cards
+            .iter()
+            .map(|card| card["name"].as_str().unwrap_or("<无名>").to_string())
+            .collect();
+        // 文件卡原样在前（含无 name 的对象与 null 元素），名册派生卡按 name 码点序
+        // 在后；文件卡里已有的名字不重复派生。
+        assert_eq!(
+            names,
+            [
+                "林动",
+                "应默存",
+                "林琅天",
+                "<无名>",
+                "<无名>",
+                "林啸",
+                "青阳镇"
+            ],
+            "{leg} 卡片次序/遮蔽不符"
+        );
+        assert_eq!(
+            cards[0]["firstChapter"], 3,
+            "{leg} 文件卡缺 firstChapter 须自名册补缺：{}",
+            cards[0]
+        );
+        assert_eq!(
+            cards[0]["relationships"], raw_relationships,
+            "{leg} 关系字段原样透传（含闭集外 kind 与缺 note 的条目——容差在消费面）：{}",
+            cards[0]
+        );
+        assert_eq!(
+            cards[1]["firstChapter"], 7,
+            "{leg} 作者写了的 firstChapter 不得覆盖"
+        );
+        assert_eq!(
+            cards[2]["firstChapter"], 6,
+            "{leg} firstChapter 为 null 视同缺省"
+        );
+        assert_eq!(
+            cards[3],
+            json!({ "id": "card_orphan" }),
+            "{leg} 无 name 的元素原样透传"
+        );
+        assert!(
+            cards[4].is_null(),
+            "{leg} null 元素原样透传（修前 TS 腿在此 500）"
+        );
+        assert_eq!(
+            cards[5],
+            json!({ "name": "林啸", "aliases": [], "kind": "person", "summary": "", "facts": [], "relationships": [] }),
+            "{leg} registeredAt 0 = 未知，不落 firstChapter"
+        );
+        assert_eq!(
+            cards[6],
+            json!({ "name": "青阳镇", "aliases": [], "kind": "place", "summary": "", "facts": [], "relationships": [], "firstChapter": 2 }),
+            "{leg} 派生卡 firstChapter = 名册 registeredAt"
+        );
+    }
+
+    // PUT 两腿共用同一夹具根：同一请求体各打一次（幂等），再读回——写面原样透传 +
+    // 读面同一规则 → 两腿逐键全等。
+    let put_body = r#"{"cards":[{"name":"林动","kind":"person","summary":"改。","facts":[],"relationships":[{"target":"应默存","note":"授业恩师","kind":"superior"},{"target":"绫清竹","note":"","kind":"ROMANTIC"},{"target":"林小龙"}]}]}"#;
+    for base in [rust.as_str(), ts.base.as_str()] {
+        let (status, body) =
+            send_json(&client, base, reqwest::Method::PUT, path, Some(put_body)).await;
+        assert_eq!(status, 200, "PUT codex [{base}]: {body}");
+        assert_eq!(body["ok"], true, "PUT codex [{base}]: {body}");
+    }
+    let (rust_status, rust_body, ts_status, ts_body) =
+        duel_pair(&client, &rust, &ts, reqwest::Method::GET, path, None).await;
+    assert_eq!(rust_status, 200, "rust: {rust_body}");
+    assert_eq!(ts_status, 200, "ts: {ts_body}");
+    assert_eq!(rust_body, ts_body, "PUT 后两腿读面不等价");
+    for (leg, body) in [("rust", &rust_body), ("ts", &ts_body)] {
+        let cards = body["cards"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{leg} cards 应为数组：{body}"));
+        let names: Vec<&str> = cards
+            .iter()
+            .filter_map(|card| card["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            // 文件卡在前；其余四个名册实体派生，按 name 码点序
+            // （应 5E94 < 林 6797；啸 5578 < 琅 7405；青 9752）。
+            ["林动", "应默存", "林啸", "林琅天", "青阳镇"],
+            "{leg} PUT 后读面次序"
+        );
+        assert_eq!(
+            cards[0]["relationships"],
+            json!([
+                { "target": "应默存", "note": "授业恩师", "kind": "superior" },
+                { "target": "绫清竹", "note": "", "kind": "ROMANTIC" },
+                { "target": "林小龙" }
+            ]),
+            "{leg} 写面原样透传"
+        );
+        assert_eq!(cards[0]["firstChapter"], 3, "{leg} PUT 后仍自名册补缺");
+    }
+
+    for bad in [r#"{}"#, r#"{"cards":"不是数组"}"#] {
+        let (rust_status, rust_body, ts_status, ts_body) =
+            duel_pair(&client, &rust, &ts, reqwest::Method::PUT, path, Some(bad)).await;
+        assert_eq!(rust_status, 400, "rust PUT {bad}: {rust_body}");
+        assert_eq!(ts_status, 400, "ts PUT {bad}: {ts_body}");
+        assert_eq!(rust_body, ts_body, "PUT {bad} 错误体两腿分歧");
+        assert_eq!(rust_body, json!({ "error": "cards array required" }));
+    }
+
+    eprintln!(
+        "1826 R107 实体卡读面对跑：GET codex 两腿逐键全等（文件卡原样 + 名册派生卡遮蔽合并 + firstChapter 自名册 registeredAt 补缺/不覆盖；null 与无 name 元素透传）、PUT 后读面两腿全等、PUT 400 错误体两腿全等"
+    );
+}
+
+/// `codex_read_face_duel` 的名册夹具：三个实体已有文件卡（其中林琅天 registeredAt 6、
+/// firstChapter 为 null），林啸 registeredAt 0（未知），青阳镇只有名册（派生卡）。
+const CODEX_ROSTER: &str = "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 林动\n- aliases: 武祖\n- kind: person\n- registeredAt: 3\n\n## entity-2\n- name: 应默存\n- aliases: \n- kind: person\n- registeredAt: 3\n\n## entity-3\n- name: 林琅天\n- aliases: \n- kind: person\n- registeredAt: 6\n\n## entity-4\n- name: 青阳镇\n- aliases: \n- kind: place\n- registeredAt: 2\n\n## entity-5\n- name: 林啸\n- aliases: \n- kind: person\n- registeredAt: 0\n";

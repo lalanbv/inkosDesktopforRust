@@ -7768,6 +7768,10 @@ pub async fn put_series_id(
 }
 
 /// R10/376 号：实体卡存储（story/entity_codex.json；GET/PUT 全量）。
+/// R107/1826 号：GET 走读面单源 `merge_codex_view`——与 TS 腿同一规则（文件卡 +
+/// 名册派生卡合并、`firstChapter` 自名册 registeredAt 补缺，磁盘零写入）。此前只回
+/// 文件卡：名册派生合并（TS 377 号）在 Rust 腿缺席，默认引擎上名册确认后实体卡
+/// 面板恒空。
 pub async fn get_codex(
     State(runtime): State<BooksRuntime>,
     Path(book_id): Path<String>,
@@ -7778,23 +7782,25 @@ pub async fn get_codex(
             Json(json!({ "error": "Invalid book id" })),
         );
     }
-    let raw = tokio::fs::read_to_string(
-        runtime
-            .state
-            .project_root()
-            .join("books")
-            .join(&book_id)
-            .join("story")
-            .join("entity_codex.json"),
-    )
-    .await
-    .unwrap_or_default();
+    let story_dir = runtime
+        .state
+        .project_root()
+        .join("books")
+        .join(&book_id)
+        .join("story");
+    let raw = tokio::fs::read_to_string(story_dir.join("entity_codex.json"))
+        .await
+        .unwrap_or_default();
+    let roster_markdown = tokio::fs::read_to_string(story_dir.join("entity_roster.md"))
+        .await
+        .unwrap_or_default();
     let parsed: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
     let cards = parsed
         .get("cards")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let cards = crate::utils::entity_codex::merge_codex_view(cards, &roster_markdown);
     (StatusCode::OK, Json(json!({ "cards": cards })))
 }
 

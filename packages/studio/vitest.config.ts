@@ -48,6 +48,8 @@ export default defineConfig({
       "@actalk/inkos-core/utils/writing-goal": resolve(__dirname, "../core/src/utils/writing-goal.ts"),
       // R52/1656 号：utils/entity-highlight subpath（实体命中集扫描，编辑器 overlay 消费）
       "@actalk/inkos-core/utils/entity-highlight": resolve(__dirname, "../core/src/utils/entity-highlight.ts"),
+      // R107/1826 号：utils/entity-codex subpath（关系立场闭集、图谱度量层；依赖链零 node:*，浏览器安全）
+      "@actalk/inkos-core/utils/entity-codex": resolve(__dirname, "../core/src/utils/entity-codex.ts"),
       // R53/1657 号：utils/text-diff subpath（章版本比较 diff，历史面消费）
       "@actalk/inkos-core/utils/text-diff": resolve(__dirname, "../core/src/utils/text-diff.ts"),
       // R82/1750 号：utils/text-encoding subpath（编码自动探测与解码，ImportManager 文件导入消费）

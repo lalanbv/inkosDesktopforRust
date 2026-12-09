@@ -465,6 +465,42 @@ BENCH_GATE_LOAD_WAIT_MS=0       # bench 负载超阈时不等待、直接照跑�
 
 **红报里的「残留 N 个后代进程，已回收」**：某步正常退出后仍有它拉起的进程活着（生命周期缺陷）。门禁已代为回收并逐个点名——应修该测试 / 套件的根因（退出前关掉自己拉起的服务），而不是依赖门禁兜底。
 
+### 工作树里工具链起不来 / 共享依赖的检出禁 `pnpm install`（1826 号）
+
+**症状**（三种，先分清是哪一种）：
+
+1. 在 git worktree 里 `tsc` / `vitest` / `tsx` 报 `command not found`，或 `Cannot find module …/.pnpm/…`。
+2. src-tauri crate 在 worktree 里 `cargo build` / `clippy` / `test` 于 build.rs 倒在 `resource path engine-rust doesn't exist`。
+3. **主仓** `pnpm install` 提示 node_modules 将被删除并从头重装（输出里有 `Recreating <主仓>/node_modules`）。
+
+**归因**：
+
+| 情形 | 判别 | 处置 |
+| --- | --- | --- |
+| 主仓悬空 | `find -L packages/<pkg>/node_modules -maxdepth 2 -type l` 数出悬空软链——通常是刚删掉某个 worktree / 检出 | 只对悬空链重建相对链（零安装，所需包都还在主仓 `node_modules/.pnpm`） |
+| 供给缺口 | `node scripts/dev-worktree.mjs <name> --plan` 的步骤里缺对应项 | 重跑 `node scripts/dev-worktree.mjs <name>`（1826 号起五处缺口已修：包级 `.bin`、非 core 的 workspace 包链、`src-tauri/engine-rust` 快照、预构建含 cli、供给台账已忽略） |
+| 自己的改动 | 以上都不是 | 按常规排查 |
+
+**为什么第 3 种最危险**：worktree 的 `node_modules` 若是软链到主仓的，worktree 里的**任何** pnpm 写操作都落在主仓上。触发的不一定是人——`pnpm cargo:ignored-sweep` 的前置组装 `scripts/desktop-package-engine.sh` 在 `packages/cli/dist/index.js` 缺失时会自己「安装依赖 + 构建」。
+
+**现状**（1826 号）：组装脚本加了硬闸——检出的 `node_modules` 是指向仓库外的软链时直接退出、不安装，并打印修法：
+
+```
+FAIL: 本检出的 node_modules 是指向仓库外的软链（与其他检出共享）——此处禁止 pnpm install
+      修复：在主树执行 pnpm build 后重试（产物齐备即走跳过分支），
+            或重新执行 node scripts/dev-worktree.mjs <name>（预构建含 cli）；
+            独立检出需要自己的依赖时，在检出内离线自建 node_modules，不要整目录软链
+```
+
+**跑完会调用组装脚本的门禁后顺手核一眼**：
+
+```bash
+grep -n '^virtualStoreDir:' node_modules/.modules.yaml                 # 应为 virtualStoreDir: .pnpm
+pnpm install --offline --frozen-lockfile --lockfile-only </dev/null    # 应秒过，且不出现 Recreating
+```
+
+被改了就把那一行改回 `.pnpm`。独立检出（要单独取证的）需要自己的依赖时，在检出内 `pnpm install --offline` 自建，不要整目录软链主仓的 `node_modules`。
+
 ### 内存占用过高
 
 1. **重启应用**（释放 webview 与引擎缓存）。

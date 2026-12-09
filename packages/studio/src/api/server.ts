@@ -8021,24 +8021,22 @@ function yamlScalar(value: unknown): string {
     const id = c.req.param("id");
     if (!isSafeBookId(id)) return c.json({ error: "Invalid book id" }, 400);
     // R10/377 号：名册确认自动派生——文件缺失的实体从名册同源派生合并
-    // （文件卡优先，seeded 标注是否含派生卡）。
+    // （文件卡优先）。R107/1826 号：合并规则收进 core.mergeCodexView 单源
+    // （Rust get_codex 走同一规则的镜像——此前 Rust 腿只回文件卡，默认引擎上
+    // 名册确认后面板恒空），并自名册 registeredAt 补 firstChapter（图谱按
+    // 登记章过滤的数据源；只补缺、不落盘）。
     const core = await import("@actalk/inkos-core");
     const storyDir = join(state.bookDir(id), "story");
-    let fileCards: import("@actalk/inkos-core").EntityCodexCard[] = [];
+    let fileCards: unknown[] = [];
     try {
-      const parsed = JSON.parse(await readFile(join(storyDir, "entity_codex.json"), "utf-8"));
+      const parsed = JSON.parse(await readFile(join(storyDir, "entity_codex.json"), "utf-8")) as { cards?: unknown };
       if (Array.isArray(parsed.cards)) fileCards = parsed.cards;
     } catch {
       fileCards = [];
     }
-    const known = new Set(fileCards.map((card) => card.name));
-    const derived = core.deriveCodexCards(
-      core.parseEntityRoster(
-        await readFile(join(storyDir, "entity_roster.md"), "utf-8").catch(() => ""),
-      ),
-    ).filter((card) => !known.has(card.name));
+    const rosterMarkdown = await readFile(join(storyDir, "entity_roster.md"), "utf-8").catch(() => "");
     // 487 号：seeded 不入契约（对齐 Rust 形状——前端只读 cards，零消费）。
-    return c.json({ cards: [...fileCards, ...derived] });
+    return c.json({ cards: core.mergeCodexView(fileCards, rosterMarkdown) });
   });
 
   app.put("/api/v1/books/:id/codex", async (c) => {

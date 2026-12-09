@@ -1,13 +1,123 @@
 {
   "meta": {
-    "contract": "R10 实体卡 Codex 化（375 号，三轮 P0）——名册同源派生卡片视图 + 场景命中 + 注入渲染",
+    "contract": "R10 实体卡 Codex 化（375 号，三轮 P0）——名册同源派生卡片视图 + 场景命中 + 注入渲染；R107/1826 号——关系立场闭集、读面单源与人物关系图谱度量层",
     "invariants": [
-      "同源：卡片身份字段（name/aliases/kind）以名册为准；派生时 summary/facts/relationships 置空；派生后按 name 码元序排序",
-      "修订：只允许编辑 summary/facts/relationships；summary ≤300 码元；facts ≤10×200；relationships ≤10、note ≤200",
-      "命中：name+aliases 合并计数（重叠按 term 长度步进）；0 命中不返回；命中数降序→name 码元序稳定",
-      "渲染：无命中 undefined；每卡 name(别名) + summary(>400 截断加 …) + 正典事实 + 关系；zh/en 双语"
+      "同源：卡片身份字段（name/aliases/kind）以名册为准；派生时 summary/facts/relationships 置空；派生后按 name 码点序排序（Rust &str 字节序恒等）；派生卡 firstChapter = 名册 registeredAt（≥1 才算已知）",
+      "修订：只允许编辑 summary/facts/relationships；summary ≤300 码元；facts ≤10×200；relationships ≤10、note ≤200；关系立场键随投影携带",
+      "命中：name+aliases 合并计数（重叠按 term 长度步进）；0 命中不返回；命中数降序→name 码点序稳定（与 Rust 字节序恒等，不用 `<`）",
+      "渲染：无命中 undefined；每卡 name(别名) + summary(>400 截断加 …) + 正典事实 + 关系；zh/en 双语；关系带立场时追加 zh（敌对）/ en (Hostile) 后缀，未标注时逐字节不变",
+      "立场：kind 闭集 6 类（kin/ally/hostile/romantic/superior/subordinate），id 精确匹配（trim + 小写化），闭集外/非字符串 → 未标注（键不出现在投影面）；语义 = 对方相对本卡人物",
+      "关系读取（消费面）：非对象/缺字符串 target 的条目跳过（纯空白 target 保留——空白对方只在图谱层跳过）；note 缺/非串补空串；kind 闭集外摘除——只丢坏条目/坏字段，不丢整卡；唯一的卡级边界是卡名：name 非字符串或空串的卡整卡跳过",
+      "读面单源：文件卡原样在前 + 名册派生卡在后（同 name 派生卡被遮蔽）；文件卡缺 firstChapter（无键或 null）时自名册 registeredAt（≥1）补缺，作者写了的值不覆盖；非对象/无字符串 name 的元素原样透传",
+      "图谱：派生投影——节点 = 通过登记章过滤的卡 + 保留下来的边的两端；边 = 卡的主人 → 对方（对方先按卡名、再按别名精确解析）；节点按 name 码点序、边按 from 码点序（同一主人内保持书写顺序）；matrix[i][j] = 节点 i → 节点 j 的边数；登记章晚于查看章的卡连同其关系整体不出现，被指向的对方不受此限"
     ]
   },
+  "kind": [
+    {
+      "name": "id-kin",
+      "raw": "kin",
+      "expected": "kin"
+    },
+    {
+      "name": "id-ally",
+      "raw": "ally",
+      "expected": "ally"
+    },
+    {
+      "name": "id-hostile",
+      "raw": "hostile",
+      "expected": "hostile"
+    },
+    {
+      "name": "id-romantic",
+      "raw": "romantic",
+      "expected": "romantic"
+    },
+    {
+      "name": "id-superior",
+      "raw": "superior",
+      "expected": "superior"
+    },
+    {
+      "name": "id-subordinate",
+      "raw": "subordinate",
+      "expected": "subordinate"
+    },
+    {
+      "name": "trim-and-case",
+      "raw": "  Hostile ",
+      "expected": "hostile"
+    },
+    {
+      "name": "upper",
+      "raw": "SUPERIOR",
+      "expected": "superior"
+    },
+    {
+      "name": "out-of-set-en",
+      "raw": "enemy",
+      "expected": null
+    },
+    {
+      "name": "label-is-not-id",
+      "raw": "敌对",
+      "expected": null
+    },
+    {
+      "name": "empty",
+      "raw": "",
+      "expected": null
+    },
+    {
+      "name": "null",
+      "raw": null,
+      "expected": null
+    },
+    {
+      "name": "number",
+      "raw": 42,
+      "expected": null
+    },
+    {
+      "name": "array",
+      "raw": [
+        "kin"
+      ],
+      "expected": null
+    }
+  ],
+  "kindLabels": [
+    {
+      "id": "kin",
+      "zh": "亲族",
+      "en": "Kin"
+    },
+    {
+      "id": "ally",
+      "zh": "同盟",
+      "en": "Ally"
+    },
+    {
+      "id": "hostile",
+      "zh": "敌对",
+      "en": "Hostile"
+    },
+    {
+      "id": "romantic",
+      "zh": "情缘",
+      "en": "Romantic"
+    },
+    {
+      "id": "superior",
+      "zh": "师长",
+      "en": "Superior"
+    },
+    {
+      "id": "subordinate",
+      "zh": "属从",
+      "en": "Subordinate"
+    }
+  ],
   "derive": [
     {
       "name": "roster maps to sorted empty cards",
@@ -38,7 +148,8 @@
           "kind": "person",
           "summary": "",
           "facts": [],
-          "relationships": []
+          "relationships": [],
+          "firstChapter": 1
         },
         {
           "name": "青镇",
@@ -46,7 +157,98 @@
           "kind": "place",
           "summary": "",
           "facts": [],
+          "relationships": [],
+          "firstChapter": 3
+        }
+      ]
+    },
+    {
+      "name": "registered chapter maps to firstChapter; names sort in code point order",
+      "roster": [
+        {
+          "id": "entity-1",
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "registeredAt": 3
+        },
+        {
+          "id": "entity-2",
+          "name": "应默存",
+          "aliases": [],
+          "kind": "person",
+          "registeredAt": 0
+        },
+        {
+          "id": "entity-3",
+          "name": "😀灵物",
+          "aliases": [],
+          "kind": "item",
+          "registeredAt": 12
+        },
+        {
+          "id": "entity-4",
+          "name": "！符",
+          "aliases": [],
+          "kind": "item",
+          "registeredAt": 1
+        },
+        {
+          "id": "entity-5",
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "registeredAt": 2
+        }
+      ],
+      "expected": [
+        {
+          "name": "应默存",
+          "aliases": [],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
           "relationships": []
+        },
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 3
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 2
+        },
+        {
+          "name": "！符",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 1
+        },
+        {
+          "name": "😀灵物",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 12
         }
       ]
     }
@@ -94,6 +296,105 @@
           {
             "target": "老陈",
             "note": "看门人，知情人"
+          }
+        ]
+      }
+    },
+    {
+      "name": "relationship kind is carried; out-of-set kind is dropped",
+      "base": {
+        "name": "林动",
+        "aliases": [],
+        "kind": "person",
+        "summary": "",
+        "facts": [],
+        "relationships": [
+          {
+            "target": "青阳镇",
+            "note": "出身地",
+            "kind": "kin"
+          }
+        ]
+      },
+      "revision": {
+        "relationships": [
+          {
+            "target": "绫清竹",
+            "note": "青梅竹马",
+            "kind": "ROMANTIC"
+          },
+          {
+            "target": "林琅天",
+            "note": "夺妻之恨",
+            "kind": "enemy"
+          },
+          {
+            "target": "林啸",
+            "note": "父子"
+          }
+        ]
+      },
+      "expected": {
+        "name": "林动",
+        "aliases": [],
+        "kind": "person",
+        "summary": "",
+        "facts": [],
+        "relationships": [
+          {
+            "target": "绫清竹",
+            "note": "青梅竹马",
+            "kind": "romantic"
+          },
+          {
+            "target": "林琅天",
+            "note": "夺妻之恨"
+          },
+          {
+            "target": "林啸",
+            "note": "父子"
+          }
+        ]
+      }
+    },
+    {
+      "name": "revision without relationships keeps base ones with their kind",
+      "base": {
+        "name": "林动",
+        "aliases": [],
+        "kind": "person",
+        "summary": "",
+        "facts": [],
+        "relationships": [
+          {
+            "target": "应默存",
+            "note": "授业恩师",
+            "kind": "superior"
+          },
+          {
+            "target": "林琅天",
+            "note": "夺妻之恨"
+          }
+        ]
+      },
+      "revision": {
+        "summary": "主角。"
+      },
+      "expected": {
+        "name": "林动",
+        "aliases": [],
+        "kind": "person",
+        "summary": "主角。",
+        "facts": [],
+        "relationships": [
+          {
+            "target": "应默存",
+            "note": "授业恩师",
+            "kind": "superior"
+          },
+          {
+            "target": "林琅天",
+            "note": "夺妻之恨"
           }
         ]
       }
@@ -150,6 +451,46 @@
         }
       ],
       "expected": []
+    },
+    {
+      "name": "hit ties break in code point order, not UTF-16 code unit order",
+      "text": "😀灵物与！符同现于一处。",
+      "cards": [
+        {
+          "name": "😀灵物",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "！符",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "祖符石",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        }
+      ],
+      "expected": [
+        {
+          "name": "！符",
+          "hits": 1
+        },
+        {
+          "name": "😀灵物",
+          "hits": 1
+        }
+      ]
     }
   ],
   "render": [
@@ -185,6 +526,2188 @@
       "language": "zh",
       "matches": [],
       "expected": null
+    },
+    {
+      "name": "zh relationship lines carry stance label",
+      "language": "zh",
+      "matches": [
+        {
+          "card": {
+            "name": "林动",
+            "aliases": [
+              "武祖"
+            ],
+            "kind": "person",
+            "summary": "主角，修炼天才。",
+            "facts": [
+              "曾在青阳镇外门试炼"
+            ],
+            "relationships": [
+              {
+                "target": "应默存",
+                "note": "授业恩师",
+                "kind": "superior"
+              },
+              {
+                "target": "林琅天",
+                "note": "夺妻之恨",
+                "kind": "hostile"
+              },
+              {
+                "target": "林啸",
+                "note": "父子",
+                "kind": "kin"
+              },
+              {
+                "target": "青阳镇",
+                "note": "出身地"
+              }
+            ]
+          },
+          "hits": 3
+        }
+      ],
+      "expected": "## 实体卡（本场出场——遵循正典事实）\n### 林动（武祖）\n主角，修炼天才。\n正典事实：\n- 曾在青阳镇外门试炼\n关系：\n- 应默存（师长）: 授业恩师\n- 林琅天（敌对）: 夺妻之恨\n- 林啸（亲族）: 父子\n- 青阳镇: 出身地"
+    },
+    {
+      "name": "en relationship lines carry stance label",
+      "language": "en",
+      "matches": [
+        {
+          "card": {
+            "name": "林动",
+            "aliases": [
+              "武祖"
+            ],
+            "kind": "person",
+            "summary": "主角，修炼天才。",
+            "facts": [
+              "曾在青阳镇外门试炼"
+            ],
+            "relationships": [
+              {
+                "target": "应默存",
+                "note": "授业恩师",
+                "kind": "superior"
+              },
+              {
+                "target": "林琅天",
+                "note": "夺妻之恨",
+                "kind": "hostile"
+              },
+              {
+                "target": "林啸",
+                "note": "父子",
+                "kind": "kin"
+              },
+              {
+                "target": "青阳镇",
+                "note": "出身地"
+              }
+            ]
+          },
+          "hits": 3
+        }
+      ],
+      "expected": "## Entity cards (scene cast — follow canon facts)\n### 林动（武祖）\n主角，修炼天才。\nCanon facts:\n- 曾在青阳镇外门试炼\nRelationships:\n- 应默存 (Superior): 授业恩师\n- 林琅天 (Hostile): 夺妻之恨\n- 林啸 (Kin): 父子\n- 青阳镇: 出身地"
+    }
+  ],
+  "relationshipRead": [
+    {
+      "name": "per-entry tolerance keeps the card",
+      "cards": [
+        {
+          "name": "林动",
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "林琅天",
+              "kind": "enemy"
+            },
+            {
+              "target": "林小龙"
+            },
+            {
+              "target": "  "
+            },
+            {
+              "note": "没有对方"
+            },
+            "不是对象",
+            {
+              "target": 42,
+              "note": "target 非字符串"
+            },
+            {
+              "target": "绫清竹",
+              "note": 7,
+              "kind": "ROMANTIC"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            }
+          ]
+        },
+        {
+          "name": "无关系卡"
+        },
+        {
+          "name": "坏关系形态",
+          "relationships": "坏形态"
+        },
+        {
+          "name": "",
+          "relationships": [
+            {
+              "target": "无名卡"
+            }
+          ]
+        },
+        null,
+        "str",
+        {
+          "relationships": [
+            {
+              "target": "没有名字的卡"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "name": "林动",
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "林琅天",
+              "note": ""
+            },
+            {
+              "target": "林小龙",
+              "note": ""
+            },
+            {
+              "target": "  ",
+              "note": ""
+            },
+            {
+              "target": "绫清竹",
+              "note": "",
+              "kind": "romantic"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            }
+          ]
+        },
+        {
+          "name": "无关系卡",
+          "relationships": []
+        },
+        {
+          "name": "坏关系形态",
+          "relationships": []
+        }
+      ]
+    }
+  ],
+  "merge": [
+    {
+      "name": "file cards shadow derived ones; firstChapter filled from roster only when absent",
+      "fileCards": [
+        {
+          "id": "card_lin",
+          "name": "林动",
+          "kind": "person",
+          "summary": "主角。",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "林琅天",
+              "note": ""
+            }
+          ]
+        },
+        {
+          "name": "应默存",
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 7
+        },
+        {
+          "name": "林琅天",
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": null
+        },
+        {
+          "id": "card_orphan"
+        },
+        null,
+        "str"
+      ],
+      "roster": "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 林动\n- aliases: 武祖\n- kind: person\n- registeredAt: 3\n\n## entity-2\n- name: 应默存\n- aliases: \n- kind: person\n- registeredAt: 3\n\n## entity-3\n- name: 林琅天\n- aliases: \n- kind: person\n- registeredAt: 6\n\n## entity-4\n- name: 青阳镇\n- aliases: \n- kind: location\n- registeredAt: 2\n\n## entity-5\n- name: 林啸\n- aliases: \n- kind: person\n- registeredAt: 0\n",
+      "expected": [
+        {
+          "id": "card_lin",
+          "name": "林动",
+          "kind": "person",
+          "summary": "主角。",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "林琅天",
+              "note": ""
+            }
+          ],
+          "firstChapter": 3
+        },
+        {
+          "name": "应默存",
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 7
+        },
+        {
+          "name": "林琅天",
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 6
+        },
+        {
+          "id": "card_orphan"
+        },
+        null,
+        "str",
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "other",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 2
+        }
+      ]
+    },
+    {
+      "name": "no roster leaves file cards untouched",
+      "fileCards": [
+        {
+          "name": "林动",
+          "relationships": []
+        }
+      ],
+      "roster": "",
+      "expected": [
+        {
+          "name": "林动",
+          "relationships": []
+        }
+      ]
+    },
+    {
+      "name": "no file cards yields every roster entity derived",
+      "fileCards": [],
+      "roster": "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 林动\n- aliases: 武祖\n- kind: person\n- registeredAt: 3\n\n## entity-2\n- name: 应默存\n- aliases: \n- kind: person\n- registeredAt: 3\n\n## entity-3\n- name: 林琅天\n- aliases: \n- kind: person\n- registeredAt: 6\n\n## entity-4\n- name: 青阳镇\n- aliases: \n- kind: location\n- registeredAt: 2\n\n## entity-5\n- name: 林啸\n- aliases: \n- kind: person\n- registeredAt: 0\n",
+      "expected": [
+        {
+          "name": "应默存",
+          "aliases": [],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 3
+        },
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 3
+        },
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "林琅天",
+          "aliases": [],
+          "kind": "person",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 6
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "other",
+          "summary": "",
+          "facts": [],
+          "relationships": [],
+          "firstChapter": 2
+        }
+      ]
+    }
+  ],
+  "graph": [
+    {
+      "name": "all chapters",
+      "cards": [
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "武祖",
+              "note": "同源之身",
+              "kind": "kin"
+            },
+            {
+              "target": "林琅天",
+              "note": "夺妻之恨",
+              "kind": "enemy"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            },
+            {
+              "target": "  "
+            },
+            "不是对象",
+            {
+              "target": "绫清竹",
+              "note": 7,
+              "kind": "ROMANTIC"
+            }
+          ]
+        },
+        {
+          "name": "应默存",
+          "aliases": [
+            "岩大师"
+          ],
+          "kind": "person",
+          "firstChapter": 2,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "座下弟子",
+              "kind": "subordinate"
+            },
+            {
+              "target": "绫清竹",
+              "note": "故人之女"
+            }
+          ]
+        },
+        {
+          "name": "林琅天",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 5,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "岩大师",
+              "note": "挑战其弟子",
+              "kind": "hostile"
+            },
+            {
+              "target": "林动",
+              "note": "宿敌",
+              "kind": "hostile"
+            },
+            {
+              "target": "神秘老者",
+              "note": "传功之人"
+            }
+          ]
+        },
+        {
+          "name": "绫清竹",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 4,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "firstChapter": 2.5,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "父子",
+              "kind": "kin"
+            }
+          ]
+        },
+        {
+          "name": "武动乾坤殿",
+          "aliases": [],
+          "kind": "faction",
+          "firstChapter": 9,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "收纳",
+              "kind": "ally"
+            }
+          ]
+        },
+        {
+          "kind": "person"
+        }
+      ],
+      "chapter": null,
+      "expected": {
+        "chapter": null,
+        "nodes": [
+          {
+            "name": "应默存",
+            "entityKind": "person",
+            "firstChapter": 2,
+            "resolved": true,
+            "outDegree": 2,
+            "inDegree": 2
+          },
+          {
+            "name": "林动",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 5,
+            "inDegree": 5
+          },
+          {
+            "name": "林啸",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "林琅天",
+            "entityKind": "person",
+            "firstChapter": 5,
+            "resolved": true,
+            "outDegree": 3,
+            "inDegree": 1
+          },
+          {
+            "name": "武动乾坤殿",
+            "entityKind": "faction",
+            "firstChapter": 9,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "神秘老者",
+            "entityKind": "other",
+            "resolved": false,
+            "outDegree": 0,
+            "inDegree": 1
+          },
+          {
+            "name": "绫清竹",
+            "entityKind": "person",
+            "firstChapter": 4,
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 2
+          },
+          {
+            "name": "青阳镇",
+            "entityKind": "place",
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 1
+          }
+        ],
+        "edges": [
+          {
+            "from": "应默存",
+            "to": "林动",
+            "target": "林动",
+            "note": "座下弟子",
+            "kind": "subordinate",
+            "resolved": true
+          },
+          {
+            "from": "应默存",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "故人之女",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "应默存",
+            "target": "应默存",
+            "note": "授业恩师",
+            "kind": "superior",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林动",
+            "target": "武祖",
+            "note": "同源之身",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林琅天",
+            "target": "林琅天",
+            "note": "夺妻之恨",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "青阳镇",
+            "target": "青阳镇",
+            "note": "出身地",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "",
+            "kind": "romantic",
+            "resolved": true
+          },
+          {
+            "from": "林啸",
+            "to": "林动",
+            "target": "林动",
+            "note": "父子",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "应默存",
+            "target": "岩大师",
+            "note": "挑战其弟子",
+            "kind": "hostile",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "林动",
+            "target": "林动",
+            "note": "宿敌",
+            "kind": "hostile",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "神秘老者",
+            "target": "神秘老者",
+            "note": "传功之人",
+            "resolved": false
+          },
+          {
+            "from": "武动乾坤殿",
+            "to": "林动",
+            "target": "林动",
+            "note": "收纳",
+            "kind": "ally",
+            "resolved": true
+          }
+        ],
+        "matrix": [
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            1,
+            0,
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "registered by chapter 4 hides later cards with their relationships",
+      "cards": [
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "武祖",
+              "note": "同源之身",
+              "kind": "kin"
+            },
+            {
+              "target": "林琅天",
+              "note": "夺妻之恨",
+              "kind": "enemy"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            },
+            {
+              "target": "  "
+            },
+            "不是对象",
+            {
+              "target": "绫清竹",
+              "note": 7,
+              "kind": "ROMANTIC"
+            }
+          ]
+        },
+        {
+          "name": "应默存",
+          "aliases": [
+            "岩大师"
+          ],
+          "kind": "person",
+          "firstChapter": 2,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "座下弟子",
+              "kind": "subordinate"
+            },
+            {
+              "target": "绫清竹",
+              "note": "故人之女"
+            }
+          ]
+        },
+        {
+          "name": "林琅天",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 5,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "岩大师",
+              "note": "挑战其弟子",
+              "kind": "hostile"
+            },
+            {
+              "target": "林动",
+              "note": "宿敌",
+              "kind": "hostile"
+            },
+            {
+              "target": "神秘老者",
+              "note": "传功之人"
+            }
+          ]
+        },
+        {
+          "name": "绫清竹",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 4,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "firstChapter": 2.5,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "父子",
+              "kind": "kin"
+            }
+          ]
+        },
+        {
+          "name": "武动乾坤殿",
+          "aliases": [],
+          "kind": "faction",
+          "firstChapter": 9,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "收纳",
+              "kind": "ally"
+            }
+          ]
+        },
+        {
+          "kind": "person"
+        }
+      ],
+      "chapter": 4,
+      "expected": {
+        "chapter": 4,
+        "nodes": [
+          {
+            "name": "应默存",
+            "entityKind": "person",
+            "firstChapter": 2,
+            "resolved": true,
+            "outDegree": 2,
+            "inDegree": 1
+          },
+          {
+            "name": "林动",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 5,
+            "inDegree": 3
+          },
+          {
+            "name": "林啸",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "林琅天",
+            "entityKind": "person",
+            "firstChapter": 5,
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 1
+          },
+          {
+            "name": "绫清竹",
+            "entityKind": "person",
+            "firstChapter": 4,
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 2
+          },
+          {
+            "name": "青阳镇",
+            "entityKind": "place",
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 1
+          }
+        ],
+        "edges": [
+          {
+            "from": "应默存",
+            "to": "林动",
+            "target": "林动",
+            "note": "座下弟子",
+            "kind": "subordinate",
+            "resolved": true
+          },
+          {
+            "from": "应默存",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "故人之女",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "应默存",
+            "target": "应默存",
+            "note": "授业恩师",
+            "kind": "superior",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林动",
+            "target": "武祖",
+            "note": "同源之身",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林琅天",
+            "target": "林琅天",
+            "note": "夺妻之恨",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "青阳镇",
+            "target": "青阳镇",
+            "note": "出身地",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "",
+            "kind": "romantic",
+            "resolved": true
+          },
+          {
+            "from": "林啸",
+            "to": "林动",
+            "target": "林动",
+            "note": "父子",
+            "kind": "kin",
+            "resolved": true
+          }
+        ],
+        "matrix": [
+          [
+            0,
+            1,
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            1,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "negative chapter is ignored",
+      "cards": [
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "武祖",
+              "note": "同源之身",
+              "kind": "kin"
+            },
+            {
+              "target": "林琅天",
+              "note": "夺妻之恨",
+              "kind": "enemy"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            },
+            {
+              "target": "  "
+            },
+            "不是对象",
+            {
+              "target": "绫清竹",
+              "note": 7,
+              "kind": "ROMANTIC"
+            }
+          ]
+        },
+        {
+          "name": "应默存",
+          "aliases": [
+            "岩大师"
+          ],
+          "kind": "person",
+          "firstChapter": 2,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "座下弟子",
+              "kind": "subordinate"
+            },
+            {
+              "target": "绫清竹",
+              "note": "故人之女"
+            }
+          ]
+        },
+        {
+          "name": "林琅天",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 5,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "岩大师",
+              "note": "挑战其弟子",
+              "kind": "hostile"
+            },
+            {
+              "target": "林动",
+              "note": "宿敌",
+              "kind": "hostile"
+            },
+            {
+              "target": "神秘老者",
+              "note": "传功之人"
+            }
+          ]
+        },
+        {
+          "name": "绫清竹",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 4,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "firstChapter": 2.5,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "父子",
+              "kind": "kin"
+            }
+          ]
+        },
+        {
+          "name": "武动乾坤殿",
+          "aliases": [],
+          "kind": "faction",
+          "firstChapter": 9,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "收纳",
+              "kind": "ally"
+            }
+          ]
+        },
+        {
+          "kind": "person"
+        }
+      ],
+      "chapter": -1,
+      "expected": {
+        "chapter": null,
+        "nodes": [
+          {
+            "name": "应默存",
+            "entityKind": "person",
+            "firstChapter": 2,
+            "resolved": true,
+            "outDegree": 2,
+            "inDegree": 2
+          },
+          {
+            "name": "林动",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 5,
+            "inDegree": 5
+          },
+          {
+            "name": "林啸",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "林琅天",
+            "entityKind": "person",
+            "firstChapter": 5,
+            "resolved": true,
+            "outDegree": 3,
+            "inDegree": 1
+          },
+          {
+            "name": "武动乾坤殿",
+            "entityKind": "faction",
+            "firstChapter": 9,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "神秘老者",
+            "entityKind": "other",
+            "resolved": false,
+            "outDegree": 0,
+            "inDegree": 1
+          },
+          {
+            "name": "绫清竹",
+            "entityKind": "person",
+            "firstChapter": 4,
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 2
+          },
+          {
+            "name": "青阳镇",
+            "entityKind": "place",
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 1
+          }
+        ],
+        "edges": [
+          {
+            "from": "应默存",
+            "to": "林动",
+            "target": "林动",
+            "note": "座下弟子",
+            "kind": "subordinate",
+            "resolved": true
+          },
+          {
+            "from": "应默存",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "故人之女",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "应默存",
+            "target": "应默存",
+            "note": "授业恩师",
+            "kind": "superior",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林动",
+            "target": "武祖",
+            "note": "同源之身",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林琅天",
+            "target": "林琅天",
+            "note": "夺妻之恨",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "青阳镇",
+            "target": "青阳镇",
+            "note": "出身地",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "",
+            "kind": "romantic",
+            "resolved": true
+          },
+          {
+            "from": "林啸",
+            "to": "林动",
+            "target": "林动",
+            "note": "父子",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "应默存",
+            "target": "岩大师",
+            "note": "挑战其弟子",
+            "kind": "hostile",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "林动",
+            "target": "林动",
+            "note": "宿敌",
+            "kind": "hostile",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "神秘老者",
+            "target": "神秘老者",
+            "note": "传功之人",
+            "resolved": false
+          },
+          {
+            "from": "武动乾坤殿",
+            "to": "林动",
+            "target": "林动",
+            "note": "收纳",
+            "kind": "ally",
+            "resolved": true
+          }
+        ],
+        "matrix": [
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            1,
+            0,
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fractional chapter is ignored",
+      "cards": [
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "武祖",
+              "note": "同源之身",
+              "kind": "kin"
+            },
+            {
+              "target": "林琅天",
+              "note": "夺妻之恨",
+              "kind": "enemy"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            },
+            {
+              "target": "  "
+            },
+            "不是对象",
+            {
+              "target": "绫清竹",
+              "note": 7,
+              "kind": "ROMANTIC"
+            }
+          ]
+        },
+        {
+          "name": "应默存",
+          "aliases": [
+            "岩大师"
+          ],
+          "kind": "person",
+          "firstChapter": 2,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "座下弟子",
+              "kind": "subordinate"
+            },
+            {
+              "target": "绫清竹",
+              "note": "故人之女"
+            }
+          ]
+        },
+        {
+          "name": "林琅天",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 5,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "岩大师",
+              "note": "挑战其弟子",
+              "kind": "hostile"
+            },
+            {
+              "target": "林动",
+              "note": "宿敌",
+              "kind": "hostile"
+            },
+            {
+              "target": "神秘老者",
+              "note": "传功之人"
+            }
+          ]
+        },
+        {
+          "name": "绫清竹",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 4,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "firstChapter": 2.5,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "父子",
+              "kind": "kin"
+            }
+          ]
+        },
+        {
+          "name": "武动乾坤殿",
+          "aliases": [],
+          "kind": "faction",
+          "firstChapter": 9,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "收纳",
+              "kind": "ally"
+            }
+          ]
+        },
+        {
+          "kind": "person"
+        }
+      ],
+      "chapter": 1.5,
+      "expected": {
+        "chapter": null,
+        "nodes": [
+          {
+            "name": "应默存",
+            "entityKind": "person",
+            "firstChapter": 2,
+            "resolved": true,
+            "outDegree": 2,
+            "inDegree": 2
+          },
+          {
+            "name": "林动",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 5,
+            "inDegree": 5
+          },
+          {
+            "name": "林啸",
+            "entityKind": "person",
+            "firstChapter": 1,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "林琅天",
+            "entityKind": "person",
+            "firstChapter": 5,
+            "resolved": true,
+            "outDegree": 3,
+            "inDegree": 1
+          },
+          {
+            "name": "武动乾坤殿",
+            "entityKind": "faction",
+            "firstChapter": 9,
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          },
+          {
+            "name": "神秘老者",
+            "entityKind": "other",
+            "resolved": false,
+            "outDegree": 0,
+            "inDegree": 1
+          },
+          {
+            "name": "绫清竹",
+            "entityKind": "person",
+            "firstChapter": 4,
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 2
+          },
+          {
+            "name": "青阳镇",
+            "entityKind": "place",
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 1
+          }
+        ],
+        "edges": [
+          {
+            "from": "应默存",
+            "to": "林动",
+            "target": "林动",
+            "note": "座下弟子",
+            "kind": "subordinate",
+            "resolved": true
+          },
+          {
+            "from": "应默存",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "故人之女",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "应默存",
+            "target": "应默存",
+            "note": "授业恩师",
+            "kind": "superior",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林动",
+            "target": "武祖",
+            "note": "同源之身",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "林琅天",
+            "target": "林琅天",
+            "note": "夺妻之恨",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "青阳镇",
+            "target": "青阳镇",
+            "note": "出身地",
+            "resolved": true
+          },
+          {
+            "from": "林动",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "",
+            "kind": "romantic",
+            "resolved": true
+          },
+          {
+            "from": "林啸",
+            "to": "林动",
+            "target": "林动",
+            "note": "父子",
+            "kind": "kin",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "应默存",
+            "target": "岩大师",
+            "note": "挑战其弟子",
+            "kind": "hostile",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "林动",
+            "target": "林动",
+            "note": "宿敌",
+            "kind": "hostile",
+            "resolved": true
+          },
+          {
+            "from": "林琅天",
+            "to": "神秘老者",
+            "target": "神秘老者",
+            "note": "传功之人",
+            "resolved": false
+          },
+          {
+            "from": "武动乾坤殿",
+            "to": "林动",
+            "target": "林动",
+            "note": "收纳",
+            "kind": "ally",
+            "resolved": true
+          }
+        ],
+        "matrix": [
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            1,
+            0,
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "registered by chapter 0 keeps only cards without a known chapter",
+      "cards": [
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "应默存",
+              "note": "授业恩师",
+              "kind": "superior"
+            },
+            {
+              "target": "武祖",
+              "note": "同源之身",
+              "kind": "kin"
+            },
+            {
+              "target": "林琅天",
+              "note": "夺妻之恨",
+              "kind": "enemy"
+            },
+            {
+              "target": "青阳镇",
+              "note": "出身地"
+            },
+            {
+              "target": "  "
+            },
+            "不是对象",
+            {
+              "target": "绫清竹",
+              "note": 7,
+              "kind": "ROMANTIC"
+            }
+          ]
+        },
+        {
+          "name": "应默存",
+          "aliases": [
+            "岩大师"
+          ],
+          "kind": "person",
+          "firstChapter": 2,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "座下弟子",
+              "kind": "subordinate"
+            },
+            {
+              "target": "绫清竹",
+              "note": "故人之女"
+            }
+          ]
+        },
+        {
+          "name": "林琅天",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 5,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "岩大师",
+              "note": "挑战其弟子",
+              "kind": "hostile"
+            },
+            {
+              "target": "林动",
+              "note": "宿敌",
+              "kind": "hostile"
+            },
+            {
+              "target": "神秘老者",
+              "note": "传功之人"
+            }
+          ]
+        },
+        {
+          "name": "绫清竹",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 4,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "青阳镇",
+          "aliases": [],
+          "kind": "place",
+          "firstChapter": 2.5,
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "林啸",
+          "aliases": [],
+          "kind": "person",
+          "firstChapter": 1,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "父子",
+              "kind": "kin"
+            }
+          ]
+        },
+        {
+          "name": "武动乾坤殿",
+          "aliases": [],
+          "kind": "faction",
+          "firstChapter": 9,
+          "summary": "",
+          "facts": [],
+          "relationships": [
+            {
+              "target": "林动",
+              "note": "收纳",
+              "kind": "ally"
+            }
+          ]
+        },
+        {
+          "kind": "person"
+        }
+      ],
+      "chapter": 0,
+      "expected": {
+        "chapter": 0,
+        "nodes": [
+          {
+            "name": "青阳镇",
+            "entityKind": "place",
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 0
+          }
+        ],
+        "edges": [],
+        "matrix": [
+          [
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "empty cast",
+      "cards": [],
+      "chapter": null,
+      "expected": {
+        "chapter": null,
+        "nodes": [],
+        "edges": [],
+        "matrix": []
+      }
+    },
+    {
+      "name": "duplicate card names merge into one node",
+      "cards": [
+        {
+          "name": "林动",
+          "aliases": [],
+          "kind": "person",
+          "relationships": [
+            {
+              "target": "林啸",
+              "note": "父子",
+              "kind": "kin"
+            }
+          ]
+        },
+        {
+          "name": "林动",
+          "aliases": [
+            "武祖"
+          ],
+          "kind": "person",
+          "firstChapter": 2,
+          "relationships": [
+            {
+              "target": "绫清竹",
+              "note": "青梅竹马",
+              "kind": "romantic"
+            }
+          ]
+        },
+        {
+          "name": "绫清竹",
+          "aliases": [],
+          "kind": "person",
+          "relationships": [
+            {
+              "target": "武祖",
+              "note": "同门",
+              "kind": "ally"
+            }
+          ]
+        }
+      ],
+      "chapter": null,
+      "expected": {
+        "chapter": null,
+        "nodes": [
+          {
+            "name": "林动",
+            "entityKind": "person",
+            "resolved": true,
+            "outDegree": 2,
+            "inDegree": 1
+          },
+          {
+            "name": "林啸",
+            "entityKind": "other",
+            "resolved": false,
+            "outDegree": 0,
+            "inDegree": 1
+          },
+          {
+            "name": "绫清竹",
+            "entityKind": "person",
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 1
+          }
+        ],
+        "edges": [
+          {
+            "from": "林动",
+            "to": "林啸",
+            "target": "林啸",
+            "note": "父子",
+            "kind": "kin",
+            "resolved": false
+          },
+          {
+            "from": "林动",
+            "to": "绫清竹",
+            "target": "绫清竹",
+            "note": "青梅竹马",
+            "kind": "romantic",
+            "resolved": true
+          },
+          {
+            "from": "绫清竹",
+            "to": "林动",
+            "target": "武祖",
+            "note": "同门",
+            "kind": "ally",
+            "resolved": true
+          }
+        ],
+        "matrix": [
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    {
+      "name": "alias shadowed by a card name resolves to the card",
+      "cards": [
+        {
+          "name": "岩大师",
+          "aliases": [],
+          "kind": "person",
+          "relationships": []
+        },
+        {
+          "name": "应默存",
+          "aliases": [
+            "岩大师"
+          ],
+          "kind": "person",
+          "relationships": [
+            {
+              "target": "岩大师",
+              "note": "称呼撞名",
+              "kind": "superior"
+            }
+          ]
+        }
+      ],
+      "chapter": null,
+      "expected": {
+        "chapter": null,
+        "nodes": [
+          {
+            "name": "岩大师",
+            "entityKind": "person",
+            "resolved": true,
+            "outDegree": 0,
+            "inDegree": 1
+          },
+          {
+            "name": "应默存",
+            "entityKind": "person",
+            "resolved": true,
+            "outDegree": 1,
+            "inDegree": 0
+          }
+        ],
+        "edges": [
+          {
+            "from": "应默存",
+            "to": "岩大师",
+            "target": "岩大师",
+            "note": "称呼撞名",
+            "kind": "superior",
+            "resolved": true
+          }
+        ],
+        "matrix": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ]
+      }
     }
   ]
 }

@@ -5,27 +5,22 @@
 //! 跑真实 inkos（需先 `./scripts/desktop-build-inkos.sh`）：
 //!     cd src-tauri && cargo test --test supervisor_integration real_inkos -- --ignored --nocapture
 
+mod common;
+
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
 // ---------- mock 集成测：验证 health_probe 行为 ----------
 
 /// 健康路径：起一个假 HTTP 服务返回 200，health_probe 应在 3s 内成功。
+/// 1826 号：mock 改用 `common::serve_ok_empty`——原先手写的「accept 即写 200」
+/// 与协议不同形（应答抢在请求之前），与 `health_probe_loopback_no_proxy_live`
+/// 同一处约一至三成的假红根因；见该模块文档。
 #[tokio::test]
 async fn health_probe_succeeds_when_server_up() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind 失败");
     let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        loop {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                // 即便写失败（连接被关）也无所谓——下一轮 accept 即可。
-                let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                    .await;
-            }
-        }
-    });
+    tokio::spawn(common::serve_ok_empty(listener));
     assert!(
         inkos_desktop::supervisor::health_probe(port, Duration::from_secs(3), "/").await,
         "服务已起，health_probe 应成功"

@@ -1,9 +1,9 @@
 {
   "meta": {
-    "contract": "R20 系列正典共享（389 号，四轮 P0）——跨书正典解析 + 双层合并 + 注入渲染",
+    "contract": "R20 系列正典共享（389 号，四轮 P0）——跨书正典解析 + 双层合并 + 注入渲染；R107/1826 号——关系立场随条目校验携带、渲染带立场后缀、name 码点序；R107/1826 号——关系立场随条目校验携带、渲染带立场后缀、name 码点序",
     "invariants": [
       "seriesId：snake_case slug（^[a-z0-9_]{1,64}$），禁空格/连字符/大写/路径段",
-      "解析：version!==1 或 seriesId 非法或 entries 非数组 → 整包 undefined；坏条目跳过；kind 非法兜底 other；name ≤80/aliases ≤10×60/summary ≤300/facts ≤10×200/relationships ≤10、note ≤200；产物按 name 码元序",
+      "解析：version!==1 或 seriesId 非法或 entries 非数组 → 整包 undefined；坏条目跳过；kind 非法兜底 other；name ≤80/aliases ≤10×60/summary ≤300/facts ≤10×200/relationships ≤10、note ≤200（关系条目须有非空白 target，立场键随校验携带、闭集外摘除）；产物按 name 码点序",
       "合并：book 同名条目覆盖 series 条目（覆盖即省略，精确 name 匹配）；幸存 series 按 name 码元序；book 原样返回",
       "渲染：无命中 undefined；头「## 系列实体卡（跨书正典——遵循正典事实）」/en Series entity cards；体例与实体卡一致（summary >400 截断加 …）"
     ]
@@ -174,6 +174,124 @@
         2
       ],
       "expected": null
+    },
+    {
+      "name": "relationship stance is carried; out-of-set kind dropped; blank targets skipped; missing note filled",
+      "raw": {
+        "version": 1,
+        "seriesId": "wu_dong_qian_kun",
+        "entries": [
+          {
+            "name": "林动",
+            "aliases": [],
+            "kind": "person",
+            "summary": "主角。",
+            "facts": [],
+            "relationships": [
+              {
+                "target": " 应默存 ",
+                "note": "授业恩师",
+                "kind": "SUPERIOR",
+                "source": "dossier"
+              },
+              {
+                "target": "林琅天",
+                "note": "宿敌",
+                "kind": "enemy"
+              },
+              {
+                "target": "   "
+              },
+              {
+                "note": "没有对方"
+              },
+              {
+                "target": 42
+              },
+              "不是对象",
+              {
+                "target": "绫清竹"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "seriesId": "wu_dong_qian_kun",
+        "entries": [
+          {
+            "name": "林动",
+            "aliases": [],
+            "kind": "person",
+            "summary": "主角。",
+            "facts": [],
+            "relationships": [
+              {
+                "target": "应默存",
+                "note": "授业恩师",
+                "kind": "superior"
+              },
+              {
+                "target": "林琅天",
+                "note": "宿敌"
+              },
+              {
+                "target": "绫清竹",
+                "note": ""
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "entries sort in code point order, not UTF-16 code unit order",
+      "raw": {
+        "version": 1,
+        "seriesId": "wu_dong_qian_kun",
+        "entries": [
+          {
+            "name": "😀灵物"
+          },
+          {
+            "name": "！符"
+          },
+          {
+            "name": "祖符石"
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "seriesId": "wu_dong_qian_kun",
+        "entries": [
+          {
+            "name": "祖符石",
+            "aliases": [],
+            "kind": "other",
+            "summary": "",
+            "facts": [],
+            "relationships": []
+          },
+          {
+            "name": "！符",
+            "aliases": [],
+            "kind": "other",
+            "summary": "",
+            "facts": [],
+            "relationships": []
+          },
+          {
+            "name": "😀灵物",
+            "aliases": [],
+            "kind": "other",
+            "summary": "",
+            "facts": [],
+            "relationships": []
+          }
+        ]
+      }
     }
   ],
   "merge": [
@@ -439,6 +557,68 @@
           }
         ]
       }
+    },
+    {
+      "name": "surviving series entries sort in code point order",
+      "book": [
+        {
+          "name": "祖符石",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        }
+      ],
+      "series": [
+        {
+          "name": "😀灵物",
+          "aliases": [],
+          "kind": "item",
+          "summary": "",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "！符",
+          "aliases": [],
+          "kind": "item",
+          "summary": "跨书信物。",
+          "facts": [],
+          "relationships": []
+        },
+        {
+          "name": "祖符石",
+          "aliases": [],
+          "kind": "item",
+          "summary": "被 book 覆盖。",
+          "facts": [],
+          "relationships": []
+        }
+      ],
+      "expected": {
+        "bookNames": [
+          "祖符石"
+        ],
+        "series": [
+          {
+            "name": "！符",
+            "aliases": [],
+            "kind": "item",
+            "summary": "跨书信物。",
+            "facts": [],
+            "relationships": []
+          },
+          {
+            "name": "😀灵物",
+            "aliases": [],
+            "kind": "item",
+            "summary": "",
+            "facts": [],
+            "relationships": []
+          }
+        ]
+      }
     }
   ],
   "render": [
@@ -503,6 +683,90 @@
       "language": "zh",
       "matches": [],
       "expected": null
+    },
+    {
+      "name": "zh series block with relationship stances",
+      "language": "zh",
+      "matches": [
+        {
+          "card": {
+            "name": "林动",
+            "aliases": [
+              "武祖"
+            ],
+            "kind": "person",
+            "summary": "主角。",
+            "facts": [
+              "佩祖符"
+            ],
+            "relationships": [
+              {
+                "target": "应默存",
+                "note": "授业恩师",
+                "kind": "superior"
+              },
+              {
+                "target": "林琅天",
+                "note": "宿敌",
+                "kind": "hostile"
+              },
+              {
+                "target": "林啸",
+                "note": "父子",
+                "kind": "kin"
+              },
+              {
+                "target": "青阳镇",
+                "note": "出身地"
+              }
+            ]
+          },
+          "hits": 2
+        }
+      ],
+      "expected": "## 系列实体卡（跨书正典——遵循正典事实）\n### 林动（武祖）\n主角。\n正典事实：\n- 佩祖符\n关系：\n- 应默存（师长）: 授业恩师\n- 林琅天（敌对）: 宿敌\n- 林啸（亲族）: 父子\n- 青阳镇: 出身地"
+    },
+    {
+      "name": "en series block with relationship stances",
+      "language": "en",
+      "matches": [
+        {
+          "card": {
+            "name": "林动",
+            "aliases": [
+              "武祖"
+            ],
+            "kind": "person",
+            "summary": "主角。",
+            "facts": [
+              "佩祖符"
+            ],
+            "relationships": [
+              {
+                "target": "应默存",
+                "note": "授业恩师",
+                "kind": "superior"
+              },
+              {
+                "target": "林琅天",
+                "note": "宿敌",
+                "kind": "hostile"
+              },
+              {
+                "target": "林啸",
+                "note": "父子",
+                "kind": "kin"
+              },
+              {
+                "target": "青阳镇",
+                "note": "出身地"
+              }
+            ]
+          },
+          "hits": 2
+        }
+      ],
+      "expected": "## Series entity cards (cross-book canon — follow canon facts)\n### 林动（武祖）\n主角。\nCanon facts:\n- 佩祖符\nRelationships:\n- 应默存 (Superior): 授业恩师\n- 林琅天 (Hostile): 宿敌\n- 林啸 (Kin): 父子\n- 青阳镇: 出身地"
     }
   ]
 }

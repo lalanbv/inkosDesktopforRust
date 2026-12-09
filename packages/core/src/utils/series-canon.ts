@@ -5,7 +5,7 @@
  * 同一套角色/设定条目，作者一次编写、逐书命中注入。核心契约：
  *
  * 1. `parseSeriesCanonFile`：`.inkos/series/{seriesId}.json` 解析
- *    （version=1 整包校验；条目逐条校验非法跳过；产物按 name 码元序）；
+ *    （version=1 整包校验；条目逐条校验非法跳过；产物按 name 码点序）；
  * 2. `mergeCodexLayers`：双层合并——book 同名条目**覆盖** series 条目
  *    （覆盖即省略：幸存 series 条目单独注入，book 块零改动）；
  * 3. `renderSeriesCodexBlock`：幸存条目命中 → 「## 系列实体卡」块（双语）。
@@ -18,7 +18,15 @@
  * `golden-series-canon.test.ts`；Rust 差分 `tests/golden_series_canon_diff.rs`）。
  */
 
-import { CODEX_LIMITS, type CodexMatch, type EntityCodexCard } from "./entity-codex.js";
+import {
+  CODEX_LIMITS,
+  normalizeRelationshipKind,
+  relationshipKindSuffix,
+  type CodexMatch,
+  type CodexRelationship,
+  type EntityCodexCard,
+} from "./entity-codex.js";
+import { compareByCodePoint } from "./chapter-files.js";
 
 export const SERIES_CANON_VERSION = 1 as const;
 
@@ -41,8 +49,9 @@ const SERIES_LIMITS = { name: 80, aliases: 10, alias: 60 } as const;
 const clampText = (value: string, maxChars: number): string =>
   value.length > maxChars ? value.slice(0, maxChars) : value;
 
+// name 码点序（Rust `&str` 字节序恒等；R107/1826 号起不用 `<`——1684 号定线）。
 const byName = (a: EntityCodexCard, b: EntityCodexCard): number =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  compareByCodePoint(a.name, b.name);
 
 /** 条目校验（非法跳过/字段截断）；kind 非法兜底 other（对齐名册解析）。 */
 function sanitizeEntry(raw: unknown): EntityCodexCard | undefined {
@@ -69,15 +78,21 @@ function sanitizeEntry(raw: unknown): EntityCodexCard | undefined {
     : [];
   const relationships = Array.isArray(record.relationships)
     ? record.relationships
-        .map((relation) => {
+        .map((relation): CodexRelationship | undefined => {
           if (typeof relation !== "object" || relation === null) return undefined;
           const rel = relation as Record<string, unknown>;
           const target = typeof rel.target === "string" ? rel.target.trim() : "";
           if (!target) return undefined;
           const note = typeof rel.note === "string" ? clampText(rel.note, CODEX_LIMITS.relationshipNote) : "";
-          return { target, note };
+          // R107/1826 号：显式投影携带立场键（读后回写防丢键）；闭集外摘除。
+          const relationshipKind = normalizeRelationshipKind(rel.kind);
+          return {
+            target,
+            note,
+            ...(relationshipKind !== undefined ? { kind: relationshipKind } : {}),
+          };
         })
-        .filter((relation): relation is { target: string; note: string } => relation !== undefined)
+        .filter((relation): relation is CodexRelationship => relation !== undefined)
         .slice(0, CODEX_LIMITS.relationships)
     : [];
   const firstChapter =
@@ -97,7 +112,7 @@ function sanitizeEntry(raw: unknown): EntityCodexCard | undefined {
   };
 }
 
-/** 解析系列正典文件（version/seriesId 整包校验；坏条目跳过；name 码元序）。 */
+/** 解析系列正典文件（version/seriesId 整包校验；坏条目跳过；name 码点序）。 */
 export function parseSeriesCanonFile(raw: unknown): SeriesCanonFile | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const record = raw as Record<string, unknown>;
@@ -115,7 +130,7 @@ export function parseSeriesCanonFile(raw: unknown): SeriesCanonFile | undefined 
 export interface CodexLayerMerge {
   /** 书内卡片（原样返回，顺序不变）。 */
   readonly book: ReadonlyArray<EntityCodexCard>;
-  /** 幸存 series 条目（同名被 book 覆盖剔除后，name 码元序）。 */
+  /** 幸存 series 条目（同名被 book 覆盖剔除后，name 码点序）。 */
   readonly series: ReadonlyArray<EntityCodexCard>;
 }
 
@@ -155,7 +170,7 @@ export function renderSeriesCodexBlock(
     if (card.relationships.length > 0) {
       lines.push(isEn ? "Relationships:" : "关系：");
       for (const relation of card.relationships) {
-        lines.push(`- ${relation.target}: ${relation.note}`);
+        lines.push(`- ${relation.target}${relationshipKindSuffix(relation.kind, isEn)}: ${relation.note}`);
       }
     }
     return lines.join("\n");
