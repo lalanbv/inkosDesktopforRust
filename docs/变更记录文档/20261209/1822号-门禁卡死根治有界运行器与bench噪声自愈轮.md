@@ -170,6 +170,26 @@ U+FFFD 零；`grep MUTANT scripts/*.mjs` 零残渣。
 
 门禁链不再存在无限等：任一子进程挂死、泄漏、刷屏、外部中断都在有限时间内被拦截、回收并留下可定位的现场。
 
-**落库说明**：本轮提交只含完全属于本会话、未被并行会话触碰过的文件——`scripts/gate-runner.mjs`、两份自检、`bench-gate.mjs`、`bench-baseline.json`、其余 14 个接入脚本、`docs/TROUBLESHOOTING.md` 与本归档（文件 mtime 与 diffstat 逐一核对）。**`scripts/cargo-ignored-sweep.mjs` 不在本提交内**：它与 1823 号的 D3 在同一文件里逐行交织，按「不代提交对方在途改动」的纪律留给后落库的一方。因此单独检出本提交时 sweep 仍是旧的 `spawnSync` 形态（其余门禁已是有界形态），工作树里的新版随 1823 号落库后生效。1821 号同理：Rust 半边（`ops_routes.rs`、`promise_ledger.rs`）与 1823 号的修复交织，随后续提交落库；该提交单独检出时 duel 的 quality-trend 轴为红。
+**落库说明**：本轮提交只含完全属于本会话、未被并行会话触碰过的文件——`scripts/gate-runner.mjs`、两份自检、`bench-gate.mjs`、`bench-baseline.json`、其余 14 个接入脚本、`docs/TROUBLESHOOTING.md` 与本归档（文件 mtime 与 diffstat 逐一核对）。**`scripts/cargo-ignored-sweep.mjs` 不在本提交内**：它与 1823 号的 D3 在同一文件里逐行交织，按「不代提交对方在途改动」的纪律留给后落库的一方。因此单独检出本提交时 sweep 仍是旧的 `spawnSync` 形态（其余门禁已是有界形态），工作树里的新版随 1823 号落库后生效（**已随 `95332831` 落库**）。1821 号同理：Rust 半边（`ops_routes.rs`、`promise_ledger.rs`）与 1823 号的修复交织，随后续提交落库；该提交单独检出时 duel 的 quality-trend 轴为红。
 
 下号：1823 已由并行审查会话占用，自 **1824** 起（以当日变更记录目录实查为准）。
+
+## ⑨ 落库后验收（独立检出，追记）
+
+1823 号（`95332831`）落库后，上述三个交织文件全部入库，HEAD 生产代码里 M4 / M12 变异残留为零。但主工作树里仍有第三个会话的在途改动（`src-tauri/src/shell_backdrop.rs` 等未提交文件，src-tauri 编译失败 6 处），在主树上取不到 HEAD 的证据——重跑 testgate 时 engine-rs 一腿全绿（2642 passed），src-tauri 一腿 0/0 目标即此因。于是另建一棵**只含落库内容的独立检出**来跑：
+
+- **做法**：`git worktree add --detach /private/tmp/inkos-verify-95332831 95332831`；gitignore 的构建输入软链主树（`src-tauri/{engine-rust,engine,gen}`、根与各包的 `node_modules`）；`target/{debug,release}` 用 APFS 克隆（`cp -c -R`，61 秒、不占额外空间），第三方依赖产物可直接复用；跑完 `git worktree remove`。主树零改写：`core/dist` 与 `src-tauri/engine` 的软链被各自的清理 / 组装步骤替换成独立检出里的真实目录，主树对应目录在运行期间零新文件。
+- **新鲜度核对**：engine-rs 新编 102 个可执行文件、src-tauri 32 个（指纹与产物时间都晚于起跑时刻）；两个 1823 号咬合测试与 `hook_expected_payoff_chapter_duel` 都在本次输出里。注意 cargo 的 `Compiling` 行按包去重只显示一行、`Running` 行是相对路径——不能拿它们判新鲜度，要看磁盘上的新产物数。
+- **结果**（全部退出 0）：
+
+| 门禁 | 结果 |
+| --- | --- |
+| `INKOS_DUEL=1 pnpm cargo:testgate` | engine-rs 99 目标 2642 passed / 0 failed；duel 真跑 42 / 豁免 2（地板 42 / 上限 2）；schema-export 2 passed；src-tauri 26 目标 621 passed / 0 failed；双锁 0 漏洞 |
+| `fmt:gate` / `clippy:gate` | 双 crate 0 漂移 / 0 告警 |
+| `verify:engine-bindings` | 202 bindings + schema-parity 全绿 |
+| `cargo:ignored-sweep` | 6 组全绿（lib 7 / sync_watcher_io 3 / e2e_updater 1 / supervisor_integration 1 / e2e_startup 2 / e2e_secrets 9） |
+| `bench:gate` | 44 条全部与基线对比；起跑负载 22.80 / 18 核（127%/核）→ 门禁内部有界等待 120 秒后照跑并标注，首轮 2 项超阈值 → 隔离复测一轮全部回落 |
+| `gate:ts` | 24 腿全绿 |
+
+- **备案：bindings 的真实数是 202**。主树此前报的 203 多算了一个 `LengthNormalizeMode.ts`——该类型早已从源码删除，文件是 8 月 19 日留在 gitignore 目录里的残留；该门禁按磁盘上的 `.ts` 计数且不清陈旧文件（无害：干净检出上 build / typecheck 全过，说明无人引用）。
+- bench 这一轮是本轮新机制在重负载下的完整实战：旧形态下 127%/核的起跑负载要么被负载闸拒跑（随后进入等窗口循环），要么满屏假回退。
