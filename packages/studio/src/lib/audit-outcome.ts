@@ -41,11 +41,17 @@ export function formatAuditOutcome(outcome: AuditOutcome): string {
 export interface AuditFindingView {
   readonly category?: string;
   readonly text: string;
+  /** 证据引文（批二/1841：TS 观察 sourceRefs 首条；Rust issue 无引文=缺省）。 */
+  readonly quote?: string;
+  /** 修复建议（批二/1841：Rust issue.suggestion 映射；TS 观察无此键=缺省）。 */
+  readonly suggestion?: string;
 }
 
 function findingFrom(record: {
   readonly category?: unknown;
   readonly text?: unknown;
+  readonly quote?: unknown;
+  readonly suggestion?: unknown;
 }): AuditFindingView | null {
   if (typeof record.text !== "string" || record.text.trim().length === 0) return null;
   return {
@@ -53,12 +59,18 @@ function findingFrom(record: {
       ? { category: record.category }
       : {}),
     text: record.text,
+    ...(typeof record.quote === "string" && record.quote.length > 0 ? { quote: record.quote } : {}),
+    ...(typeof record.suggestion === "string" && record.suggestion.trim().length > 0
+      ? { suggestion: record.suggestion }
+      : {}),
   };
 }
 
 /**
  * 双形态归一为问题清单：Rust `{issues:[{category,description}]}` 全量；TS 2.0
  * `{observations:[…]}` 只取 assessment==="issue"（与 summarizeAuditResult 同口径）。
+ * 批二（1841）：TS 观察的 sourceRefs 首条引文 → quote；Rust issue 的 suggestion
+ * → 修复建议（三段说明之一；TS 形态无此键=缺省，账本读面标「未给」）。
  */
 export function extractAuditFindings(raw: unknown): AuditFindingView[] {
   const result = (raw && typeof raw === "object" ? raw : {}) as {
@@ -71,9 +83,14 @@ export function extractAuditFindings(raw: unknown): AuditFindingView[] {
         readonly assessment?: unknown;
         readonly category?: unknown;
         readonly summary?: unknown;
+        readonly sourceRefs?: unknown;
       };
       if (record.assessment !== "issue") return [];
-      return findingFrom({ category: record.category, text: record.summary }) ?? [];
+      const sourceRefs = Array.isArray(record.sourceRefs) ? record.sourceRefs : [];
+      const firstQuote = sourceRefs
+        .map((reference) => (reference && typeof reference === "object" ? (reference as { quote?: unknown }).quote : undefined))
+        .find((quote) => typeof quote === "string" && quote.length > 0);
+      return findingFrom({ category: record.category, text: record.summary, quote: firstQuote }) ?? [];
     });
   }
   if (!Array.isArray(result.issues)) return [];
@@ -81,7 +98,12 @@ export function extractAuditFindings(raw: unknown): AuditFindingView[] {
     const record = (issue && typeof issue === "object" ? issue : {}) as {
       readonly category?: unknown;
       readonly description?: unknown;
+      readonly suggestion?: unknown;
     };
-    return findingFrom({ category: record.category, text: record.description }) ?? [];
+    return findingFrom({
+      category: record.category,
+      text: record.description,
+      suggestion: record.suggestion,
+    }) ?? [];
   });
 }

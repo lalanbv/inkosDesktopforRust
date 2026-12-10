@@ -17,6 +17,17 @@ interface LedgerEntryView {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly stale: boolean;
+  /** 证据锚（批二/1841；处置携带引文时服务端定位落盘）。 */
+  readonly evidence?: {
+    readonly paragraph: number;
+    readonly start: number;
+    readonly end: number;
+    readonly quote: string;
+  };
+  /** 三段说明（批二/1841；缺省=未给）。 */
+  readonly alternativeExplanation?: string;
+  readonly readerImpact?: string;
+  readonly fixSuggestion?: string;
 }
 
 interface LedgerResponse {
@@ -129,6 +140,10 @@ export function ReviewFindingsPanel({
             status,
             revision,
             ...(reason === undefined || reason.length === 0 ? {} : { reason }),
+            // 批二/1841：证据引文（TS 观察形态带 sourceRefs 首条）与修复建议
+            // （Rust issue.suggestion 形态）随处置上报；缺省=保留既有。
+            ...(finding.quote === undefined ? {} : { evidenceQuote: finding.quote }),
+            ...(finding.suggestion === undefined ? {} : { fixSuggestion: finding.suggestion }),
           }),
         });
         setReasonFor(null);
@@ -281,6 +296,29 @@ export function ReviewFindingsPanel({
                   {entry.reason !== undefined && (
                     <span className="opacity-60">{tr("理由", "Reason")}：{entry.reason}</span>
                   )}
+                  {entry.evidence !== undefined && (
+                    <span className="rounded bg-[var(--ink-bg,theme(colors.white))] px-1 opacity-70">
+                      {tr(`第 ${entry.evidence.paragraph} 段`, `para ${entry.evidence.paragraph}`)}
+                    </span>
+                  )}
+                  <span className="opacity-60">
+                    {tr(
+                      `备选解释：${entry.alternativeExplanation ?? "未给"}`,
+                      `Alt explanation: ${entry.alternativeExplanation ?? "not given"}`,
+                    )}
+                  </span>
+                  <span className="opacity-60">
+                    {tr(
+                      `读者影响：${entry.readerImpact ?? "未给"}`,
+                      `Reader impact: ${entry.readerImpact ?? "not given"}`,
+                    )}
+                  </span>
+                  <span className="opacity-60">
+                    {tr(
+                      `修复建议：${entry.fixSuggestion ?? "未给"}`,
+                      `Fix suggestion: ${entry.fixSuggestion ?? "not given"}`,
+                    )}
+                  </span>
                   <button
                     type="button"
                     className="rounded border border-[var(--ink-border,theme(colors.neutral.300))] px-1 py-0.5 disabled:opacity-50"

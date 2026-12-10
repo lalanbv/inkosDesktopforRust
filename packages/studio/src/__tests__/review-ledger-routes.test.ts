@@ -69,6 +69,68 @@ describe("review-ledger routes (R121/1830)", () => {
     expect(await conflict.json()).toEqual({ error: "review-ledger revision conflict", revision: 2 });
   });
 
+  it("批二：处置携带 evidenceQuote → 服务端定锚落盘；定位不到 400 同文案；三段缺省保留既有", async () => {
+    await seedBookWithChapter();
+    const server = app();
+    const post = (body: unknown) =>
+      server.request("/api/v1/books/b1/review-ledger/dispositions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // 带引文处置：服务端在章正文里定锚（段落/偏移/引文哈希/编码/锚版本）。
+    const ok = await post({
+      chapter: 1,
+      text: "视角漂移",
+      status: "ignored",
+      revision: 0,
+      evidenceQuote: "林动睁开双眼。",
+      alternativeExplanation: "视角切换或为有意",
+      fixSuggestion: "统一为第三人称限知",
+    });
+    expect(ok.status).toBe(200);
+    const okBody = (await ok.json()) as {
+      entry: { evidence?: { paragraph: number; start: number; end: number; encoding: string; quote: string; quoteHash: string; anchorVersion: number }; alternativeExplanation?: string; readerImpact?: string; fixSuggestion?: string };
+    };
+    const content = "# 第1章 风起\n\n林动睁开双眼。";
+    const start = content.indexOf("林动睁开双眼。");
+    expect(okBody.entry.evidence).toEqual({
+      paragraph: 2,
+      start,
+      end: start + 7,
+      encoding: "utf-16",
+      quote: "林动睁开双眼。",
+      quoteHash: okBody.entry.evidence?.quoteHash ?? "",
+      anchorVersion: 1,
+    });
+    expect(okBody.entry.evidence?.quoteHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(okBody.entry.alternativeExplanation).toBe("视角切换或为有意");
+    expect(okBody.entry.fixSuggestion).toBe("统一为第三人称限知");
+    expect(okBody.entry.readerImpact).toBeUndefined();
+
+    // 定位不到 → 400 跨引擎同文案（宁可无锚不臆测）。
+    const missing = await post({
+      chapter: 1,
+      text: "视角漂移",
+      status: "ignored",
+      revision: 1,
+      evidenceQuote: "正文里没有这句话",
+    });
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toEqual({ error: "evidence quote not found in chapter" });
+
+    // 再处置缺省（不带 evidenceQuote/三段）→ 保留既有；GET 读面在场。
+    const keep = await post({ chapter: 1, text: "视角漂移 ", status: "verified", revision: 1 });
+    expect(keep.status).toBe(200);
+    const list = await server.request("/api/v1/books/b1/review-ledger");
+    const listBody = (await list.json()) as { entries: Array<Record<string, unknown>> };
+    expect(listBody.entries).toHaveLength(1);
+    expect(listBody.entries[0]?.evidence).toEqual(okBody.entry.evidence);
+    expect(listBody.entries[0]?.alternativeExplanation).toBe("视角切换或为有意");
+    expect(listBody.entries[0]?.readerImpact).toBeUndefined();
+  });
+
   it("rejects malformed dispositions with the cross-engine literal copy", async () => {
     await seedBookWithChapter();
     const server = app();

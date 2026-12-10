@@ -10706,8 +10706,129 @@ async fn review_ledger_duel() {
         "缺章 404 错误体不等价（读面不臆测口径须同）"
     );
 
+    // 8) 批二/1841 证据锚与三段说明：带 evidenceQuote 处置 → 服务端在各自树
+    // 章正文里定锚（6.5 步已追加第三段——quote 落新段，段号鉴别力）；响应两腿
+    // 全等（含 evidence 定位与 quoteHash）；三段随载荷入账。
+    let anchored_body = r#"{"chapter":1,"category":"pacing","text":"改稿段节奏拖沓","status":"planned","revision":3,"evidenceQuote":"改稿追加的一段，指纹随之变化。","alternativeExplanation":"追加段本身是过渡","fixSuggestion":"下章补一个节拍"}"#;
+    let (rust_status, rust_anchored, ts_status, ts_anchored) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        dispositions,
+        Some(anchored_body),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust anchored: {rust_anchored}");
+    assert_eq!(ts_status, 200, "ts anchored: {ts_anchored}");
+    assert_eq!(
+        rust_anchored, ts_anchored,
+        "带锚处置响应不等价（evidence/三段须全等）"
+    );
+    assert_eq!(rust_anchored["entry"]["id"], "a-000003", "第三条目号递增");
+    let evidence = &rust_anchored["entry"]["evidence"];
+    assert_eq!(
+        evidence["paragraph"],
+        json!(3),
+        "锚落追加段（段号=3，码元分段符计数）"
+    );
+    assert_eq!(evidence["encoding"], json!("utf-16"), "偏移编码固定 UTF-16");
+    assert_eq!(evidence["anchorVersion"], json!(1), "锚版本首版恒 1");
+    assert_eq!(
+        evidence["quote"],
+        json!("改稿追加的一段，指纹随之变化。"),
+        "引文原样入锚"
+    );
+    let quote_hash = evidence["quoteHash"].as_str().expect("quoteHash 串");
+    assert_eq!(quote_hash.len(), 16, "quoteHash=sha256 前 16 hex");
+    assert!(
+        quote_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "quoteHash 16 hex 小写"
+    );
+    assert!(
+        evidence["start"].as_u64().expect("start") < evidence["end"].as_u64().expect("end"),
+        "起止偏移区间合法（码元域）"
+    );
+    assert_eq!(
+        rust_anchored["entry"]["alternativeExplanation"],
+        json!("追加段本身是过渡"),
+        "三段·备选解释入账"
+    );
+    assert_eq!(
+        rust_anchored["entry"]["fixSuggestion"],
+        json!("下章补一个节拍"),
+        "三段·修复建议入账"
+    );
+    assert!(
+        rust_anchored["entry"].get("readerImpact").is_none()
+            || rust_anchored["entry"]["readerImpact"].is_null(),
+        "未供给的三段不出键（读面标「未给」由显示层派生）"
+    );
+
+    // 8.5) 锚引文不在正文 → 400 同文案（两腿逐字同；宁可无锚不臆测）。
+    let not_found_body = r#"{"chapter":1,"category":"pacing","text":"改稿段节奏拖沓","status":"planned","revision":4,"evidenceQuote":"正文里没有这句话"}"#;
+    let (rust_status, rust_missing_quote, ts_status, ts_missing_quote) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        dispositions,
+        Some(not_found_body),
+    )
+    .await;
+    assert_eq!(rust_status, 400, "rust quote-missing: {rust_missing_quote}");
+    assert_eq!(ts_status, 400, "ts quote-missing: {ts_missing_quote}");
+    assert_eq!(
+        rust_missing_quote, ts_missing_quote,
+        "锚引文 400 错误体不等价"
+    );
+    assert_eq!(
+        rust_missing_quote["error"],
+        json!("evidence quote not found in chapter"),
+        "跨引擎字面文案钉"
+    );
+
+    // 8.6) 再处置缺省（不带 evidenceQuote/三段）→ 既有锚与三段保留、status 更新。
+    let keep_body = r#"{"chapter":1,"category":"pacing","text":"改稿段节奏拖沓","status":"author-intent","revision":4}"#;
+    let (rust_status, rust_keep, ts_status, ts_keep) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        dispositions,
+        Some(keep_body),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust keep: {rust_keep}");
+    assert_eq!(ts_status, 200, "ts keep: {ts_keep}");
+    assert_eq!(rust_keep, ts_keep, "缺省再处置响应不等价（保留面须全等）");
+    assert_eq!(
+        rust_keep["entry"]["evidence"], *evidence,
+        "缺省再处置保留既有锚"
+    );
+    assert_eq!(
+        rust_keep["entry"]["alternativeExplanation"],
+        json!("追加段本身是过渡"),
+        "缺省再处置保留既有三段"
+    );
+
+    // 8.7) GET 读面：带锚条目两腿全等（锚含 quote 全文——响应体全等即哈希同构）。
+    let (rust_status, ledger_after, ts_status, ts_ledger_after) =
+        duel_pair(&client, &rust, &ts, reqwest::Method::GET, ledger_path, None).await;
+    assert_eq!(rust_status, 200, "rust ledger after: {ledger_after}");
+    assert_eq!(ts_status, 200, "ts ledger after: {ts_ledger_after}");
+    assert_eq!(ledger_after, ts_ledger_after, "批二读面不等价");
+    let entries_after = ledger_after["entries"].as_array().expect("entries 数组");
+    assert_eq!(
+        entries_after.len(),
+        2,
+        "撤销后存两条（a-000002+带锚 a-000003）"
+    );
+
     eprintln!(
-        "1830 R121 处置账本对跑：两腿处置→列表（含 stale 派生与指纹同构咬合）→filter 不传指纹各算各的上报集合全等且与纯函数直投一致；字面钉条目号/规范化吞面/verified 标记/409 修订回执/撤销恢复/缺章 404"
+        "1841 R121 批二对跑：带锚处置（段号/码元偏移/quoteHash/编码/锚版本+三段说明）→锚引文 400 同文案→缺省再处置保留既有→读面全等；锚面=本对跑腿级扩展零新增测试（地板不变）"
     );
 }
 

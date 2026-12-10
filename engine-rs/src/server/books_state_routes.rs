@@ -2518,13 +2518,17 @@ async fn write_review_ledger_file(
 
 /// 章正文指纹；章文件缺失/读不到 → None（读面不臆测）。对齐 TS
 /// ledgerChapterContentHash（findChapterFileByNumber 数值等值定位镜像）。
-async fn ledger_chapter_content_hash(book_dir: &std::path::Path, chapter: u32) -> Option<String> {
+async fn ledger_chapter_content(book_dir: &std::path::Path, chapter: u32) -> Option<String> {
     let chapters_dir = book_dir.join("chapters");
     let file_name =
         crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, chapter).await?;
-    let content = tokio::fs::read_to_string(chapters_dir.join(file_name))
+    tokio::fs::read_to_string(chapters_dir.join(file_name))
         .await
-        .ok()?;
+        .ok()
+}
+
+async fn ledger_chapter_content_hash(book_dir: &std::path::Path, chapter: u32) -> Option<String> {
+    let content = ledger_chapter_content(book_dir, chapter).await?;
     Some(crate::utils::review_ledger::chapter_review_content_hash(
         &content, chapter,
     ))
@@ -2566,6 +2570,11 @@ struct LedgerDispositionBody {
     revision: u64,
     category: Option<String>,
     reason: Option<String>,
+    // R121 批二/1841 号：证据引文与三段说明（可选；缺省=保留既有）。
+    evidence_quote: Option<String>,
+    alternative_explanation: Option<String>,
+    reader_impact: Option<String>,
+    fix_suggestion: Option<String>,
 }
 
 fn parse_ledger_disposition_body(
@@ -2644,6 +2653,26 @@ fn parse_ledger_disposition_body(
         revision,
         category,
         reason,
+        evidence_quote: body
+            .get("evidenceQuote")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        alternative_explanation: body
+            .get("alternativeExplanation")
+            .and_then(Value::as_str)
+            .filter(|value| !crate::utils::review_ledger::normalize_finding_text(value).is_empty())
+            .map(str::to_string),
+        reader_impact: body
+            .get("readerImpact")
+            .and_then(Value::as_str)
+            .filter(|value| !crate::utils::review_ledger::normalize_finding_text(value).is_empty())
+            .map(str::to_string),
+        fix_suggestion: body
+            .get("fixSuggestion")
+            .and_then(Value::as_str)
+            .filter(|value| !crate::utils::review_ledger::normalize_finding_text(value).is_empty())
+            .map(str::to_string),
     })
 }
 
@@ -2668,15 +2697,51 @@ pub async fn post_review_ledger_dispositions(
         Err(response) => return response.into_response(),
     };
     let book_dir = runtime.state.book_dir(&book_id);
-    let content_hash = match ledger_chapter_content_hash(&book_dir, input.chapter).await {
-        Some(hash) => hash,
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "chapter not found" })),
-            )
-                .into_response();
+    // 带引文处置时一次读取正文：指纹与锚定位共用同一份内容（TS 同构——
+    // evidenceQuote 在章正文里定位，定位不到 400 同文案，宁可无锚不臆测）。
+    let (content, content_hash) = if input.evidence_quote.is_some() {
+        let content = ledger_chapter_content(&book_dir, input.chapter).await;
+        match content {
+            Some(text) => {
+                let hash =
+                    crate::utils::review_ledger::chapter_review_content_hash(&text, input.chapter);
+                (Some(text), hash)
+            }
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "chapter not found" })),
+                )
+                    .into_response();
+            }
         }
+    } else {
+        match ledger_chapter_content_hash(&book_dir, input.chapter).await {
+            Some(hash) => (None, hash),
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "chapter not found" })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let evidence = match input.evidence_quote.as_deref() {
+        Some(quote) => {
+            let resolved = content.as_deref().and_then(|text| {
+                crate::utils::review_ledger::resolve_evidence_anchor(text, quote, None)
+            });
+            if resolved.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "evidence quote not found in chapter" })),
+                )
+                    .into_response();
+            }
+            resolved
+        }
+        None => None,
     };
     let lock = acquire_annotation_lock(&book_id).await;
     let _guard = lock.lock().await;
@@ -2695,6 +2760,10 @@ pub async fn post_review_ledger_dispositions(
             reason: input.reason.as_deref(),
             content_hash: &content_hash,
             now: &now,
+            evidence,
+            alternative_explanation: input.alternative_explanation.as_deref(),
+            reader_impact: input.reader_impact.as_deref(),
+            fix_suggestion: input.fix_suggestion.as_deref(),
         },
     );
     if let Err(error) = write_review_ledger_file(&book_dir, &next).await {
@@ -8393,7 +8462,7 @@ pub async fn state_declare(
         )
             .into_response();
     };
-    let Some(action) = action_raw.and_then(AuthorFactAction::from_str) else {
+    let Some(action) = action_raw.and_then(AuthorFactAction::parse_action) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({

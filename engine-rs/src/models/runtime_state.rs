@@ -327,7 +327,10 @@ pub enum AuthorFactAction {
 }
 
 impl AuthorFactAction {
-    pub fn from_str(value: &str) -> Option<Self> {
+    /// 1841 号跨车道 lint 清偿（1839 落库面）：`from_str` 与
+    /// `std::str::FromStr::from_str` 混淆（should_implement_trait）——改名
+    /// `parse_action`（语义不变；声明端点唯一调用点同改）。
+    pub fn parse_action(value: &str) -> Option<Self> {
         match value {
             "declare" => Some(Self::Declare),
             "replace" => Some(Self::Replace),
@@ -371,7 +374,7 @@ pub fn apply_author_fact_declaration(
     state: &CurrentStateState,
     declaration: &AuthorFactDeclaration,
 ) -> CurrentStateState {
-    let mut next_facts: Vec<CurrentStateFact> = state.facts.iter().cloned().collect();
+    let mut next_facts: Vec<CurrentStateFact> = state.facts.to_vec();
     match declaration.action {
         AuthorFactAction::Expire => {
             for fact in &mut next_facts {

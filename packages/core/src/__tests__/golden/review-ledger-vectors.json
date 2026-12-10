@@ -360,6 +360,371 @@
           "updatedAt": "2026-12-10T09:30:00.000Z"
         }
       }
+    },
+    {
+      "name": "apply-1841-新条目带锚与三段",
+      "file": {
+        "version": 1,
+        "revision": 0,
+        "entries": []
+      },
+      "input": {
+        "chapter": 5,
+        "category": "时序",
+        "text": "玉符在第二幕被夺",
+        "status": "planned",
+        "reason": "计划第 7 章回收",
+        "contentHash": "5b1bf6c9d21e0a44",
+        "now": "2026-12-11T01:00:00.000Z",
+        "evidence": {
+          "paragraph": 2,
+          "start": 6,
+          "end": 12,
+          "encoding": "utf-16",
+          "quote": "林昭按剑不语",
+          "quoteHash": "5264ee8cf17c6d93",
+          "anchorVersion": 1
+        },
+        "alternativeExplanation": "夺宝或为故意设局",
+        "fixSuggestion": "第 5 章末补一句按剑迟疑"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 1,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 5,
+              "category": "时序",
+              "normalizedText": "玉符在第二幕被夺",
+              "status": "planned",
+              "contentHash": "5b1bf6c9d21e0a44",
+              "createdAt": "2026-12-11T01:00:00.000Z",
+              "updatedAt": "2026-12-11T01:00:00.000Z",
+              "reason": "计划第 7 章回收",
+              "evidence": {
+                "paragraph": 2,
+                "start": 6,
+                "end": 12,
+                "encoding": "utf-16",
+                "quote": "林昭按剑不语",
+                "quoteHash": "5264ee8cf17c6d93",
+                "anchorVersion": 1
+              },
+              "alternativeExplanation": "夺宝或为故意设局",
+              "fixSuggestion": "第 5 章末补一句按剑迟疑"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000001",
+          "chapter": 5,
+          "category": "时序",
+          "normalizedText": "玉符在第二幕被夺",
+          "status": "planned",
+          "contentHash": "5b1bf6c9d21e0a44",
+          "createdAt": "2026-12-11T01:00:00.000Z",
+          "updatedAt": "2026-12-11T01:00:00.000Z",
+          "reason": "计划第 7 章回收",
+          "evidence": {
+            "paragraph": 2,
+            "start": 6,
+            "end": 12,
+            "encoding": "utf-16",
+            "quote": "林昭按剑不语",
+            "quoteHash": "5264ee8cf17c6d93",
+            "anchorVersion": 1
+          },
+          "alternativeExplanation": "夺宝或为故意设局",
+          "fixSuggestion": "第 5 章末补一句按剑迟疑"
+        }
+      }
+    },
+    {
+      "name": "apply-1841-再处置缺省保留既有锚与三段",
+      "file": {
+        "version": 1,
+        "revision": 2,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "立场",
+            "normalizedText": "林昭对玄机子的态度突变",
+            "status": "author-intent",
+            "reason": "第 3 章已铺垫",
+            "contentHash": "0f61f60b5c6f1e5a",
+            "createdAt": "2026-12-11T00:00:00.000Z",
+            "updatedAt": "2026-12-11T00:00:00.000Z",
+            "evidence": {
+              "paragraph": 2,
+              "start": 16,
+              "end": 24,
+              "encoding": "utf-16",
+              "quote": "剑光如水",
+              "quoteHash": "8c283e88c4991929",
+              "anchorVersion": 1
+            },
+            "readerImpact": "读者此刻尚无立场突变的线索"
+          }
+        ]
+      },
+      "input": {
+        "chapter": 3,
+        "category": "立场",
+        "text": "林昭对玄机子的态度突变",
+        "status": "ignored",
+        "contentHash": "0f61f60b5c6f1e5a",
+        "now": "2026-12-11T02:00:00.000Z"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 3,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "立场",
+              "normalizedText": "林昭对玄机子的态度突变",
+              "status": "ignored",
+              "reason": "第 3 章已铺垫",
+              "contentHash": "0f61f60b5c6f1e5a",
+              "createdAt": "2026-12-11T00:00:00.000Z",
+              "updatedAt": "2026-12-11T02:00:00.000Z",
+              "evidence": {
+                "paragraph": 2,
+                "start": 16,
+                "end": 24,
+                "encoding": "utf-16",
+                "quote": "剑光如水",
+                "quoteHash": "8c283e88c4991929",
+                "anchorVersion": 1
+              },
+              "readerImpact": "读者此刻尚无立场突变的线索"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "立场",
+          "normalizedText": "林昭对玄机子的态度突变",
+          "status": "ignored",
+          "reason": "第 3 章已铺垫",
+          "contentHash": "0f61f60b5c6f1e5a",
+          "createdAt": "2026-12-11T00:00:00.000Z",
+          "updatedAt": "2026-12-11T02:00:00.000Z",
+          "evidence": {
+            "paragraph": 2,
+            "start": 16,
+            "end": 24,
+            "encoding": "utf-16",
+            "quote": "剑光如水",
+            "quoteHash": "8c283e88c4991929",
+            "anchorVersion": 1
+          },
+          "readerImpact": "读者此刻尚无立场突变的线索"
+        }
+      }
+    },
+    {
+      "name": "apply-1841-再处置携带新值原位替换锚与三段",
+      "file": {
+        "version": 1,
+        "revision": 2,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "立场",
+            "normalizedText": "林昭对玄机子的态度突变",
+            "status": "author-intent",
+            "reason": "第 3 章已铺垫",
+            "contentHash": "0f61f60b5c6f1e5a",
+            "createdAt": "2026-12-11T00:00:00.000Z",
+            "updatedAt": "2026-12-11T00:00:00.000Z",
+            "evidence": {
+              "paragraph": 2,
+              "start": 16,
+              "end": 24,
+              "encoding": "utf-16",
+              "quote": "剑光如水",
+              "quoteHash": "8c283e88c4991929",
+              "anchorVersion": 1
+            },
+            "readerImpact": "读者此刻尚无立场突变的线索"
+          }
+        ]
+      },
+      "input": {
+        "chapter": 3,
+        "category": "立场",
+        "text": "林昭对玄机子的态度突变",
+        "status": "verified",
+        "reason": "复核属实",
+        "contentHash": "0f61f60b5c6f1e5a",
+        "now": "2026-12-11T03:00:00.000Z",
+        "evidence": {
+          "paragraph": 3,
+          "start": 20,
+          "end": 24,
+          "encoding": "utf-16",
+          "quote": "剑光如水",
+          "quoteHash": "8c283e88c4991929",
+          "anchorVersion": 1
+        },
+        "alternativeExplanation": "突变依据为第 2 章密信",
+        "readerImpact": "已铺垫充分，无突兀",
+        "fixSuggestion": "无需修复"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 3,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "立场",
+              "normalizedText": "林昭对玄机子的态度突变",
+              "status": "verified",
+              "reason": "复核属实",
+              "contentHash": "0f61f60b5c6f1e5a",
+              "createdAt": "2026-12-11T00:00:00.000Z",
+              "updatedAt": "2026-12-11T03:00:00.000Z",
+              "evidence": {
+                "paragraph": 3,
+                "start": 20,
+                "end": 24,
+                "encoding": "utf-16",
+                "quote": "剑光如水",
+                "quoteHash": "8c283e88c4991929",
+                "anchorVersion": 1
+              },
+              "readerImpact": "已铺垫充分，无突兀",
+              "alternativeExplanation": "突变依据为第 2 章密信",
+              "fixSuggestion": "无需修复"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "立场",
+          "normalizedText": "林昭对玄机子的态度突变",
+          "status": "verified",
+          "reason": "复核属实",
+          "contentHash": "0f61f60b5c6f1e5a",
+          "createdAt": "2026-12-11T00:00:00.000Z",
+          "updatedAt": "2026-12-11T03:00:00.000Z",
+          "evidence": {
+            "paragraph": 3,
+            "start": 20,
+            "end": 24,
+            "encoding": "utf-16",
+            "quote": "剑光如水",
+            "quoteHash": "8c283e88c4991929",
+            "anchorVersion": 1
+          },
+          "readerImpact": "已铺垫充分，无突兀",
+          "alternativeExplanation": "突变依据为第 2 章密信",
+          "fixSuggestion": "无需修复"
+        }
+      }
+    },
+    {
+      "name": "apply-1841-三段部分携带（只替换携带的键，其余保留）",
+      "file": {
+        "version": 1,
+        "revision": 2,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "立场",
+            "normalizedText": "林昭对玄机子的态度突变",
+            "status": "author-intent",
+            "reason": "第 3 章已铺垫",
+            "contentHash": "0f61f60b5c6f1e5a",
+            "createdAt": "2026-12-11T00:00:00.000Z",
+            "updatedAt": "2026-12-11T00:00:00.000Z",
+            "evidence": {
+              "paragraph": 2,
+              "start": 16,
+              "end": 24,
+              "encoding": "utf-16",
+              "quote": "剑光如水",
+              "quoteHash": "8c283e88c4991929",
+              "anchorVersion": 1
+            },
+            "readerImpact": "读者此刻尚无立场突变的线索"
+          }
+        ]
+      },
+      "input": {
+        "chapter": 3,
+        "category": "立场",
+        "text": "林昭对玄机子的态度突变",
+        "status": "author-intent",
+        "reason": "第 3 章已铺垫",
+        "contentHash": "0f61f60b5c6f1e5a",
+        "now": "2026-12-11T04:00:00.000Z",
+        "fixSuggestion": "补一段玄机子的视线描写"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 3,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "立场",
+              "normalizedText": "林昭对玄机子的态度突变",
+              "status": "author-intent",
+              "reason": "第 3 章已铺垫",
+              "contentHash": "0f61f60b5c6f1e5a",
+              "createdAt": "2026-12-11T00:00:00.000Z",
+              "updatedAt": "2026-12-11T04:00:00.000Z",
+              "evidence": {
+                "paragraph": 2,
+                "start": 16,
+                "end": 24,
+                "encoding": "utf-16",
+                "quote": "剑光如水",
+                "quoteHash": "8c283e88c4991929",
+                "anchorVersion": 1
+              },
+              "readerImpact": "读者此刻尚无立场突变的线索",
+              "fixSuggestion": "补一段玄机子的视线描写"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "立场",
+          "normalizedText": "林昭对玄机子的态度突变",
+          "status": "author-intent",
+          "reason": "第 3 章已铺垫",
+          "contentHash": "0f61f60b5c6f1e5a",
+          "createdAt": "2026-12-11T00:00:00.000Z",
+          "updatedAt": "2026-12-11T04:00:00.000Z",
+          "evidence": {
+            "paragraph": 2,
+            "start": 16,
+            "end": 24,
+            "encoding": "utf-16",
+            "quote": "剑光如水",
+            "quoteHash": "8c283e88c4991929",
+            "anchorVersion": 1
+          },
+          "readerImpact": "读者此刻尚无立场突变的线索",
+          "fixSuggestion": "补一段玄机子的视线描写"
+        }
+      }
     }
   ],
   "revoke": [
@@ -874,6 +1239,99 @@
       "chapter": 3,
       "content": "# 第3章 试炼\n\n正文第一段，铺垫完成。\n\n正文第二段，冲突升级。\n尾部追加一句。\n",
       "expected": "sha256:bd53d17663843a3fc0c0323552a2e8b0156a07723094e0565b1f1cd62fb0bc14"
+    }
+  ],
+  "anchor": [
+    {
+      "name": "anchor-唯一命中-段号与偏移",
+      "content": "第一段开头。\n\n林昭拔出青霜剑，剑光如水。\n\n第三段出现【青霜剑】二字，随后剑光再起，剑光不息。",
+      "quote": "青霜剑",
+      "expected": {
+        "paragraph": 2,
+        "start": 12,
+        "end": 15
+      }
+    },
+    {
+      "name": "anchor-多命中-无hint取首个",
+      "content": "第一段开头。\n\n林昭拔出青霜剑，剑光如水。\n\n第三段出现【青霜剑】二字，随后剑光再起，剑光不息。",
+      "quote": "剑光",
+      "expected": {
+        "paragraph": 2,
+        "start": 16,
+        "end": 18
+      }
+    },
+    {
+      "name": "anchor-多命中-hint取最近（hint 紧邻第三段命中）",
+      "content": "第一段开头。\n\n林昭拔出青霜剑，剑光如水。\n\n第三段出现【青霜剑】二字，随后剑光再起，剑光不息。",
+      "quote": "剑光",
+      "hintStart": 36,
+      "expected": {
+        "paragraph": 3,
+        "start": 38,
+        "end": 40
+      }
+    },
+    {
+      "name": "anchor-hint 并列取更早",
+      "content": "甲乙甲乙",
+      "quote": "甲",
+      "hintStart": 1,
+      "expected": {
+        "paragraph": 1,
+        "start": 0,
+        "end": 1
+      }
+    },
+    {
+      "name": "anchor-段号边界-命中紧邻分段符之后",
+      "content": "甲\n\n\n乙段",
+      "quote": "乙段",
+      "expected": {
+        "paragraph": 2,
+        "start": 4,
+        "end": 6
+      }
+    },
+    {
+      "name": "anchor-星形字符按 UTF-16 码元计（𝄞 占 2 码元）",
+      "content": "前𝄞置字符\n\n星形后段落：𝄞引文锚点",
+      "quote": "引文锚点",
+      "expected": {
+        "paragraph": 2,
+        "start": 16,
+        "end": 20
+      }
+    },
+    {
+      "name": "anchor-无命中-null",
+      "content": "第一段开头。\n\n林昭拔出青霜剑，剑光如水。\n\n第三段出现【青霜剑】二字，随后剑光再起，剑光不息。",
+      "quote": "不存在的引文",
+      "expected": null
+    },
+    {
+      "name": "anchor-空引文-null",
+      "content": "第一段开头。\n\n林昭拔出青霜剑，剑光如水。\n\n第三段出现【青霜剑】二字，随后剑光再起，剑光不息。",
+      "quote": "",
+      "expected": null
+    }
+  ],
+  "quoteHash": [
+    {
+      "name": "quoteHash-中文引文",
+      "quote": "林昭拔出青霜剑",
+      "expected": "b5f55ead6bfa3b7f"
+    },
+    {
+      "name": "quoteHash-空串仍可哈希（调用方路由层已拒空）",
+      "quote": "",
+      "expected": "e3b0c44298fc1c14"
+    },
+    {
+      "name": "quoteHash-含星形字符（UTF-8 字节域）",
+      "quote": "𝄞引文",
+      "expected": "c13760e21befda3f"
     }
   ]
 }

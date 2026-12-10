@@ -292,9 +292,11 @@ import {
   normalizeFindingText,
   parseReviewLedgerFile,
   projectLedgerEntries,
+  resolveEvidenceAnchor,
   REVIEW_DISPOSITION_STATUSES,
   reviewLedgerRelativePath,
   revokeReviewDisposition,
+  type EvidenceAnchor,
   type LedgerFinding,
   type ReviewLedgerFile,
 } from "@actalk/inkos-core";
@@ -4261,7 +4263,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   };
 
   /** 章正文指纹；章文件缺失/读不到 → null（读面不臆测）。 */
-  const ledgerChapterContentHash = async (
+  const ledgerChapterContent = async (
     bookId: string,
     chapter: number,
   ): Promise<string | null> => {
@@ -4269,7 +4271,14 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const files = await readdir(chaptersDir).catch(() => [] as string[]);
     const match = findChapterFileByNumber(files, chapter);
     if (!match) return null;
-    const content = await readFile(join(chaptersDir, match), "utf-8").catch(() => null);
+    return readFile(join(chaptersDir, match), "utf-8").catch(() => null);
+  };
+
+  const ledgerChapterContentHash = async (
+    bookId: string,
+    chapter: number,
+  ): Promise<string | null> => {
+    const content = await ledgerChapterContent(bookId, chapter);
     return content === null ? null : chapterReviewContentHash(content, chapter);
   };
 
@@ -4324,15 +4333,42 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       typeof body.reason === "string" && normalizeFindingText(body.reason).length > 0
         ? body.reason
         : undefined;
+    // R121 批二/1841 号：证据锚引文与三段说明（可选；缺省=保留既有）。引文由
+    // 服务端在章正文里定位落锚——定位不到 400 同文案（两腿逐字同），宁可无锚
+    // 不臆测；三段说明缺省保留既有、携带新值原位替换（apply 合并语义）。
+    const evidenceQuote =
+      typeof body.evidenceQuote === "string" && body.evidenceQuote.length > 0
+        ? body.evidenceQuote
+        : undefined;
+    const nonEmptyText = (value: unknown): string | undefined =>
+      typeof value === "string" && normalizeFindingText(value).length > 0 ? value : undefined;
+    const alternativeExplanation = nonEmptyText(body.alternativeExplanation);
+    const readerImpact = nonEmptyText(body.readerImpact);
+    const fixSuggestion = nonEmptyText(body.fixSuggestion);
     const releaseLock = await state.acquireBookLock(id);
     try {
       const file = await readReviewLedgerFile(id);
       if (reviewLedgerRevisionConflict(file, revision)) {
         return c.json({ error: "review-ledger revision conflict", revision: file.revision }, 409);
       }
-      const contentHash = await ledgerChapterContentHash(id, chapter);
+      // 带引文处置时一次读取正文：指纹与锚定位共用同一份内容（读取面一致）。
+      const content =
+        evidenceQuote === undefined
+          ? null
+          : await ledgerChapterContent(id, chapter);
+      const contentHash = content === null
+        ? await ledgerChapterContentHash(id, chapter)
+        : chapterReviewContentHash(content, chapter);
       if (contentHash === null) {
         return c.json({ error: "chapter not found" }, 404);
+      }
+      let evidence: EvidenceAnchor | undefined;
+      if (evidenceQuote !== undefined) {
+        const resolved = content === null ? null : resolveEvidenceAnchor(content, evidenceQuote);
+        if (resolved === null) {
+          return c.json({ error: "evidence quote not found in chapter" }, 400);
+        }
+        evidence = resolved;
       }
       const { file: next, entry } = applyReviewDisposition(file, {
         chapter,
@@ -4342,6 +4378,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         reason,
         contentHash,
         now: new Date().toISOString(),
+        evidence,
+        alternativeExplanation,
+        readerImpact,
+        fixSuggestion,
       });
       await writeReviewLedgerFile(id, next);
       return c.json({ ok: true, revision: next.revision, entry });

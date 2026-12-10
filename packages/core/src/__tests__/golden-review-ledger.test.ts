@@ -8,11 +8,14 @@ import {
   normalizeFindingText,
   parseReviewLedgerFile,
   projectLedgerEntries,
+  quoteHashOf,
+  resolveEvidenceAnchor,
   REVIEW_DISPOSITION_STATUSES,
   revokeReviewDisposition,
   type ReviewLedgerEntry,
   type ReviewLedgerStatus,
 } from "../utils/review-ledger.js";
+import { resolveEvidenceAnchorShape } from "../utils/review-ledger-text.js";
 import { chapterReviewContentHash } from "../utils/chapter-review-hash.js";
 
 /**
@@ -46,6 +49,8 @@ const vectors = JSON.parse(
   }>;
   projection: ReadonlyArray<{ name: string; entries: ReadonlyArray<Record<string, unknown>>; contentHashByChapter: ReadonlyArray<[number, string]>; expected: unknown }>;
   contentHash: ReadonlyArray<{ name: string; chapter: number; content: string; expected: string }>;
+  anchor: ReadonlyArray<{ name: string; content: string; quote: string; hintStart?: number; expected: { paragraph: number; start: number; end: number } | null }>;
+  quoteHash: ReadonlyArray<{ name: string; quote: string; expected: string }>;
 };
 
 describe("golden-review-ledger", () => {
@@ -106,6 +111,32 @@ describe("golden-review-ledger", () => {
   it("content hashes match the shared vectors (byte-identical cross-engine fingerprint)", () => {
     for (const c of vectors.contentHash) {
       expect(chapterReviewContentHash(c.content, c.chapter), `contentHash '${c.name}' drifted`).toBe(c.expected);
+    }
+  });
+
+  it("evidence anchors match the shared vectors (paragraph/UTF-16 offsets, hint nearest-hit)", () => {
+    for (const c of vectors.anchor) {
+      const got = resolveEvidenceAnchorShape(c.content, c.quote, c.hintStart);
+      expect(got, `anchor '${c.name}' drifted`).toEqual(c.expected);
+      // 包装组合面：shape+quoteHash/编码/锚版本一次成型；null 传播。
+      const wrapped = resolveEvidenceAnchor(c.content, c.quote, c.hintStart);
+      if (got === null) {
+        expect(wrapped, `anchor wrap '${c.name}' drifted`).toBeNull();
+      } else {
+        expect(wrapped, `anchor wrap '${c.name}' drifted`).toEqual({
+          ...c.expected,
+          encoding: "utf-16",
+          quote: c.quote,
+          quoteHash: quoteHashOf(c.quote),
+          anchorVersion: 1,
+        });
+      }
+    }
+  });
+
+  it("quote hashes match the shared vectors (sha256 head-16 hex, byte domain)", () => {
+    for (const c of vectors.quoteHash) {
+      expect(quoteHashOf(c.quote), `quoteHash '${c.name}' drifted`).toBe(c.expected);
     }
   });
 

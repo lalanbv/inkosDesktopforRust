@@ -17,7 +17,14 @@
  * candidate（候选）保留在闭集里供宽容读与批二产生点。
  */
 
+import { createHash } from "node:crypto";
 import { join } from "node:path";
+import {
+  EVIDENCE_ANCHOR_ENCODING,
+  EVIDENCE_ANCHOR_VERSION,
+  resolveEvidenceAnchorShape,
+  type EvidenceAnchorShape,
+} from "./review-ledger-text.js";
 
 export const REVIEW_LEDGER_VERSION = 1;
 export const REVIEW_LEDGER_FILE_NAME = "review-ledger.json";
@@ -54,6 +61,28 @@ const SUPPRESSING_STATUSES: ReadonlySet<ReviewLedgerStatus> = new Set([
   "ignored",
 ]);
 
+/**
+ * 证据锚（R121 批二/1841 号）：引文在章正文中的规范化定位。偏移编码固定
+ * UTF-16 码元（与 R103 批注锚同码元域）；quoteHash=引文 sha256 前 16 hex；
+ * 锚版本首版恒 1。段落号语义见 `resolveEvidenceAnchorShape`。
+ */
+export interface EvidenceAnchor {
+  readonly paragraph: number;
+  readonly start: number;
+  readonly end: number;
+  readonly encoding: "utf-16";
+  readonly quote: string;
+  readonly quoteHash: string;
+  readonly anchorVersion: number;
+}
+
+/** 三段说明（模型供给；缺省=未给，程序不代拟——读面显示，磁盘零派生）。 */
+export interface ThreePartExplanations {
+  readonly alternativeExplanation?: string;
+  readonly readerImpact?: string;
+  readonly fixSuggestion?: string;
+}
+
 export interface ReviewLedgerEntry {
   /** 账本条目号（"a-000001" 递增；撤销后号不复用）。 */
   readonly id: string;
@@ -70,6 +99,14 @@ export interface ReviewLedgerEntry {
   readonly contentHash: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** 证据锚（批二；处置携带引文时由服务端定位落盘）。 */
+  readonly evidence?: EvidenceAnchor;
+  /** 三段说明（批二；模型/处置载荷供给，缺省=未给）。 */
+  readonly alternativeExplanation?: string;
+  /** 三段说明（批二）。 */
+  readonly readerImpact?: string;
+  /** 三段说明（批二）。 */
+  readonly fixSuggestion?: string;
 }
 
 export interface ReviewLedgerFile {
@@ -90,6 +127,69 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * 引文哈希：sha256 前 16 hex（与 R104 sourceFingerprint / 章正文指纹同形制——
+ * 前 16 hex 截断；UTF-8 字节域，Rust 镜像 sha256 同截断，golden `quoteHash`
+ * 组逐字节对拍）。
+ */
+export function quoteHashOf(quote: string): string {
+  return createHash("sha256").update(quote, "utf-8").digest("hex").slice(0, 16);
+}
+
+const QUOTE_HASH_PATTERN = /^[0-9a-f]{16}$/;
+
+/**
+ * 宽松读锚校验（parse 层）：evidence 对象任一子键形态不符→null（整锚丢弃，
+ * 条目无锚也成立——锚是辅助面非键）。子键判据=段落号正整数/起止偏移非负整数
+ * 且 start≤end/encoding 恒 "utf-16"/quote 非空/quoteHash 16 hex 小写/
+ * anchorVersion 正整数。
+ */
+export function parseEvidenceAnchor(value: unknown): EvidenceAnchor | null {
+  if (!isPlainObject(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const paragraph = raw.paragraph;
+  const start = raw.start;
+  const end = raw.end;
+  if (typeof paragraph !== "number" || !Number.isInteger(paragraph) || paragraph < 1) return null;
+  if (typeof start !== "number" || !Number.isInteger(start) || start < 0) return null;
+  if (typeof end !== "number" || !Number.isInteger(end) || end < start) return null;
+  if (raw.encoding !== EVIDENCE_ANCHOR_ENCODING) return null;
+  if (!isNonEmptyString(raw.quote)) return null;
+  if (typeof raw.quoteHash !== "string" || !QUOTE_HASH_PATTERN.test(raw.quoteHash)) return null;
+  const version = raw.anchorVersion;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
+  return {
+    paragraph,
+    start,
+    end,
+    encoding: EVIDENCE_ANCHOR_ENCODING,
+    quote: raw.quote,
+    quoteHash: raw.quoteHash,
+    anchorVersion: version,
+  };
+}
+
+/**
+ * 证据锚规范化（批二）：章正文+引文 → 落账本形态（shape=段落号/起止偏移，
+ * 包装补编码/引文哈希/锚版本）。找不到→null（路由层转 400，宁可无锚不臆测）。
+ * 纯文本定位面在浏览器安全子路径 `resolveEvidenceAnchorShape`。
+ */
+export function resolveEvidenceAnchor(
+  content: string,
+  quote: string,
+  hintStart?: number,
+): EvidenceAnchor | null {
+  const shape: EvidenceAnchorShape | null = resolveEvidenceAnchorShape(content, quote, hintStart);
+  if (shape === null) return null;
+  return {
+    ...shape,
+    encoding: EVIDENCE_ANCHOR_ENCODING,
+    quote,
+    quoteHash: quoteHashOf(quote),
+    anchorVersion: EVIDENCE_ANCHOR_VERSION,
+  };
 }
 
 /**
@@ -124,6 +224,9 @@ export function parseReviewLedgerFile(text: string): ReviewLedgerFile {
       }
       if (!isNonEmptyString(contentHash)) continue;
       if (!isNonEmptyString(createdAt) || !isNonEmptyString(updatedAt)) continue;
+      // 证据锚（批二）：整对象作为校验单元——任一子键形态不符→整锚丢弃（锚是
+      // 辅助面非键，条目无锚也成立，宁缺毋滥）。子键校验见 parseEvidenceAnchor。
+      const anchor = parseEvidenceAnchor(item.evidence);
       const entry: ReviewLedgerEntry = {
         id,
         chapter,
@@ -134,6 +237,10 @@ export function parseReviewLedgerFile(text: string): ReviewLedgerFile {
         createdAt,
         updatedAt,
         ...(isNonEmptyString(item.reason) ? { reason: item.reason } : {}),
+        ...(anchor !== null ? { evidence: anchor } : {}),
+        ...(isNonEmptyString(item.alternativeExplanation) ? { alternativeExplanation: item.alternativeExplanation } : {}),
+        ...(isNonEmptyString(item.readerImpact) ? { readerImpact: item.readerImpact } : {}),
+        ...(isNonEmptyString(item.fixSuggestion) ? { fixSuggestion: item.fixSuggestion } : {}),
       };
       entries.push(entry);
     }
@@ -158,9 +265,13 @@ export function parseReviewLedgerFile(text: string): ReviewLedgerFile {
  */
 import { findingLedgerKey, type FindingLedgerKey } from "./review-ledger-text.js";
 export {
+  EVIDENCE_ANCHOR_ENCODING,
+  EVIDENCE_ANCHOR_VERSION,
   findingLedgerKey,
   normalizeFindingText,
+  resolveEvidenceAnchorShape,
   UNCATEGORIZED_FINDING_CATEGORY,
+  type EvidenceAnchorShape,
   type FindingLedgerKey,
 } from "./review-ledger-text.js";
 
@@ -194,6 +305,14 @@ export interface ApplyDispositionInput {
   readonly contentHash: string;
   /** ISO 时间戳（调用方传，纯函数不取时钟）。 */
   readonly now: string;
+  /** 证据锚（批二；服务端定位好传入，纯函数不 I/O；缺省=保留既有锚）。 */
+  readonly evidence?: EvidenceAnchor;
+  /** 三段说明·备选解释（批二；缺省=保留既有）。 */
+  readonly alternativeExplanation?: string;
+  /** 三段说明·读者影响（批二；缺省=保留既有）。 */
+  readonly readerImpact?: string;
+  /** 三段说明·修复建议（批二；缺省=保留既有）。 */
+  readonly fixSuggestion?: string;
 }
 
 export interface ApplyDispositionResult {
@@ -201,7 +320,9 @@ export interface ApplyDispositionResult {
   readonly entry: ReviewLedgerEntry;
 }
 
-/** 处置（upsert）：同键原位改处置（id/createdAt 不变），否则新条目；revision+1。 */
+/** 处置（upsert）：同键原位改处置（id/createdAt 不变），否则新条目；revision+1。
+ * 批二合并语义：reason/evidence/三段说明缺省=保留既有（与新值同幂等），携带
+ * 新值=原位替换（锚反映当前引文、说明反映当前处置载荷）。 */
 export function applyReviewDisposition(
   file: ReviewLedgerFile,
   input: ApplyDispositionInput,
@@ -219,6 +340,26 @@ export function applyReviewDisposition(
             ? {}
             : { reason: existing.reason }
           : { reason: input.reason }),
+        ...(input.evidence === undefined
+          ? existing.evidence === undefined
+            ? {}
+            : { evidence: existing.evidence }
+          : { evidence: input.evidence }),
+        ...(input.alternativeExplanation === undefined
+          ? existing.alternativeExplanation === undefined
+            ? {}
+            : { alternativeExplanation: existing.alternativeExplanation }
+          : { alternativeExplanation: input.alternativeExplanation }),
+        ...(input.readerImpact === undefined
+          ? existing.readerImpact === undefined
+            ? {}
+            : { readerImpact: existing.readerImpact }
+          : { readerImpact: input.readerImpact }),
+        ...(input.fixSuggestion === undefined
+          ? existing.fixSuggestion === undefined
+            ? {}
+            : { fixSuggestion: existing.fixSuggestion }
+          : { fixSuggestion: input.fixSuggestion }),
       }
     : {
         id: nextLedgerEntryId(file.entries),
@@ -230,6 +371,10 @@ export function applyReviewDisposition(
         createdAt: input.now,
         updatedAt: input.now,
         ...(input.reason === undefined ? {} : { reason: input.reason }),
+        ...(input.evidence === undefined ? {} : { evidence: input.evidence }),
+        ...(input.alternativeExplanation === undefined ? {} : { alternativeExplanation: input.alternativeExplanation }),
+        ...(input.readerImpact === undefined ? {} : { readerImpact: input.readerImpact }),
+        ...(input.fixSuggestion === undefined ? {} : { fixSuggestion: input.fixSuggestion }),
       };
   const entries = existing
     ? file.entries.map((entry) => (entry.id === existing.id ? nextEntry : entry))

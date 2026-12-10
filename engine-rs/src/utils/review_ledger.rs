@@ -73,6 +73,21 @@ fn is_suppressing(status: ReviewLedgerStatus) -> bool {
 /// 发现项类别缺省类（TS Observation.category 可选；宁可少吞不臆测归类）。
 pub const UNCATEGORIZED_FINDING_CATEGORY: &str = "uncategorized";
 
+/// 证据锚（R121 批二/1841 号）：引文在章正文中的规范化定位。偏移编码固定
+/// UTF-16 码元（与 R103 批注锚同码元域）；quote_hash=引文 sha256 前 16 hex；
+/// 锚版本首版恒 1。段落号语义见 [`resolve_evidence_anchor_shape`]。
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceAnchor {
+    pub paragraph: u32,
+    pub start: u32,
+    pub end: u32,
+    pub encoding: String,
+    pub quote: String,
+    pub quote_hash: String,
+    pub anchor_version: u32,
+}
+
 /// 账本条目。字段面与 TS `ReviewLedgerEntry` 同构（camelCase 序列化）。
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +106,18 @@ pub struct ReviewLedgerEntry {
     pub content_hash: String,
     pub created_at: String,
     pub updated_at: String,
+    /// 证据锚（批二；处置携带引文时由服务端定位落盘）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<EvidenceAnchor>,
+    /// 三段说明·备选解释（批二；缺省=未给）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative_explanation: Option<String>,
+    /// 三段说明·读者影响（批二）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_impact: Option<String>,
+    /// 三段说明·修复建议（批二）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_suggestion: Option<String>,
 }
 
 /// 账本文件。revision 为整文件修订号（处置/撤销 +1；409 并发控制依据）。
@@ -188,6 +215,10 @@ pub fn parse_review_ledger_file(text: &str) -> ReviewLedgerFile {
             content_hash,
             created_at,
             updated_at,
+            evidence: parse_evidence_anchor(item.get("evidence")),
+            alternative_explanation: non_empty_str(item.get("alternativeExplanation")),
+            reader_impact: non_empty_str(item.get("readerImpact")),
+            fix_suggestion: non_empty_str(item.get("fixSuggestion")),
         });
     }
     let revision = match raw.get("revision").and_then(Value::as_i64) {
@@ -211,6 +242,143 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+// ── R121 批二/1841 号：证据锚规范化（TS review-ledger-text.ts / review-ledger.ts 镜像）──
+
+pub const EVIDENCE_ANCHOR_ENCODING: &str = "utf-16";
+pub const EVIDENCE_ANCHOR_VERSION: u32 = 1;
+
+/// 锚定位形态（段落号+起止偏移，UTF-16 码元域）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceAnchorShape {
+    pub paragraph: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+/**
+ * 证据锚定位（纯函数；TS `resolveEvidenceAnchorShape` 同构）。
+ *
+ * 偏移与 hint 都在 **UTF-16 码元域**（TS 字符串下标语义）——Rust 侧把 content/
+ * quote 先 `encode_utf16()` 再在同域定位；命中判定照 R103 批注锚 exact 档：
+ * 有 hint 取距 hint 最近的命中（并列取更早），无 hint 取首个；找不到→None。
+ * 段号分段符=连续换行 ≥2 的非重叠贪婪 run，run 完全位于命中之前（末下标+1
+ * ≤ start）才计数——与 JS `\n{2,}` 全量匹配语义一致。共享 golden `anchor`
+ * 组逐项对拍（含中英混排与星形字符的码元鉴别力向量）。
+ */
+pub fn resolve_evidence_anchor_shape(
+    content: &str,
+    quote: &str,
+    hint_start: Option<usize>,
+) -> Option<EvidenceAnchorShape> {
+    let content_units: Vec<u16> = content.encode_utf16().collect();
+    let quote_units: Vec<u16> = quote.encode_utf16().collect();
+    if quote_units.is_empty() || quote_units.len() > content_units.len() {
+        return None;
+    }
+    let hits: Vec<usize> = (0..=content_units.len() - quote_units.len())
+        .filter(|&index| content_units[index..index + quote_units.len()] == quote_units[..])
+        .collect();
+    let hit = match hint_start {
+        Some(hint) => hits
+            .iter()
+            .copied()
+            .min_by_key(|&candidate| (candidate.abs_diff(hint), candidate))?,
+        None => *hits.first()?,
+    };
+    let end = hit + quote_units.len();
+    // 非重叠贪婪扫描连续换行 run（≥2），run 末下标+1 ≤ hit 才计数（JS match
+    // 完全位于命中之前的语义；run 后从末尾继续=贪婪不重叠）。
+    let mut paragraph: u32 = 1;
+    let mut index = 0usize;
+    while index < content_units.len() {
+        if content_units[index] != 0x0A {
+            index += 1;
+            continue;
+        }
+        let mut run_end = index;
+        while run_end + 1 < content_units.len() && content_units[run_end + 1] == 0x0A {
+            run_end += 1;
+        }
+        if run_end > index && run_end < hit {
+            paragraph += 1;
+        }
+        index = run_end + 1;
+    }
+    Some(EvidenceAnchorShape {
+        paragraph,
+        start: u32::try_from(hit).ok()?,
+        end: u32::try_from(end).ok()?,
+    })
+}
+
+/// 引文哈希：sha256 前 16 hex（UTF-8 字节域；TS `quoteHashOf` 逐字节同构）。
+pub fn quote_hash_of(quote: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(quote.as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    hex[..16].to_string()
+}
+
+/// 宽松读锚校验（parse 层）：evidence 对象任一子键形态不符→None（整锚丢弃，
+/// 条目无锚也成立——锚是辅助面非键）。
+pub fn parse_evidence_anchor(value: Option<&Value>) -> Option<EvidenceAnchor> {
+    let raw = value?.as_object()?;
+    let paragraph = raw.get("paragraph")?.as_u64()?;
+    if paragraph == 0 {
+        return None;
+    }
+    let start = raw.get("start")?.as_u64()?;
+    let end = raw.get("end")?.as_u64()?;
+    if end < start {
+        return None;
+    }
+    if raw.get("encoding")?.as_str()? != EVIDENCE_ANCHOR_ENCODING {
+        return None;
+    }
+    let quote = non_empty_str(raw.get("quote"))?;
+    let quote_hash = raw.get("quoteHash")?.as_str()?;
+    if quote_hash.len() != 16
+        || !quote_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let anchor_version = raw.get("anchorVersion")?.as_u64()?;
+    if anchor_version == 0 {
+        return None;
+    }
+    Some(EvidenceAnchor {
+        paragraph: u32::try_from(paragraph).ok()?,
+        start: u32::try_from(start).ok()?,
+        end: u32::try_from(end).ok()?,
+        encoding: EVIDENCE_ANCHOR_ENCODING.to_string(),
+        quote,
+        quote_hash: quote_hash.to_string(),
+        anchor_version: u32::try_from(anchor_version).ok()?,
+    })
+}
+
+/// 证据锚规范化（批二）：章正文+引文 → 落账本形态。找不到→None（路由层转 400）。
+pub fn resolve_evidence_anchor(
+    content: &str,
+    quote: &str,
+    hint_start: Option<usize>,
+) -> Option<EvidenceAnchor> {
+    let shape = resolve_evidence_anchor_shape(content, quote, hint_start)?;
+    Some(EvidenceAnchor {
+        paragraph: shape.paragraph,
+        start: shape.start,
+        end: shape.end,
+        encoding: EVIDENCE_ANCHOR_ENCODING.to_string(),
+        quote: quote.to_string(),
+        quote_hash: quote_hash_of(quote),
+        anchor_version: EVIDENCE_ANCHOR_VERSION,
+    })
 }
 
 /// JS `\s` 集谓词（White_Space ∪ U+FEFF；`char::is_whitespace` 不含 U+FEFF）。
@@ -274,6 +442,7 @@ pub fn next_ledger_entry_id(entries: &[ReviewLedgerEntry]) -> String {
 }
 
 /// 处置输入（contentHash/now 由调用方算好传入；纯函数不 I/O 不取时钟）。
+/// 批二：evidence/三段说明缺省=保留既有，携带新值=原位替换（TS 同语义）。
 #[derive(Debug, Clone)]
 pub struct ApplyDispositionInput<'a> {
     pub chapter: u32,
@@ -283,6 +452,10 @@ pub struct ApplyDispositionInput<'a> {
     pub reason: Option<&'a str>,
     pub content_hash: &'a str,
     pub now: &'a str,
+    pub evidence: Option<EvidenceAnchor>,
+    pub alternative_explanation: Option<&'a str>,
+    pub reader_impact: Option<&'a str>,
+    pub fix_suggestion: Option<&'a str>,
 }
 
 /// 处置（upsert）：同键原位改处置（id/createdAt 不变），否则新条目；revision+1。
@@ -304,6 +477,18 @@ pub fn apply_review_disposition(
             if let Some(reason) = input.reason {
                 next.reason = Some(reason.to_string());
             }
+            if let Some(evidence) = &input.evidence {
+                next.evidence = Some(evidence.clone());
+            }
+            if let Some(explanation) = input.alternative_explanation {
+                next.alternative_explanation = Some(explanation.to_string());
+            }
+            if let Some(impact) = input.reader_impact {
+                next.reader_impact = Some(impact.to_string());
+            }
+            if let Some(suggestion) = input.fix_suggestion {
+                next.fix_suggestion = Some(suggestion.to_string());
+            }
             next
         }
         None => ReviewLedgerEntry {
@@ -316,6 +501,10 @@ pub fn apply_review_disposition(
             content_hash: input.content_hash.to_string(),
             created_at: input.now.to_string(),
             updated_at: input.now.to_string(),
+            evidence: input.evidence.clone(),
+            alternative_explanation: input.alternative_explanation.map(str::to_string),
+            reader_impact: input.reader_impact.map(str::to_string),
+            fix_suggestion: input.fix_suggestion.map(str::to_string),
         },
     };
     let mut entries = file.entries.clone();
@@ -630,6 +819,12 @@ mod tests {
                         .and_then(Value::as_str)
                         .expect("contentHash"),
                     now,
+                    evidence: parse_evidence_anchor(input.get("evidence")),
+                    alternative_explanation: input
+                        .get("alternativeExplanation")
+                        .and_then(Value::as_str),
+                    reader_impact: input.get("readerImpact").and_then(Value::as_str),
+                    fix_suggestion: input.get("fixSuggestion").and_then(Value::as_str),
                 },
             );
             let expected = case.get("expected").expect("expected");
@@ -757,5 +952,98 @@ mod tests {
                 "contentHash '{name}' drifted"
             );
         }
+    }
+
+    #[test]
+    fn golden_evidence_anchor_shape_matches() {
+        // 批二/1841：锚定位两腿同构咬合点——段落号与 UTF-16 码元偏移逐项对拍
+        //（含中文与星形字符的码元鉴别力向量；Rust 侧 hint/offset 全在码元域）。
+        for case in vectors()
+            .get("anchor")
+            .and_then(Value::as_array)
+            .expect("anchor 组")
+        {
+            let name = case.get("name").and_then(Value::as_str).expect("name");
+            let got = resolve_evidence_anchor_shape(
+                case.get("content")
+                    .and_then(Value::as_str)
+                    .expect("content"),
+                case.get("quote").and_then(Value::as_str).expect("quote"),
+                case.get("hintStart")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as usize),
+            );
+            let expected = case.get("expected").expect("expected");
+            match got {
+                None => assert!(
+                    expected.is_null(),
+                    "anchor '{name}' drifted: got None, expected {expected}"
+                ),
+                Some(shape) => {
+                    let paragraph = expected
+                        .get("paragraph")
+                        .and_then(Value::as_u64)
+                        .expect("paragraph");
+                    let start = expected
+                        .get("start")
+                        .and_then(Value::as_u64)
+                        .expect("start");
+                    let end = expected.get("end").and_then(Value::as_u64).expect("end");
+                    assert_eq!(
+                        (
+                            u64::from(shape.paragraph),
+                            u64::from(shape.start),
+                            u64::from(shape.end)
+                        ),
+                        (paragraph, start, end),
+                        "anchor '{name}' drifted"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn golden_quote_hash_matches() {
+        // 批二/1841：引文哈希逐字节对拍（sha256 前 16 hex，UTF-8 字节域）。
+        for case in vectors()
+            .get("quoteHash")
+            .and_then(Value::as_array)
+            .expect("quoteHash 组")
+        {
+            let name = case.get("name").and_then(Value::as_str).expect("name");
+            let got = quote_hash_of(case.get("quote").and_then(Value::as_str).expect("quote"));
+            assert_eq!(
+                got,
+                case.get("expected")
+                    .and_then(Value::as_str)
+                    .expect("expected"),
+                "quoteHash '{name}' drifted"
+            );
+        }
+    }
+
+    #[test]
+    fn evidence_anchor_parse_rejects_malformed_units() {
+        // 宽松读锚校验（整锚丢弃语义；TS parseEvidenceAnchor 同判据）。
+        use serde_json::json;
+        let valid = json!({
+            "paragraph": 2, "start": 16, "end": 24, "encoding": "utf-16",
+            "quote": "剑光如水", "quoteHash": quote_hash_of("剑光如水"), "anchorVersion": 1
+        });
+        assert!(parse_evidence_anchor(Some(&valid)).is_some());
+        let mut broken = valid.clone();
+        broken["encoding"] = json!("utf-8");
+        assert!(parse_evidence_anchor(Some(&broken)).is_none());
+        let mut broken = valid.clone();
+        broken["end"] = json!(15);
+        assert!(parse_evidence_anchor(Some(&broken)).is_none());
+        let mut broken = valid.clone();
+        broken["quoteHash"] = json!("TOO-SHORT");
+        assert!(parse_evidence_anchor(Some(&broken)).is_none());
+        let mut broken = valid.clone();
+        broken["paragraph"] = json!(0);
+        assert!(parse_evidence_anchor(Some(&broken)).is_none());
+        assert!(parse_evidence_anchor(None).is_none());
     }
 }
