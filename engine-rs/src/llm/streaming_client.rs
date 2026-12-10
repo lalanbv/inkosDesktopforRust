@@ -128,6 +128,52 @@ impl StreamDeadlineSpec {
             std::env::var(ENV_REQUEST_TIMEOUT).ok().as_deref(),
         )
     }
+
+    /// R110/1835 号：首事件超时随提示规模自适应（v20 深化三 §4.5——「预估
+    /// 预填耗时加余量，设总上限」）。只在缺省档生效（env 与显式 first_override
+    /// 都未给时）：first_event = min(基线 ×2〔总上限〕, 基线 + 估算预填耗时
+    /// 〔每估算 token 10ms，与 TS FIRST_EVENT_ADAPTIVE_MS_PER_TOKEN 同值〕)。
+    /// 长提示不误杀、短提示（增量可忽略）不放宽。
+    pub fn resolve_adaptive(
+        defaults: Self,
+        first_override: Option<u64>,
+        idle_override: Option<u64>,
+        prompt_tokens_estimate: Option<u32>,
+    ) -> Self {
+        let spec = Self::resolve(defaults, first_override, idle_override);
+        let env_explicit = std::env::var(ENV_FIRST_EVENT_TIMEOUT)
+            .ok()
+            .as_deref()
+            .and_then(parse_positive_timeout)
+            .is_some();
+        if env_explicit || first_override.is_some() {
+            return spec;
+        }
+        let Some(estimate) = prompt_tokens_estimate else {
+            return spec;
+        };
+        if estimate == 0 {
+            return spec;
+        }
+        const ADAPTIVE_MS_PER_TOKEN: u64 = 10;
+        let base = defaults.first_event_ms;
+        // 最小步进阈值（与 TS adaptiveFirstEventTimeout 的 5% 阈值同构）：
+        // 估算增量不足基线 5% 时维持基线（「短提示下不放宽」）。
+        let delta = (estimate as u64).saturating_mul(ADAPTIVE_MS_PER_TOKEN);
+        if delta < base / 20 {
+            return spec;
+        }
+        let cap = base.saturating_mul(2);
+        spec_with_first(spec, base.saturating_add(delta).min(cap))
+    }
+}
+
+/// 带新 first_event_ms 的规格副本（resolve_adaptive 专用）。
+fn spec_with_first(spec: StreamDeadlineSpec, first_event_ms: u64) -> StreamDeadlineSpec {
+    StreamDeadlineSpec {
+        first_event_ms,
+        ..spec
+    }
 }
 
 /// TS 环境变量名逐字。
@@ -496,7 +542,12 @@ pub enum StreamError {
     /// 输出上限（889 号：finish_reason=length/max_tokens 的结构化变体——
     /// 结构化 worker 基座 MODEL_OUTPUT_LIMIT 分流面；TS stopReason "length"
     /// 对应物。Display 文本与原 Protocol 形态逐字一致）。
-    OutputLimit(String),
+    /// R110/1835 号：`content` = 已生成正文（空正文判定供有界补救——
+    /// TS `PartialResponseError.partialContent` 对应物）。
+    OutputLimit {
+        reason: String,
+        content: String,
+    },
     /// 流不活动超时（130 号：TS `LLMStreamInactivityError` 对应物——
     /// 首事件窗内无任何流事件 / 空闲窗内无新事件）。
     Inactivity {
@@ -568,7 +619,7 @@ impl std::fmt::Display for StreamError {
                 write!(f, "HTTP {code}: {sanitized}")
             }
             StreamError::Protocol(message) => write!(f, "{message}"),
-            StreamError::OutputLimit(reason) => {
+            StreamError::OutputLimit { reason, .. } => {
                 write!(f, "model reached the output limit ({reason})")
             }
             StreamError::Inactivity { stage, timeout_ms } => match stage {
@@ -791,12 +842,20 @@ impl StreamingChatClient {
                     .and_then(Value::as_str),
                 Some("length") | Some("max_tokens")
             ) {
-                return Err(StreamError::OutputLimit(
-                    json.pointer("/choices/0/finish_reason")
+                // R110/1835 号：content = 已生成正文（有界补救的空正文判定面）。
+                let content = json
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                return Err(StreamError::OutputLimit {
+                    reason: json
+                        .pointer("/choices/0/finish_reason")
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
-                ));
+                    content,
+                });
             }
             let tool_calls: Vec<StreamedToolCall> = message
                 .get("tool_calls")
@@ -978,9 +1037,11 @@ impl StreamingChatClient {
             terminal_finish_reason.as_deref(),
             Some("length") | Some("max_tokens")
         ) {
-            return Err(StreamError::OutputLimit(
-                terminal_finish_reason.unwrap_or_default(),
-            ));
+            // R110/1835 号：content = 已生成正文（有界补救的空正文判定面）。
+            return Err(StreamError::OutputLimit {
+                reason: terminal_finish_reason.unwrap_or_default(),
+                content: content.clone(),
+            });
         }
         if content.is_empty() && tool_call_deltas.is_empty() {
             if !reasoning.is_empty() {
@@ -2658,5 +2719,52 @@ mod tests {
         assert_eq!(completion.content, "");
         assert_eq!(completion.tool_calls.len(), 1);
         assert_eq!(completion.tool_calls[0].name, "write");
+    }
+
+    /// R110/1835 号：首事件超时随提示规模自适应——缺省档抬升（封顶基线 ×2）、
+    /// 短提示/零估算恒基线、显式 override 完全尊重（不自适应）。
+    #[test]
+    fn resolve_adaptive_scales_first_event_with_prompt_size() {
+        // 短提示：增量不足 → 恒基线。
+        let short = StreamDeadlineSpec::resolve_adaptive(
+            StreamDeadlineSpec::PIPELINE,
+            None,
+            None,
+            Some(100),
+        );
+        assert_eq!(short.first_event_ms, 300_000);
+        // 零/未估 → 基线。
+        let zero =
+            StreamDeadlineSpec::resolve_adaptive(StreamDeadlineSpec::PIPELINE, None, None, Some(0));
+        assert_eq!(zero.first_event_ms, 300_000);
+        let none =
+            StreamDeadlineSpec::resolve_adaptive(StreamDeadlineSpec::PIPELINE, None, None, None);
+        assert_eq!(none.first_event_ms, 300_000);
+        // 中等提示：基线 + est×10ms（5000 → +50s）。
+        let mid = StreamDeadlineSpec::resolve_adaptive(
+            StreamDeadlineSpec::PIPELINE,
+            None,
+            None,
+            Some(5_000),
+        );
+        assert_eq!(mid.first_event_ms, 350_000);
+        // 长提示：封顶基线 ×2（100k token → +1s → 封顶 600s）。
+        let long = StreamDeadlineSpec::resolve_adaptive(
+            StreamDeadlineSpec::PIPELINE,
+            None,
+            None,
+            Some(100_000),
+        );
+        assert_eq!(long.first_event_ms, 600_000);
+        // 显式 override：完全尊重，不自适应。
+        let overridden = StreamDeadlineSpec::resolve_adaptive(
+            StreamDeadlineSpec::PIPELINE,
+            Some(60_000),
+            None,
+            Some(100_000),
+        );
+        assert_eq!(overridden.first_event_ms, 60_000);
+        // 空闲窗不受自适应影响。
+        assert_eq!(mid.idle_ms, 180_000);
     }
 }

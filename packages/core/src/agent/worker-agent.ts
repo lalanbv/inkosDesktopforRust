@@ -21,6 +21,7 @@ import {
   createStreamMonitor,
   type LLMClient,
   type LLMMessage,
+  type LLMRetryNotice,
   type LLMResponse,
   type OnStreamProgress,
 } from "../llm/provider.js";
@@ -37,6 +38,8 @@ export interface WorkerAgentOptions {
   readonly maxTokens?: number;
   readonly webSearch?: boolean;
   readonly onStreamProgress?: OnStreamProgress;
+  // R110/1835 号：输出上限撞顶有界补救通知（透传到 chatCompletion）。
+  readonly onRetryNotice?: (notice: LLMRetryNotice) => void;
   readonly onTextDelta?: (text: string) => void;
   readonly signal?: AbortSignal;
   readonly onUsage?: (usage: LLMResponse["usage"]) => void;
@@ -220,6 +223,7 @@ function providerWorkerStream(
           ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
           ...(options.webSearch !== undefined ? { webSearch: options.webSearch } : {}),
           ...(options.onStreamProgress ? { onStreamProgress: options.onStreamProgress } : {}),
+          ...(options.onRetryNotice ? { onRetryNotice: options.onRetryNotice } : {}),
           onTextDelta: emitDelta,
           ...(signal ? { signal } : {}),
         });

@@ -6,7 +6,7 @@ import { loadWorkManifest } from "../harness/work-store.js";
 import { createSkillRegistry } from "../skills/registry.js";
 import { loadAvailableAgentSkills } from "../skills/builtin-loader.js";
 import { requiredWorkSkillIds, resolveWorkSkillActivations, resolveProfileSkillActivations, mergeActivatedSkillGuidance } from "../skills/activations.js";
-import type { LLMClient, LLMMessage, LLMResponse, OnStreamProgress } from "../llm/provider.js";
+import type { LLMClient, LLMMessage, LLMResponse, LLMRetryNotice, OnStreamProgress } from "../llm/provider.js";
 import { runWorkerAgent, runWorkerAgentTool, type WorkerResultTool } from "../agent/worker-agent.js";
 import { Type, type Static, type TSchema } from "@sinclair/typebox";
 import type { Logger } from "../utils/logger.js";
@@ -35,6 +35,8 @@ export interface AgentContext {
   readonly bookId?: string;
   readonly logger?: Logger;
   readonly onStreamProgress?: OnStreamProgress;
+  // R110/1835 号：输出上限撞顶有界补救通知（透传到 chat options）。
+  readonly onRetryNotice?: (notice: LLMRetryNotice) => void;
   readonly signal?: AbortSignal;
   readonly activatedSkills?: ReadonlyArray<ActivatedSkillGuidance>;
 }
@@ -57,6 +59,7 @@ export abstract class BaseAgent {
     return runWorkerAgent(this.ctx.client, this.ctx.model, await this.appendTaskSkillGuidance(messages, options?.maxTokens, options?.professionalGuidance), {
       temperature:options?.temperature,maxTokens:options?.maxTokens,
       onStreamProgress: this.ctx.onStreamProgress,
+      onRetryNotice: this.ctx.onRetryNotice,
       signal: this.ctx.signal,
     });
   }
@@ -78,6 +81,7 @@ export abstract class BaseAgent {
         requireToolAfterTruncation:options?.requireToolAfterTruncation,
         recoverOutputLimit:options?.recoverOutputLimit,
         onStreamProgress: this.ctx.onStreamProgress,
+        onRetryNotice: this.ctx.onRetryNotice,
         onUsage: (value) => { usage = value; },
       },
     );

@@ -9,7 +9,7 @@ import {changedSourceRegion} from '../utils/source-text.js';
 import {chapterReviewContentHash} from '../utils/chapter-review-hash.js';
 import {filterFindingsByLedger, parseReviewLedgerFile, reviewLedgerRelativePath} from '../utils/review-ledger.js';
 import {createBuiltInWorkProfileRegistry} from "../harness/builtin-profiles.js";
-import type { LLMClient, OnStreamProgress } from "../llm/provider.js";
+import type { LLMClient, LLMRetryNotice, OnStreamProgress } from "../llm/provider.js";
 import { createLLMClient, withLLMModel } from "../llm/provider.js";
 import type { Logger } from "../utils/logger.js";
 import type { BookConfig, FanficMode } from "../models/book.js";
@@ -129,6 +129,8 @@ export interface PipelineConfig {
   readonly modelOverrides?: Record<string, string | AgentLLMOverride>;
   readonly logger?: Logger;
   readonly onStreamProgress?: OnStreamProgress;
+  // R110/1835 号：输出上限撞顶有界补救通知（provider 层补救重试发起前回调）。
+  readonly onRetryNotice?: (notice: LLMRetryNotice) => void;
   readonly onContextCompression?: ContextCompressionCallback;
 }
 
@@ -476,6 +478,7 @@ export class PipelineRunner {
       bookId,
       logger: this.config.logger?.child(agent),
       onStreamProgress: this.config.onStreamProgress,
+      onRetryNotice: this.config.onRetryNotice,
       signal: this.currentAbortSignal(),
       activatedSkills: this.currentActivatedSkills(agent),
     };

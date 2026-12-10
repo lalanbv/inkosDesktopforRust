@@ -530,7 +530,7 @@ pub fn chat_turn_error_from_stream(
 ) -> ChatTurnError {
     let output_limit = matches!(
         error,
-        crate::llm::streaming_client::StreamError::OutputLimit(_)
+        crate::llm::streaming_client::StreamError::OutputLimit { .. }
     );
     ChatTurnError {
         message: error.to_string(),

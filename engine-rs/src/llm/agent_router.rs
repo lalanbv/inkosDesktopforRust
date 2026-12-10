@@ -565,12 +565,26 @@ impl AgentRouter {
         // R79/1726 号：服务级在途上限取号（None = 不限，零开销直通）。
         let _service_permit = self.acquire_service_slot(&endpoint.base_url).await;
         let client = self.client_for(&endpoint).await;
-        let completion = client
+        // R110/1835 号：首事件超时随提示规模自适应（缺省档生效）。
+        let deadline = crate::llm::streaming_client::StreamDeadlineSpec::resolve_adaptive(
+            crate::llm::streaming_client::StreamDeadlineSpec::PIPELINE,
+            None,
+            None,
+            Some(crate::llm::provider::estimate_text_tokens(
+                &messages
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )),
+        );
+        let effective_max_tokens = max_tokens.unwrap_or(endpoint.max_tokens);
+        let completion = match client
             .stream_chat(&ChatCompletionParams {
                 model,
                 messages: &messages,
                 temperature: Some(temperature),
-                max_tokens: max_tokens.unwrap_or(endpoint.max_tokens),
+                max_tokens: effective_max_tokens,
                 stream: self.stream.unwrap_or(true),
                 api_format: self.api_format,
                 extra: None,
@@ -579,21 +593,70 @@ impl AgentRouter {
                 progress: self.progress_hook.clone(),
                 // TS chatCompletion：所有 agent 聊天走管线面默认（300s/180s），
                 // env 可覆盖（INKOS_LLM_*_TIMEOUT_MS）。
-                deadline: crate::llm::streaming_client::StreamDeadlineSpec::resolve(
-                    crate::llm::streaming_client::StreamDeadlineSpec::PIPELINE,
-                    None,
-                    None,
-                ),
+                deadline,
                 // 135 号：经 task-local 通道读取当前作用域——管线直调链
                 // 无 set → None（TS 管线在 ALS 作用域外零头等价）；sub_agent
                 // 工具链内 → 派生 subagent 作用域（TS runWithAgentTrajectoryRole）。
                 trajectory: crate::llm::agent_trajectory::current_scope(),
             })
             .await
-            .map_err(|e: StreamError| ChatAttemptError {
-                text: e.to_string(),
-                retry_after_ms: e.retry_after_ms(),
-            })?;
+        {
+            Ok(completion) => completion,
+            Err(first_error) => {
+                // R110/1835 号：输出上限撞顶的有界补救——空正文（已生成正文为
+                // 空；带 reasoning 或半截正文的不补，宁少补）时放大输出额度
+                // 重试恰好一次（AW1「撞顶即抛错」→「有界补救」；事件经
+                // tracing 结构化日志可见，带重试序号与放大后额度）。Rust 腿
+                // 无推理档参数面，降档动作不适用（两腿拉齐决策口 §4.5⑤ 备案）。
+                let output_limit_content = match &first_error {
+                    StreamError::OutputLimit { content, .. } => Some(content.clone()),
+                    _ => None,
+                };
+                let recoverable = matches!(first_error, StreamError::OutputLimit { .. })
+                    && output_limit_content
+                        .as_deref()
+                        .map(str::trim)
+                        .map(str::is_empty)
+                        .unwrap_or(false);
+                if !recoverable {
+                    return Err(ChatAttemptError {
+                        text: first_error.to_string(),
+                        retry_after_ms: first_error.retry_after_ms(),
+                    });
+                }
+                let retry_max_tokens = std::cmp::max(
+                    effective_max_tokens.saturating_mul(2),
+                    effective_max_tokens.saturating_add(4096),
+                );
+                tracing::warn!(
+                    agent,
+                    model,
+                    attempt = 1,
+                    retry_max_tokens,
+                    "R110 output-limit 有界补救：放大输出额度重试第 1 次"
+                );
+                client
+                    .stream_chat(&ChatCompletionParams {
+                        model,
+                        messages: &messages,
+                        temperature: Some(temperature),
+                        max_tokens: retry_max_tokens,
+                        stream: self.stream.unwrap_or(true),
+                        api_format: self.api_format,
+                        extra: None,
+                        tools: None,
+                        images: None,
+                        progress: self.progress_hook.clone(),
+                        deadline,
+                        trajectory: crate::llm::agent_trajectory::current_scope(),
+                    })
+                    .await
+                    .map_err(|e: StreamError| ChatAttemptError {
+                        text: e.to_string(),
+                        retry_after_ms: e.retry_after_ms(),
+                    })?
+            }
+        };
         Ok(ChatOutcome {
             content: completion.content,
             usage: completion.total_tokens.map(|total| AuditTokenUsage {

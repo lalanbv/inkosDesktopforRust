@@ -52,6 +52,20 @@ export interface StreamProgress {
 
 export type OnStreamProgress = (progress: StreamProgress) => void;
 
+/**
+ * R110/1835 号：输出上限撞顶的有界补救通知（v20 深化三 §4.5）。
+ *
+ * 撞顶（finish_reason=length/max_tokens）且空正文时，放大输出额度并把推理
+ * 档降为关闭后重试**恰好一次**；本回调在重试发起前通知（attempt 从 1 起，
+ * 带重试用的放大额度）。验收口径：补救成功的事件带「第几次重试」；只重试
+ * 一次。
+ */
+export interface LLMRetryNotice {
+  readonly attempt: number;
+  readonly kind: "output-limit";
+  readonly maxTokens: number;
+}
+
 const INKOS_USER_AGENT = "InkOS/2.0.0";
 const UNKNOWN_MODEL_FALLBACK_MAX_TOKENS = 8192 * 3;
 const TRANSIENT_LLM_RETRIES = 2;
@@ -59,6 +73,20 @@ const DEFAULT_FIRST_STREAM_EVENT_TIMEOUT_MS = 120_000;
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000;
 const DEFAULT_PIPELINE_FIRST_STREAM_EVENT_TIMEOUT_MS = 300_000;
 const DEFAULT_PIPELINE_STREAM_IDLE_TIMEOUT_MS = 180_000;
+// R110/1835 号：有界补救三常量（都有名字——AW8「写成有名字的量」）。
+/** 撞顶补救只重试一次。 */
+const OUTPUT_LIMIT_RETRY_ATTEMPTS = 1;
+/** 重试的输出额度放大倍数。 */
+const OUTPUT_LIMIT_RETRY_TOKEN_SCALE = 2;
+/** 放大不足时的最小增量（原额度太小时保证有意义的扩容）。 */
+const OUTPUT_LIMIT_RETRY_MIN_EXTRA_TOKENS = 4096;
+/**
+ * 首事件超时随提示规模自适应：每估算 token 的预填耗时（保守值——预填是
+ * prompt 处理时间，量级随模型波动，10ms/token 只在长提示时显著抬升）。
+ */
+const FIRST_EVENT_ADAPTIVE_MS_PER_TOKEN = 10;
+/** 自适应抬升的总上限（基线的倍数封顶——「预估预填耗时加余量，设总上限」）。 */
+const FIRST_EVENT_ADAPTIVE_CAP_SCALE = 2;
 
 export interface StreamDeadlineOptions {
   readonly firstEventTimeoutMs?: number;
@@ -83,6 +111,20 @@ export class LLMRequestTimeoutError extends Error {
     super(`LLM request did not complete within ${timeoutMs}ms`);
     this.name = "LLMRequestTimeoutError";
   }
+}
+
+/**
+ * R110/1835 号：首事件超时的自适应公式（纯函数，单测钉：长提示抬升封顶基线
+ * ×2；短提示/零估算恒基线——「长提示下不误杀，短提示下不放宽」）。
+ */
+export function adaptiveFirstEventTimeout(baseline: number, promptTokensEstimate: number): number {
+  const estimate = promptTokensEstimate;
+  if (!(estimate > 0)) return baseline;
+  // 最小步进阈值：估算增量不足基线 5% 时维持基线（「短提示下不放宽」）。
+  const delta = estimate * FIRST_EVENT_ADAPTIVE_MS_PER_TOKEN;
+  if (delta < baseline * 0.05) return baseline;
+  const cap = baseline * FIRST_EVENT_ADAPTIVE_CAP_SCALE;
+  return Math.min(cap, baseline + delta);
 }
 
 /** Buffered responses have a total request deadline, not a stream inactivity clock. */
@@ -119,11 +161,21 @@ export function createStreamActivityDeadline(
     idleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   },
   overrides?: StreamDeadlineOptions,
+  /** R110/1835 号：提示规模估算（tokens）——缺省档的首事件超时随它自适应。 */
+  promptTokensEstimate?: number,
 ): StreamActivityDeadline {
-  const firstEventTimeoutMs = readPositiveTimeout(
-    process.env.INKOS_LLM_FIRST_EVENT_TIMEOUT_MS,
-    readPositiveTimeout(overrides?.firstEventTimeoutMs, defaults.firstEventTimeoutMs),
-  );
+  // R110/1835 号：自适应只作用于**缺省档**（env 与显式 override 都未给时）：
+  // 首事件 = 基线 + 估算预填耗时（每 token 10ms），封顶基线 ×2（总上限）。
+  // 长提示不误杀、短提示（增量可忽略）不放宽；env/override 显式即完全尊重
+  // 操作者意图，不自适应。
+  const adaptiveFirstEvent = (baseline: number): number =>
+    adaptiveFirstEventTimeout(baseline, promptTokensEstimate ?? 0);
+  const envFirstEvent = readPositiveTimeout(process.env.INKOS_LLM_FIRST_EVENT_TIMEOUT_MS, 0);
+  const overrideFirstEvent = readPositiveTimeout(overrides?.firstEventTimeoutMs, 0);
+  const explicitFirstEvent = envFirstEvent > 0 ? envFirstEvent : overrideFirstEvent > 0 ? overrideFirstEvent : 0;
+  const firstEventTimeoutMs = explicitFirstEvent > 0
+    ? explicitFirstEvent
+    : adaptiveFirstEvent(defaults.firstEventTimeoutMs);
   const idleTimeoutMs = readPositiveTimeout(
     process.env.INKOS_LLM_STREAM_IDLE_TIMEOUT_MS,
     readPositiveTimeout(overrides?.idleTimeoutMs, defaults.idleTimeoutMs),
@@ -1649,6 +1701,8 @@ export async function chatCompletion(
     // 1663 号：运行遥测标签（R26 run-log 的 agent 列）。缺省取轨迹角色
     // （main/subagent/workflow），无轨迹作用域时为 "chat"。
     readonly agentLabel?: string;
+    // R110/1835 号：输出上限撞顶有界补救通知（重试发起前调用；attempt 从 1 起）。
+    readonly onRetryNotice?: (notice: LLMRetryNotice) => void;
   },
 ): Promise<LLMResponse> {
   client = withLLMModel(client, model);
@@ -1661,6 +1715,10 @@ export async function chatCompletion(
     maxTokens: options?.maxTokens ?? client.defaults.maxTokens,
     extra: client.defaults.extra,
   };
+  // R110/1835 号：补救重试的生效参数（可变——补救时放大输出额度并关闭推理档，
+  // 让预算全给输出；transport/evidence/context-window 断言一律读生效值）。
+  let effectiveMaxTokens = resolved.maxTokens;
+  let effectiveThinkingBudget = client.defaults.thinkingBudget;
   const onStreamProgress = options?.onStreamProgress;
   const consumer = options?.onTextDelta;
   let publishedText = false;
@@ -1678,11 +1736,36 @@ export async function chatCompletion(
     const status=providerHttpStatus(wrapped);
     return {code:'code' in wrapped ? String(wrapped.code) : wrapped.name,...(status!==undefined?{httpStatus:status}:{})};
   };
+  // R110/1835 号：有界补救状态。withTransientLLMRetry 环对撞顶（output-limit）
+  // 的「完整重新生成」不带放大——armed 标志让**下一次** transport 放大额度并
+  // 降推理档（notice 只发一次；「只重试一次〔放大〕」由 noticeSent 锁定）。
+  let outputLimitRetryArmed = false;
+  let retryNoticeSent = false;
   const transport = async (attempt: number): Promise<LLMResponse> => {
+    const amplify = outputLimitRetryArmed && !retryNoticeSent;
+    if (amplify) {
+      retryNoticeSent = true;
+      effectiveMaxTokens = Math.max(
+        effectiveMaxTokens * OUTPUT_LIMIT_RETRY_TOKEN_SCALE,
+        effectiveMaxTokens + OUTPUT_LIMIT_RETRY_MIN_EXTRA_TOKENS,
+      );
+      effectiveThinkingBudget = 0;
+      // 推理档降为关闭：pi-ai 激活面（reasoning）随生效预算翻转——重试把预算
+      // 全让给输出。（client 是本函数局部的 withLLMModel 包装，重包一层新对象，
+      // 不回写调用方原引用。）
+      if (client._piModel) {
+        client = withLLMModel(
+          { ...client, _piModel: { ...client._piModel, reasoning: false } },
+          model,
+        );
+      }
+      // 验收口径：补救成功的事件带「第几次重试」（attempt=1）；只重试一次。
+      options?.onRetryNotice?.({ attempt: 1, kind: "output-limit", maxTokens: effectiveMaxTokens });
+    }
     const traceHeaders = agentTrajectoryHeaders(client._piModel?.baseUrl, modelCall, attempt, {
-      effort: client.defaults.thinkingBudget > 0 ? "enabled" : "disabled",
-      ...(client.defaults.thinkingBudget > 0
-        ? { budgetTokens: client.defaults.thinkingBudget }
+      effort: effectiveThinkingBudget > 0 ? "enabled" : "disabled",
+      ...(effectiveThinkingBudget > 0
+        ? { budgetTokens: effectiveThinkingBudget }
         : {}),
     });
     // Pipeline agents often perform long-form generation before yielding the
@@ -1705,23 +1788,31 @@ export async function chatCompletion(
             firstEventTimeoutMs: options?.firstEventTimeoutMs,
             idleTimeoutMs: options?.streamIdleTimeoutMs,
           },
+          // R110/1835 号：首事件超时随提示规模自适应（缺省档生效）。
+          estimateLLMMessagesTokens(messages),
         )
       : createRequestDeadline(signal);
     assertWithinContextWindow({
       piModel: client._piModel!,
       model,
       estimatedInputTokens: estimateLLMMessagesTokens(messages),
-      reservedOutputTokens: resolved.maxTokens,
+      reservedOutputTokens: effectiveMaxTokens,
     });
     const attemptEvidence = evidence.start();
     try {
       const transmit = shouldUseNativeCustomTransport(client) ? chatCompletionViaCustomOpenAICompatible : chatCompletionViaPiAi;
-      const result = await transmit(client, model, messages, resolved, attemptEvidence, onStreamProgress,
+      const result = await transmit(client, model, messages, { ...resolved, maxTokens: effectiveMaxTokens }, attemptEvidence, onStreamProgress,
         onTextDelta, deadline?.signal ?? signal, traceHeaders, deadline?.activity);
       attemptEvidence.finish('done');
       return result;
     } catch (error) {
       const failure = deadline?.timeoutError() ?? error;
+      // R110/1835 号：空正文撞顶 → 武装下一次 transport 的放大重试（带 reasoning
+      // 或半截正文的不武装，宁少补；武装后的放大重试恰一次由 noticeSent 锁定）。
+      outputLimitRetryArmed =
+        error instanceof PartialResponseError
+        && error.reason === "output-limit"
+        && error.partialContent.trim().length === 0;
       attemptEvidence.finish('error',failureFacts(failure));
       throw failure;
     } finally {
@@ -1741,8 +1832,11 @@ export async function chatCompletion(
   // 调用未发起任何尝试不计。
   const startedAt = Date.now();
   let attempted = false;
-  try {
-    const response = await withTransientLLMRetry(
+  // 一次完整逻辑调用（瞬态重试环在内；R26 run-log/遥测的「一条」口径）。
+  // R110/1835 号：record/evidence 移到补救层外——补救重试是同一逻辑调用，
+  // 首次撞顶失败不单记一条失败。
+  const attemptFull = async (): Promise<LLMResponse> => {
+    return await withTransientLLMRetry(
       async (attempt) => {
         signal?.throwIfAborted();
         attempted = true;
@@ -1767,10 +1861,8 @@ export async function chatCompletion(
           && (isTransientLLMTransportError(error) || isTransientLLMHttpError(error)) : undefined,
       },
     );
-    recordRunLogCall({ agent: runLogAgent, model, startedAt, ok: true });
-    evidence.finish('done');
-    return response;
-  } catch (error) {
+  };
+  const finishFailure = (error: unknown) => {
     if (attempted) {
       recordRunLogCall({
         agent: runLogAgent,
@@ -1781,10 +1873,36 @@ export async function chatCompletion(
       });
     }
     evidence.finish('error',failureFacts(error));
-    // 注意：中断的流（PartialResponseError）不再"打捞"半截内容当成功返回——
-    // 那会产出写到一半就结束的章节/设定文件。重试由 withTransientLLMRetry
-    // 负责（完整重新生成）；重试耗尽后如实抛错。
-    throw wrapLLMError(error, errorCtx);
+  };
+  try {
+    const response = await attemptFull();
+    recordRunLogCall({ agent: runLogAgent, model, startedAt, ok: true });
+    evidence.finish('done');
+    return response;
+  } catch (error) {
+    // R110/1835 号：兜底补救——瞬态环耗尽后仍为空正文撞顶（canReplay 排除
+    // PartialResponseError 的 consumer 在场路径；环内自愈路径已在 transport
+    // 的 armed 放大里走完）→ 外层再补救一次。doctor 探针（retry:false）快
+    // 失败口径不补救。放大/降档/notice 全部经 transport 的 armed 面执行
+    // （retryNoticeSent 锁定「只重试一次〔放大〕」）。
+    const recoverable = options?.retry !== false
+      && error instanceof PartialResponseError
+      && error.reason === "output-limit"
+      && error.partialContent.trim().length === 0
+      && !retryNoticeSent;
+    if (!recoverable) {
+      finishFailure(error);
+      throw wrapLLMError(error, errorCtx);
+    }
+    try {
+      const retried = await attemptFull();
+      recordRunLogCall({ agent: runLogAgent, model, startedAt, ok: true });
+      evidence.finish('done');
+      return retried;
+    } catch (retryError) {
+      finishFailure(retryError);
+      throw wrapLLMError(retryError, errorCtx);
+    }
   }
 }
 
