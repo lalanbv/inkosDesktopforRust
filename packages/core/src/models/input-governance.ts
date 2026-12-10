@@ -28,6 +28,10 @@ export const ContextSourceSchema = z.object({
   // R112/1828 号：条目内容指纹（沿用 R104 批二的结构化状态键名——来源章正文
   // 指纹）。可选：装配面按来源可用性携带；Lens 条目透传，缺省即缺失清单口径。
   sourceFingerprint: z.string().min(1).optional(),
+  // R112 批二/1842 号：装配时新鲜度（状态行携带指纹时，与来源章当前正文指纹
+  // 比对的结论）。缺省 = 行未携带指纹，不判定不臆测；unknown = 指纹在场但来源
+  // 章文件不可读（无法核实）。Lens 条目透传。
+  freshnessStatus: z.enum(["fresh", "stale", "unknown"]).optional(),
 }).strict();
 
 export type ContextSource = z.infer<typeof ContextSourceSchema>;
@@ -79,6 +83,21 @@ export const ChapterTraceSchema = z.object({
       score: z.number(),
     }).strict()),
     semanticSelectedIds: z.array(z.string()),
+  }).strict().optional(),
+  // R112 批二/1842 号：实体卡注入的关闭观测（AW9 分组已关闭/书不匹配两类的
+  // 产生点留痕）。closed = 场景命中却未注入的卡片（容量封顶/同名覆盖/书域圈
+  // 定）；Lens 按闭集映射为 group-closed / book-mismatch。空关闭面不带键。
+  codex: z.object({
+    closed: z.array(z.object({
+      /** 卡名（codex/<name> 或 codex-series/<name> 的来源标识）。 */
+      name: z.string().min(1),
+      layer: z.enum(["book", "series"]),
+      /** capacity = 命中数前 8 封顶被裁；override = book 同名条目覆盖；
+       *  book-scope = 条目 books 绑定不含当前书。 */
+      kind: z.enum(["capacity", "override", "book-scope"]),
+      /** book-scope 专属：条目绑定的书 id 列表（detail 面数据源）。 */
+      books: z.array(z.string().min(1)).optional(),
+    }).strict()),
   }).strict().optional(),
   notes: z.array(z.string()),
 }).strict();

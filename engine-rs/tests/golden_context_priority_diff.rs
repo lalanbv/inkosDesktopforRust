@@ -53,6 +53,7 @@ fn priority_ordering_matches_shared_vectors() {
                     .get("rank")
                     .and_then(|value| serde_json::from_value(value.clone()).ok()),
                 source_fingerprint: None,
+                freshness_status: None,
             })
             .collect();
         let got: Vec<String> = enforce_context_priority_order(input)

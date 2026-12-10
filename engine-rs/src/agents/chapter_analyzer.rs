@@ -684,6 +684,7 @@ mod tests {
             chapter_type: String::new(),
             conflict_level: None,
             reveal_level: None,
+            source_fingerprint: None,
         }];
         let out = render_summary_snapshot(&summaries, WritingLanguage::Zh);
         assert!(out.starts_with("| 章节 | 标题 |"));
@@ -705,6 +706,7 @@ mod tests {
                 excerpt: Some("聚焦夺符".into()),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             }],
         };
         let rule_stack =

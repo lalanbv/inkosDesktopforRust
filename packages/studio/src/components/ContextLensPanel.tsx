@@ -11,12 +11,28 @@ interface LensEntry {
   readonly tokens: number;
   readonly compiled: boolean;
   readonly rank: { readonly recency?: number; readonly frequency?: number; readonly hookBonus?: number } | null;
+  readonly sourceFingerprint: string | null;
+  readonly freshnessStatus: "fresh" | "stale" | "unknown" | null;
+}
+
+interface LensExcluded {
+  readonly source: string;
+  readonly reason: "budget" | "keyword-miss" | "group-closed" | "book-mismatch";
+  readonly detail: string;
+}
+
+interface LensPerTier {
+  readonly tier: string;
+  readonly entries: number;
+  readonly tokens: number;
 }
 
 interface ContextLens {
   readonly version: number;
   readonly chapter: number;
   readonly entries: ReadonlyArray<LensEntry>;
+  readonly excluded: ReadonlyArray<LensExcluded>;
+  readonly perTier: ReadonlyArray<LensPerTier>;
   readonly compression: {
     readonly compiledSource: string;
     readonly budgetTokens: number;
@@ -31,6 +47,38 @@ interface ContextLens {
     readonly compiledEntries: number;
     readonly tokens: number;
   };
+}
+
+/** 未注入原因展示标签（AW9 闭集四类）。 */
+function excludeReasonLabel(reason: LensExcluded["reason"]): string {
+  const zh: Record<LensExcluded["reason"], string> = {
+    budget: "预算",
+    "keyword-miss": "关键词未命中",
+    "group-closed": "分组已关闭",
+    "book-mismatch": "书不匹配",
+  };
+  const en: Record<LensExcluded["reason"], string> = {
+    budget: "Budget",
+    "keyword-miss": "Keyword miss",
+    "group-closed": "Group closed",
+    "book-mismatch": "Book mismatch",
+  };
+  return tr(zh[reason] ?? reason, en[reason] ?? reason);
+}
+
+/** 新鲜度徽标文案（null=行未携带指纹，不展示）。 */
+function freshnessLabel(status: "fresh" | "stale" | "unknown"): string {
+  const zh = { fresh: "新鲜", stale: "已脏", unknown: "未知" } as const;
+  const en = { fresh: "fresh", stale: "stale", unknown: "unknown" } as const;
+  return tr(zh[status], en[status]);
+}
+
+function freshnessClass(status: "fresh" | "stale" | "unknown"): string {
+  return status === "fresh"
+    ? "bg-emerald-600/15 text-emerald-700"
+    : status === "stale"
+      ? "bg-red-500/15 text-red-600"
+      : "bg-muted text-muted-foreground";
 }
 
 /** 层级中英标签（tier id → 展示名；与 G2 契约七层一致）。 */
@@ -60,6 +108,9 @@ function tierLabel(tier: string): string {
  * R21/391 号：Context Lens——上下文装配透明面板（书籍详情挂载，纯读）。
  * 回放每章治理装配：实际进入 prompt 的条目（层级/保护/token/排序特征）
  * + 压缩留痕（被编译的原始来源与压缩前 token）。让作者看见"模型看见了什么"。
+ * R112 批二/1842 号：逐层构成条（每层条数与 token 占比）、未注入原因闭集
+ * （budget/keyword-miss/group-closed/book-mismatch 四类，作者终于能看到
+ * 「有什么想看而没看到、为什么」）、装配时新鲜度徽标与条目指纹。
  */
 export function ContextLensPanel({ bookId }: { bookId: string }) {
   const [chapters, setChapters] = useState<ReadonlyArray<number>>([]);
@@ -162,6 +213,29 @@ export function ContextLensPanel({ bookId }: { bookId: string }) {
                 )
               : tr(" · 预算内未压缩", " · within budget, uncompressed")}
           </p>
+          {lens.perTier.length > 0 && (
+            <div className="space-y-1" data-slot="lens-per-tier">
+              {lens.perTier.map((tier) => {
+                const ratio =
+                  lens.totals.tokens > 0
+                    ? Math.max(2, Math.round((tier.tokens / lens.totals.tokens) * 100))
+                    : 0;
+                return (
+                  <div key={tier.tier} className="flex items-center gap-2 text-[11px]">
+                    <span className="text-muted-foreground w-24 shrink-0 truncate" title={tierLabel(tier.tier)}>
+                      {tierLabel(tier.tier)}
+                    </span>
+                    <div className="flex-1 h-2 rounded bg-muted overflow-hidden">
+                      <div className="h-full bg-primary/60" style={{ width: `${ratio}%` }} />
+                    </div>
+                    <span className="text-muted-foreground shrink-0 w-20 text-right">
+                      {tier.entries} {tr("条", "src")} · ~{tier.tokens}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <div className="space-y-1">
             {lens.entries.map((entry) => (
               <div
@@ -181,10 +255,37 @@ export function ContextLensPanel({ bookId }: { bookId: string }) {
                     {tr("编译产物", "compiled")}
                   </span>
                 )}
+                {entry.freshnessStatus && (
+                  <span
+                    className={`shrink-0 px-1 rounded ${freshnessClass(entry.freshnessStatus)}`}
+                    title={entry.sourceFingerprint ?? undefined}
+                  >
+                    {freshnessLabel(entry.freshnessStatus)}
+                  </span>
+                )}
                 <span className="text-muted-foreground shrink-0 w-12 text-right">~{entry.tokens}</span>
               </div>
             ))}
           </div>
+          {lens.excluded.length > 0 && (
+            <div className="text-[11px] border border-border/40 rounded-md px-2 py-1.5 space-y-0.5" data-slot="lens-excluded">
+              <p className="font-bold text-red-600">
+                {tr(
+                  `未注入 ${lens.excluded.length} 条（想看而没看到）：`,
+                  `${lens.excluded.length} candidates not injected:`,
+                )}
+              </p>
+              {lens.excluded.map((item) => (
+                <p key={`${item.reason}-${item.source}`} className="text-muted-foreground">
+                  <span className="px-1 rounded bg-red-500/10 text-red-600 mr-1">
+                    {excludeReasonLabel(item.reason)}
+                  </span>
+                  <span className="font-mono break-all">{item.source}</span>
+                  <span className="opacity-70"> — {item.detail}</span>
+                </p>
+              ))}
+            </div>
+          )}
           {lens.compression && (
             <div className="text-[11px] border border-border/40 rounded-md px-2 py-1.5 space-y-0.5">
               <p className="font-bold text-amber-700">

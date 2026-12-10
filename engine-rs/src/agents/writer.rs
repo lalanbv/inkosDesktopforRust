@@ -2802,6 +2802,7 @@ mod tests {
                     excerpt: Some("主角成长".to_string()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
                 crate::models::input_governance::ContextSource {
                     source: "story/pending_hooks.md#H01".to_string(),
@@ -2809,6 +2810,7 @@ mod tests {
                     excerpt: None,
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
             ],
         };
@@ -2845,6 +2847,7 @@ mod tests {
                 excerpt: None,
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             }],
         };
         let rule_stack = RuleStack::default();

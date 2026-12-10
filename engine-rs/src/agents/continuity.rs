@@ -2055,6 +2055,7 @@ mod tests {
                     excerpt: Some("H1 玉佩悬念".to_string()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
                 ContextSource {
                     source: "story/chapter_summaries.md".to_string(),
@@ -2062,6 +2063,7 @@ mod tests {
                     excerpt: None,
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
             ],
         }
@@ -2457,6 +2459,7 @@ mod tests {
                     excerpt: Some("H1 玉佩悬念未解".to_string()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 }],
             }),
             ..AuditChapterOptions::default()

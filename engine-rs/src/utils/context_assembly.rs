@@ -140,6 +140,8 @@ pub struct GovernedTraceParams<'a> {
     pub compression: Option<crate::models::input_governance::TraceCompression>,
     /// R112/1828 号：检索留痕透传（Lens keyword-miss 推导的数据源；缺省 None）。
     pub retrieval: Option<crate::models::input_governance::TraceRetrieval>,
+    /// R112 批二/1842 号：实体卡关闭观测透传（空=trace 不带 codex 键，零噪音）。
+    pub codex_closed: Vec<crate::models::input_governance::TraceCodexClosure>,
 }
 
 /// 构建治理追踪链：选定来源、保护/可压分层、token 预算。
@@ -193,6 +195,11 @@ pub fn build_governed_trace(params: &GovernedTraceParams<'_>) -> ChapterTrace {
         },
         compression: params.compression.clone(),
         retrieval: params.retrieval.clone(),
+        codex: (!params.codex_closed.is_empty()).then(|| {
+            crate::models::input_governance::TraceCodex {
+                closed: params.codex_closed.clone(),
+            }
+        }),
         notes: params.notes.to_vec(),
     }
 }
@@ -306,6 +313,7 @@ mod tests {
                     excerpt: Some("goal=推进主线".into()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
                 ContextSource {
                     source: "story/chapter_summaries.md#3".into(),
@@ -313,6 +321,7 @@ mod tests {
                     excerpt: Some("第3章摘要内容".into()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
             ],
         };
@@ -325,6 +334,7 @@ mod tests {
             prompt_packs: None,
             compression: None,
             retrieval: None,
+            codex_closed: Vec::new(),
         });
         assert_eq!(
             trace.context_tiers.protected_sources,

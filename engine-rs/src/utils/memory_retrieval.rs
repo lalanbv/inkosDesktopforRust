@@ -219,6 +219,8 @@ pub async fn retrieve_memory_selection(params: &RetrieveMemoryParams<'_>) -> Mem
                     valid_until_chapter: fact.valid_until_chapter.map(i64::from),
                     source_chapter: i64::from(fact.source_chapter),
                     declared_by: fact.declared_by.clone(),
+                    // R112 批二/1842 号：结算行指纹随检索链透传（Lens 新鲜度面）。
+                    source_fingerprint: fact.source_fingerprint.clone(),
                 })
                 .collect()
         })
@@ -1050,6 +1052,8 @@ fn summary_from_row(row: &ChapterSummaryRow) -> StoredSummary {
         // 检索的摘要表行恒缺冲突/揭示强度（intent 工件差分实证，TS 侧有值）。
         conflict_level: row.conflict_level.map(i64::from),
         reveal_level: row.reveal_level.map(i64::from),
+        // R112 批二/1842 号：结算行指纹透传（装配条目的新鲜度面数据源）。
+        source_fingerprint: row.source_fingerprint.clone(),
     }
 }
 
@@ -1410,6 +1414,7 @@ mod tests {
             chapter_type: "高潮".into(),
             conflict_level: None,
             reveal_level: None,
+            source_fingerprint: None,
         };
         let summaries = vec![
             summary(1, "旧事件"),

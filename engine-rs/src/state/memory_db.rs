@@ -49,6 +49,9 @@ pub struct NewFact {
     pub source_chapter: i64,
     /// R122 批一/1837 号：作者声明标记（"author"）；缺省=结算事实。
     pub declared_by: Option<String>,
+    /// R112 批二/1842 号：结算行来源章指纹（结构化行携带时随条目透传到 Lens
+    /// 的新鲜度面；检索链只读不入 sqlite，与 TS ChapterSummaryRow 同策略）。
+    pub source_fingerprint: Option<String>,
 }
 
 impl NewFact {
@@ -121,6 +124,10 @@ pub struct StoredSummary {
     pub conflict_level: Option<i64>,
     #[serde(default)]
     pub reveal_level: Option<i64>,
+    /// R104 批二/1807 号 + R112 批二/1842 号：结算落行当时来源章指纹——
+    /// 结构化行（chapter_summaries.json）携带时经检索链透传到装配条目。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 /// hook 记录（对应 `hooks` 表一行）。字段与 TS `StoredHook` 的持久化子集一一对应。
@@ -820,6 +827,8 @@ fn row_to_summary(row: &Row) -> rusqlite::Result<StoredSummary> {
         chapter_type: row.get("chapter_type")?,
         conflict_level: None,
         reveal_level: None,
+        // 指纹不入 sqlite（真相源在结构化行），DB 读面恒 None。
+        source_fingerprint: None,
     })
 }
 
@@ -1046,6 +1055,7 @@ mod tests {
             valid_until_chapter: None,
             source_chapter: source,
             declared_by: None,
+            source_fingerprint: None,
         }
     }
 
@@ -1245,6 +1255,7 @@ mod tests {
             chapter_type: String::new(),
             conflict_level: None,
             reveal_level: None,
+            source_fingerprint: None,
         }
     }
 

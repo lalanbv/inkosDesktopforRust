@@ -34,6 +34,30 @@ import { Type } from "@sinclair/typebox";
 import { loadRuntimeStateSnapshot, loadRuntimeStateSnapshotAtChapter } from "../state/runtime-state-store.js";
 import { factsAt } from "../models/runtime-state.js";
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
+import { findChapterFileByNumber } from "../utils/chapter-files.js";
+import { contentFingerprint } from "../state/chapter-structure.js";
+
+/**
+ * R112 批二/1842 号：装配时新鲜度——状态行携带的来源章指纹与该章当前正文
+ * 指纹比对（fresh/stale；章文件不可读=unknown）。行未携带指纹返回 undefined
+ * （条目不带键，不判定不臆测）。锚章口径：指纹是结算当时该章正文指纹——
+ * 事实=sourceChapter、摘要=自身章号、伏笔=lastAdvancedChapter（写入/推进结算章）。
+ */
+async function resolveFreshnessStatus(
+  bookDir: string,
+  anchorChapter: number,
+  storedFingerprint: string,
+): Promise<"fresh" | "stale" | "unknown"> {
+  try {
+    const files = await readdir(join(bookDir, "chapters"));
+    const fileName = findChapterFileByNumber(files, anchorChapter);
+    if (!fileName) return "unknown";
+    const content = await readFile(join(bookDir, "chapters", fileName), "utf-8");
+    return contentFingerprint(content) === storedFingerprint ? "fresh" : "stale";
+  } catch {
+    return "unknown";
+  }
+}
 
 export interface ComposeChapterInput {
   readonly book: BookConfig;
@@ -591,7 +615,9 @@ export function contextBudgetFromClient(client: LLMClient): ContextBudget | unde
   };
 }
 
-async function collectSelectedContext(
+// 导出仅供装配测试直接咬合（R112 批二/1842 号：状态行→条目指纹写入点咬合，
+// 同 selectCurrentStateEntries 惯例）。
+export async function collectSelectedContext(
   storyDir: string,
   plan: PlanChapterOutput,
   language: "zh" | "en",
@@ -694,28 +720,44 @@ async function collectSelectedContext(
       semanticSelector: memorySemanticSelector, checkpointChapter,
     });
     const referencedHookEntries = await buildReferencedHookEntries(
+      dirname(storyDir),
       plan,
       memorySelection.lookupHooks,
       memorySelection.lookupSummaries,
       language,
     );
 
-    const summaryEntries = memorySelection.summaries.map((summary) => ({
+    // R112 批二/1842 号：状态行→条目指纹写入点。行携带 sourceFingerprint 时
+    // 随条目落 context.json，并与来源章当前正文指纹比对落 freshnessStatus
+    // （行未携带=不带键，存量零变化）。
+    const summaryEntries = await Promise.all(memorySelection.summaries.map(async (summary) => ({
       source: `story/chapter_summaries.md#${summary.chapter}`,
       reason: "Relevant episodic memory retrieved for the current chapter goal.",
       excerpt: [summary.title, summary.events, summary.stateChanges, summary.hookActivity]
         .filter(Boolean)
         .join(" | "),
+      ...(summary.sourceFingerprint
+        ? {
+            sourceFingerprint: summary.sourceFingerprint,
+            freshnessStatus: await resolveFreshnessStatus(dirname(storyDir), summary.chapter, summary.sourceFingerprint),
+          }
+        : {}),
       protection: "compressible" as const,
-    }));
-    const hookEntries = memorySelection.hooks.map((hook) => ({
+    })));
+    const hookEntries = await Promise.all(memorySelection.hooks.map(async (hook) => ({
       source: `story/pending_hooks.md#${hook.hookId}`,
       reason: "Carry forward unresolved hooks that match the chapter focus.",
       excerpt: [hook.type, hook.status, hook.expectedPayoff, hook.notes]
         .filter(Boolean)
         .join(" | "),
+      ...(hook.sourceFingerprint
+        ? {
+            sourceFingerprint: hook.sourceFingerprint,
+            freshnessStatus: await resolveFreshnessStatus(dirname(storyDir), hook.lastAdvancedChapter, hook.sourceFingerprint),
+          }
+        : {}),
       protection: "compressible" as const,
-    }));
+    })));
     const volumeSummaryEntries = memorySelection.volumeSummaries.map((summary) => ({
       source: `story/volume_summaries.md#${summary.anchor}`,
       reason: "Carry forward long-span arc memory compressed from earlier volumes.",
@@ -754,7 +796,8 @@ export async function selectCurrentStateEntries(params: {
     await loadRuntimeStateSnapshotAtChapter({bookDir, chapterNumber: params.checkpointChapter, language: params.language});
   // R65 第二步：写作/修订第 N 章时，候选只含截至 N 章有效的事实——
   // 失效历史行与未来事实不再进入上下文装配（Context Rot 干扰面）。
-  const candidates = factsAt(snapshot.currentState.facts, params.plan.intent.chapter).map((fact, index) => ({
+  const liveFacts = factsAt(snapshot.currentState.facts, params.plan.intent.chapter);
+  const candidates = liveFacts.map((fact, index) => ({
 
     source: `runtime/current_state#${index + 1}-${slugifyAnchor(`${fact.subject}-${fact.predicate}`)}`,
     heading: `${fact.subject} / ${fact.predicate}`,
@@ -781,11 +824,24 @@ export async function selectCurrentStateEntries(params: {
   for (const source of selected) {
     if (!known.has(source)) throw new Error(`Current-state selector returned an unknown source: ${source}`);
   }
-  return candidates.filter((candidate) => selected.has(candidate.source)).map((candidate) => ({
-    source: candidate.source,
-    reason: "Current-state fact selected for the current chapter task.",
-    excerpt: candidate.excerpt,
-    protection: "protected" as const,
+  // R112 批二/1842 号：事实行→条目指纹写入点（锚章=fact.sourceChapter；
+  // 候选形状保持三键不变——语义选择请求面零扰动，选中后才算新鲜度）。
+  const factBySource = new Map(candidates.map((candidate, index) => [candidate.source, liveFacts[index]]));
+  return Promise.all(candidates.filter((candidate) => selected.has(candidate.source)).map(async (candidate) => {
+    const fact = factBySource.get(candidate.source);
+    const fingerprint = fact?.sourceFingerprint;
+    return {
+      source: candidate.source,
+      reason: "Current-state fact selected for the current chapter task.",
+      excerpt: candidate.excerpt,
+      ...(fingerprint
+        ? {
+            sourceFingerprint: fingerprint,
+            freshnessStatus: await resolveFreshnessStatus(bookDir, fact!.sourceChapter, fingerprint),
+          }
+        : {}),
+      protection: "protected" as const,
+    };
   }));
 }
 
@@ -846,6 +902,7 @@ function deriveRetrievalHints(plan: PlanChapterOutput): string[] {
 }
 
 async function buildReferencedHookEntries(
+  bookDir: string,
   plan: PlanChapterOutput,
   lookupHooks: ReadonlyArray<{
       readonly hookId: string;
@@ -855,6 +912,7 @@ async function buildReferencedHookEntries(
       readonly lastAdvancedChapter: number;
       readonly expectedPayoff: string;
       readonly notes: string;
+      readonly sourceFingerprint?: string;
     }>,
   summaries: MemorySelection["lookupSummaries"],
   language: "zh" | "en",
@@ -864,7 +922,9 @@ async function buildReferencedHookEntries(
       return [];
     }
 
-    return targetHookIds.flatMap((hookId) => {
+    // R112 批二/1842 号：memo 引用伏笔条目同走状态行指纹写入点（行携带时
+    // 随条目落 sourceFingerprint + freshnessStatus，锚章=lastAdvancedChapter）。
+    const entries = await Promise.all(targetHookIds.map(async (hookId) => {
       const hook = lookupHooks.find((entry) => entry.hookId === hookId);
       if (!hook) {
         return [];
@@ -899,9 +959,16 @@ async function buildReferencedHookEntries(
               `种于第${hook.startChapter}章：${seedBeat}`,
               latestBeat ? `推进于第${hook.lastAdvancedChapter}章：${latestBeat}` : undefined,
             ].filter(Boolean).join(" | "),
+        ...(hook.sourceFingerprint
+          ? {
+              sourceFingerprint: hook.sourceFingerprint,
+              freshnessStatus: await resolveFreshnessStatus(bookDir, hook.lastAdvancedChapter, hook.sourceFingerprint),
+            }
+          : {}),
         protection: "protected" as const,
       }];
-    });
+    }));
+    return entries.flat();
 }
 
 async function maybeContextSource(

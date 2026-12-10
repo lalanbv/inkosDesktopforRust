@@ -39,13 +39,21 @@ export interface ContextLensRank {
  *     产生点 trace.compression.compressedSources）、`keyword-miss`（检索候选
  *     未被语义选择选中，产生点 trace.retrieval.candidates−semanticSelectedIds；
  *     selectionMode=complete 或无语义选择时不推导=无口径不臆测）。
- *     `group-closed` / `book-mismatch` 两类已登记、本仓装配暂无产生点（批二接线）；
  *   - missing（缺失清单）：被选条目 excerpt 空缺 → `empty-excerpt`；
  *   - perTier（逐层构成）：entries 按 tier 聚合的条数与 token（precedence 降序，
- *     聊天徽标逐来源构成的数据面）。
+ *     Lens UI 逐来源构成的数据面）。
+ *
+ * R112 批二/1842 号（v3）：闭集四类全接线 + 装配时新鲜度——
+ *   - `group-closed`：实体卡场景命中却未注入。产生点 trace.codex.closed
+ *     （Rust compose 装配留痕）：kind=capacity（命中数前 8 封顶被裁，book/series
+ *     两层）与 kind=override（book 同名条目覆盖 series 条目，覆盖即省略）；
+ *   - `book-mismatch`：series 条目 `books` 绑定不含当前书（kind=book-scope）——
+ *     书域圈定是本批给系列正典补的真实产生点（无绑定的条目照旧全书适用）；
+ *   - entries[].freshnessStatus：装配时把状态行携带的来源章指纹与该章当前正文
+ *     指纹比对的结论（fresh/stale；章文件不可读=unknown；行未携带=null 不判定）。
  */
 
-export const CONTEXT_LENS_VERSION = 2;
+export const CONTEXT_LENS_VERSION = 3;
 
 export interface ContextLensRank {
   readonly recency?: number;
@@ -53,12 +61,20 @@ export interface ContextLensRank {
   readonly hookBonus?: number;
 }
 
-/** 未注入原因闭集（AW9 四类；v2 先接线 budget 与 keyword-miss 两个产生点）。 */
+/** 未注入原因闭集（AW9 四类；v3 起四类产生点全接线）。 */
 export type ContextLensExcludeReason =
   | "budget"
   | "keyword-miss"
   | "group-closed"
   | "book-mismatch";
+
+/** 实体卡关闭观测（trace.codex.closed 条目；Rust compose 装配留痕的两腿同形）。 */
+export interface ContextLensCodexClosure {
+  readonly name: string;
+  readonly layer: "book" | "series";
+  readonly kind: "capacity" | "override" | "book-scope";
+  readonly books?: ReadonlyArray<string>;
+}
 
 export interface ContextLensExcluded {
   readonly source: string;
@@ -89,6 +105,11 @@ export interface ContextLensEntry {
   readonly rank: ContextLensRank | null;
   /** 条目内容指纹（R112：沿用 R104 批二键名；null = 未携带）。 */
   readonly sourceFingerprint: string | null;
+  /**
+   * 装配时新鲜度（R112 批二）：状态行指纹 vs 来源章当前正文指纹的比对结论。
+   * null = 行未携带指纹（不判定不臆测）。
+   */
+  readonly freshnessStatus: "fresh" | "stale" | "unknown" | null;
 }
 
 export interface ContextLensCompression {
@@ -117,6 +138,11 @@ export interface ContextLens {
   };
 }
 
+/** 实体卡关闭观测 → 来源名（层前缀与注入面同构）。 */
+function codexClosureSource(closure: ContextLensCodexClosure): string {
+  return closure.layer === "book" ? `codex/${closure.name}` : `codex-series/${closure.name}`;
+}
+
 /** 未注入候选的排除判定（R112 闭集；产生点与顺序即契约）。 */
 function deriveExcluded(
   trace: ChapterTrace,
@@ -131,6 +157,29 @@ function deriveExcluded(
       detail: `compiled into ${trace.compression?.compiledSource ?? "runtime/compiled-compressible-context"}`,
     });
   }
+  // group-closed：实体卡场景命中却未注入（trace.codex.closed 装配留痕——容量
+  // 封顶与同名覆盖）。与 budget 同为 reason-major 序：同类内保持留痕序。
+  // book-mismatch：series 条目书域圈定不含当前书。两类分开收集，闭集序
+  // budget → group-closed → book-mismatch → keyword-miss（AW9 正典序）。
+  const bookMismatched: ContextLensExcluded[] = [];
+  for (const closure of trace.codex?.closed ?? []) {
+    if (closure.kind === "book-scope") {
+      bookMismatched.push({
+        source: codexClosureSource(closure),
+        reason: "book-mismatch",
+        detail: `bound to books: ${(closure.books ?? []).join(",")}`,
+      });
+      continue;
+    }
+    excluded.push({
+      source: codexClosureSource(closure),
+      reason: "group-closed",
+      detail: closure.kind === "capacity"
+        ? "codex group closed at 8 scene-hit entries"
+        : "overridden by book entry of the same name",
+    });
+  }
+  excluded.push(...bookMismatched);
   // keyword-miss：检索候选未被语义选择选中。仅在语义选择确实在跑（selectionMode
   // =semantic 且选中集非空）时推导——complete 模式/无选择不臆测口径。
   const retrieval = trace.retrieval;
@@ -206,6 +255,7 @@ export function buildContextLens(params: {
       compiled: compression?.compiledSource === entry.source,
       rank: (entry as { rank?: ContextLensRank | null }).rank ?? null,
       sourceFingerprint: entry.sourceFingerprint ?? null,
+      freshnessStatus: entry.freshnessStatus ?? null,
     };
   });
   const excluded = deriveExcluded(params.trace, new Set(entries.map((entry) => entry.source)));

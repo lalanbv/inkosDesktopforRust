@@ -324,6 +324,11 @@ pub struct EntityCodexCard {
         deserialize_with = "deserialize_first_chapter_lenient"
     )]
     pub first_chapter: Option<i64>,
+    /// R112 批二/1842 号：书域圈定（可选；仅系列正典条目消费——绑定的书 id 列
+    /// 表，在列表内的书注入、圈外的书记 book-mismatch 关闭观测）。书内文件卡与
+    /// 名册派生卡不写本键（缺省=系列全书适用，存量零回归）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub books: Option<Vec<String>>,
 }
 
 /// 名册 → 卡片视图（同源派生）：summary/facts 置空，按 name 码点序排序
@@ -340,6 +345,7 @@ pub fn derive_codex_cards(roster: &[CodexRosterEntity]) -> Vec<EntityCodexCard> 
             facts: Vec::new(),
             relationships: Vec::new(),
             first_chapter: (entity.registered_at >= 1).then_some(entity.registered_at),
+            books: None,
         })
         .collect();
     cards.sort_by(|a, b| a.name.cmp(&b.name));
@@ -429,6 +435,8 @@ pub fn revise_codex_card(base: &EntityCodexCard, revision: &CodexRevision) -> En
                 .collect()
         },
         first_chapter: base.first_chapter,
+        // 书域圈定不是作者可修订面（系列条目专属），修订投影原样保留底卡值。
+        books: base.books.clone(),
     }
 }
 

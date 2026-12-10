@@ -131,6 +131,21 @@ fn sanitize_entry(raw: &Value) -> Option<EntityCodexCard> {
     let first_chapter = record
         .get("firstChapter")
         .and_then(first_chapter_from_value);
+    // R112 批二/1842 号：书域圈定（可选键；trim/去空/≤16 项×≤64 码元，保序）。
+    // 缺省/空表/非字符串列表=系列全书适用（与 TS sanitizeEntry 同构）。
+    const SERIES_BOOKS_LIMIT_ITEMS: usize = 16;
+    const SERIES_BOOKS_LIMIT_ID: usize = 64;
+    let books = record.get("books").and_then(Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(|book| book.as_str())
+            .map(|book| book.trim().to_string())
+            .filter(|book| !book.is_empty())
+            .take(SERIES_BOOKS_LIMIT_ITEMS)
+            .map(|book| clamp_text(&book, SERIES_BOOKS_LIMIT_ID))
+            .collect::<Vec<_>>()
+    });
+    let books = books.filter(|books| !books.is_empty());
     Some(EntityCodexCard {
         name,
         aliases,
@@ -139,6 +154,7 @@ fn sanitize_entry(raw: &Value) -> Option<EntityCodexCard> {
         facts,
         relationships,
         first_chapter,
+        books,
     })
 }
 

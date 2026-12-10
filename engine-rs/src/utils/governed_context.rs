@@ -190,6 +190,7 @@ mod tests {
             excerpt: excerpt.map(|s| s.to_string()),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         }
     }
 

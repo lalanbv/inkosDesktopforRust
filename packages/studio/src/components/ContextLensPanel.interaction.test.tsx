@@ -2,18 +2,29 @@
 //! 476 号：ContextLensPanel 交互测试——默认选中末章并渲染装配条目（层级/保护/
 //! 编译徽标/压缩留痕）、章切换重拉（预算内未压缩分支）、章数据失败错误透出、
 //! 无留痕空态。440 号已真机走查零漂移，此处锁组件四态接线。
+//! R112 批二/1842 号：夹具升 v3 形——逐层构成条、未注入原因闭集清单与
+//! 新鲜度/指纹徽标三面随批二接线（组件读 excluded/perTier/freshnessStatus）。
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ContextLensPanel } from "./ContextLensPanel";
 
 const ch3Lens = {
-  version: 1,
+  version: 3,
   chapter: 3,
   entries: [
-    { order: 1, source: "story_bible#世界观", tier: "book-fact", tierPrecedence: 100, protected: true, tokens: 1200, compiled: false, rank: null },
-    { order: 2, source: "chapter_index", tier: "book-planning", tierPrecedence: 80, protected: false, tokens: 800, compiled: false, rank: { recency: 1 } },
-    { order: 3, source: "compiled:memory", tier: "ephemeral", tierPrecedence: 10, protected: false, tokens: 2200, compiled: true, rank: null },
+    { order: 1, source: "story_bible#世界观", tier: "book-fact", tierPrecedence: 100, protected: true, tokens: 1200, compiled: false, rank: null, sourceFingerprint: "fp-a1b2c3d4e5f6a7b8", freshnessStatus: "fresh" },
+    { order: 2, source: "chapter_index", tier: "book-planning", tierPrecedence: 80, protected: false, tokens: 800, compiled: false, rank: { recency: 1 }, sourceFingerprint: null, freshnessStatus: "stale" },
+    { order: 3, source: "compiled:memory", tier: "ephemeral", tierPrecedence: 10, protected: false, tokens: 2200, compiled: true, rank: null, sourceFingerprint: null, freshnessStatus: null },
+  ],
+  excluded: [
+    { source: "memory_0002", reason: "budget", detail: "compiled into compiled:memory" },
+    { source: "codex-series/异魔皇", reason: "book-mismatch", detail: "bound to books: b2,b3" },
+  ],
+  perTier: [
+    { tier: "book-fact", entries: 1, tokens: 1200 },
+    { tier: "book-planning", entries: 1, tokens: 800 },
+    { tier: "ephemeral", entries: 1, tokens: 2200 },
   ],
   compression: {
     compiledSource: "compiled:memory",
@@ -30,11 +41,13 @@ const ch3Lens = {
 };
 
 const ch1Lens = {
-  version: 1,
+  version: 3,
   chapter: 1,
   entries: [
-    { order: 1, source: "story_bible#世界观", tier: "book-fact", tierPrecedence: 100, protected: true, tokens: 600, compiled: false, rank: null },
+    { order: 1, source: "story_bible#世界观", tier: "book-fact", tierPrecedence: 100, protected: true, tokens: 600, compiled: false, rank: null, sourceFingerprint: null, freshnessStatus: null },
   ],
+  excluded: [],
+  perTier: [{ tier: "book-fact", entries: 1, tokens: 600 }],
   compression: null,
   notes: [],
   totals: { entries: 1, protectedEntries: 1, compiledEntries: 0, tokens: 600 },
@@ -67,9 +80,9 @@ describe("ContextLensPanel 交互（476 号）", () => {
     expect(findCall("/books/b1/context-lens/3")).toBeTruthy();
     const select = screen.getByRole("combobox") as HTMLSelectElement;
     expect(select.value).toBe("3");
-    // 层级中英标签与双徽标
-    expect(screen.getByText("本书事实")).toBeTruthy();
-    expect(screen.getByText("临时/未注册")).toBeTruthy();
+    // 层级中英标签（条目行与逐层构成条各出现一次）与双徽标
+    expect(screen.getAllByText("本书事实").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("临时/未注册").length).toBeGreaterThan(0);
     expect(screen.getByText("保护")).toBeTruthy();
     expect(screen.getByText("编译产物")).toBeTruthy();
     expect(screen.getByText("~1200")).toBeTruthy();
@@ -82,6 +95,16 @@ describe("ContextLensPanel 交互（476 号）", () => {
     expect(screen.getByText(/留痕备注：/)).toBeTruthy();
     // 备注为「留痕备注：」+ join 的拼接段，逐条断言用正则
     expect(screen.getByText(/受保护来源跳过压缩/)).toBeTruthy();
+    // R112 批二：逐层构成条、未注入原因闭集清单与新鲜度/指纹徽标。
+    expect(screen.getByText(/未注入 2 条/)).toBeTruthy();
+    expect(screen.getByText("预算")).toBeTruthy();
+    expect(screen.getByText("书不匹配")).toBeTruthy();
+    expect(screen.getByText(/bound to books: b2,b3/)).toBeTruthy();
+    expect(screen.getByText("新鲜")).toBeTruthy();
+    expect(screen.getByText("已脏")).toBeTruthy();
+    expect(screen.getAllByTitle("fp-a1b2c3d4e5f6a7b8").length).toBeGreaterThan(0);
+    // 逐层构成条（每层条数与 token）
+    expect(screen.getByText(/1 条 · ~1200/)).toBeTruthy();
   });
 
   it("切换章节重拉对应留痕，渲染预算内未压缩分支", async () => {

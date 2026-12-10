@@ -101,6 +101,16 @@ function sanitizeEntry(raw: unknown): EntityCodexCard | undefined {
     record.firstChapter >= 0
       ? record.firstChapter
       : undefined;
+  // R112 批二/1842 号：书域圈定（可选键；trim/去空/≤16 项×≤64 码元，保序）。
+  // 缺省=系列全书适用；非字符串列表整体忽略（宽容读不臆测）。
+  const SERIES_BOOKS_LIMIT = { items: 16, id: 64 } as const;
+  const books = Array.isArray(record.books)
+    ? record.books
+        .map((book) => (typeof book === "string" ? book.trim() : ""))
+        .filter(Boolean)
+        .slice(0, SERIES_BOOKS_LIMIT.items)
+        .map((book) => (book.length > SERIES_BOOKS_LIMIT.id ? book.slice(0, SERIES_BOOKS_LIMIT.id) : book))
+    : undefined;
   return {
     name: clampText(name, SERIES_LIMITS.name),
     aliases,
@@ -109,6 +119,7 @@ function sanitizeEntry(raw: unknown): EntityCodexCard | undefined {
     facts,
     relationships,
     ...(firstChapter !== undefined ? { firstChapter } : {}),
+    ...(books !== undefined && books.length > 0 ? { books } : {}),
   };
 }
 

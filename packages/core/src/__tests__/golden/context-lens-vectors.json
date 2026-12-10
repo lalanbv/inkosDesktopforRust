@@ -7,7 +7,9 @@
       "protected 按 isProtectedContextSource 独立判定（不信任 trace 分层留痕）",
       "tokens 口径 = estimateTextTokens(source+reason+excerpt join\\n)，空 excerpt 剔除",
       "compiled = source==trace.compression.compiledSource；compression 段存在时 preCompressionSources 透传 sourceTokens",
-      "compression 无则 null；rank 透传（缺省 null）；totals 为 entries 聚合"
+      "compression 无则 null；rank 透传（缺省 null）；totals 为 entries 聚合",
+      "R112 批二/1842 号：trace.codex.closed 映射 group-closed（capacity/override）与 book-mismatch（book-scope）；闭集序 budget → group-closed → book-mismatch → keyword-miss",
+      "R112 批二/1842 号：entries[].freshnessStatus 透传（fresh/stale/unknown；缺省 null=不判定不臆测）"
     ]
   },
   "cases": [
@@ -112,7 +114,7 @@
         "notes": []
       },
       "expected": {
-        "version": 2,
+        "version": 3,
         "chapter": 12,
         "entries": [
           {
@@ -124,7 +126,8 @@
             "tokens": 26,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 2,
@@ -135,7 +138,8 @@
             "tokens": 14,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 3,
@@ -146,7 +150,8 @@
             "tokens": 18,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 4,
@@ -160,7 +165,8 @@
               "recency": 0.9,
               "frequency": 0.4
             },
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 5,
@@ -171,7 +177,8 @@
             "tokens": 30,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 6,
@@ -182,7 +189,8 @@
             "tokens": 26,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 7,
@@ -195,7 +203,8 @@
             "rank": {
               "hookBonus": 0.25
             },
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 8,
@@ -206,7 +215,8 @@
             "tokens": 11,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 9,
@@ -217,7 +227,8 @@
             "tokens": 19,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           }
         ],
         "excluded": [],
@@ -357,7 +368,7 @@
         }
       },
       "expected": {
-        "version": 2,
+        "version": 3,
         "chapter": 13,
         "entries": [
           {
@@ -369,7 +380,8 @@
             "tokens": 30,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 2,
@@ -380,7 +392,8 @@
             "tokens": 27,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 3,
@@ -391,7 +404,8 @@
             "tokens": 65,
             "compiled": true,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           }
         ],
         "excluded": [
@@ -490,7 +504,7 @@
         ]
       },
       "expected": {
-        "version": 2,
+        "version": 3,
         "chapter": 1,
         "entries": [],
         "excluded": [],
@@ -623,7 +637,7 @@
         "notes": []
       },
       "expected": {
-        "version": 2,
+        "version": 3,
         "chapter": 9,
         "entries": [
           {
@@ -635,7 +649,8 @@
             "tokens": 37,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": "fp-chapter-08-body-3f2a91"
+            "sourceFingerprint": "fp-chapter-08-body-3f2a91",
+            "freshnessStatus": null
           },
           {
             "order": 2,
@@ -646,7 +661,8 @@
             "tokens": 15,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": null
+            "sourceFingerprint": null,
+            "freshnessStatus": null
           },
           {
             "order": 3,
@@ -657,7 +673,8 @@
             "tokens": 40,
             "compiled": false,
             "rank": null,
-            "sourceFingerprint": "fp-chapter-03-body-77c0d4"
+            "sourceFingerprint": "fp-chapter-03-body-77c0d4",
+            "freshnessStatus": null
           }
         ],
         "excluded": [
@@ -722,6 +739,296 @@
           "protectedEntries": 2,
           "compiledEntries": 0,
           "tokens": 92
+        }
+      }
+    },
+    {
+      "name": "codex closures with full closed-set ordering and freshness passthrough",
+      "contextPackage": {
+        "chapter": 20,
+        "selectedContext": [
+          {
+            "source": "runtime/chapter_memo",
+            "reason": "Carry the planner's chapter memo into governed writing.",
+            "excerpt": "goal=推进镜界主线 | 林动与应欢欢会合",
+            "protection": "protected",
+            "sourceFingerprint": "fp-chapter-19-body-a1b2c3d4",
+            "freshnessStatus": "fresh"
+          },
+          {
+            "source": "story/chapter_summaries.md#4",
+            "reason": "Relevant episodic memory retrieved for the current chapter goal.",
+            "excerpt": "第 4 章：祖石认主 | 林动初窥符文",
+            "protection": "compressible",
+            "sourceFingerprint": "fp-chapter-04-body-e5f6a7b8",
+            "freshnessStatus": "stale"
+          },
+          {
+            "source": "story/pending_hooks.md#H07",
+            "reason": "Carry forward unresolved hooks that match the chapter focus.",
+            "excerpt": "H07 | seeded | 神秘石符的来历尚未揭示",
+            "protection": "compressible",
+            "sourceFingerprint": "fp-chapter-11-body-c9d0e1f2",
+            "freshnessStatus": "unknown"
+          },
+          {
+            "source": "codex/林动",
+            "reason": "Entity cards detected in this scene (canon facts).",
+            "excerpt": "林动：青阳镇林家子弟，习得大荒囚天指。"
+          },
+          {
+            "source": "codex-series/wu_dong_qian_kun",
+            "reason": "Series entity cards detected in this scene (cross-book canon).",
+            "excerpt": "应欢欢：道主之女，使炎雷之力。"
+          }
+        ]
+      },
+      "trace": {
+        "chapter": 20,
+        "plannerInputs": [
+          "story/outline/volume_map.md"
+        ],
+        "composerInputs": [
+          "story/runtime/chapter-0020.runtime.json"
+        ],
+        "selectedSources": [
+          "runtime/chapter_memo",
+          "story/chapter_summaries.md#4",
+          "story/pending_hooks.md#H07",
+          "codex/林动",
+          "codex-series/wu_dong_qian_kun"
+        ],
+        "contextTiers": {
+          "protectedSources": [
+            "runtime/chapter_memo"
+          ],
+          "compressibleSources": [
+            "story/chapter_summaries.md#4",
+            "story/pending_hooks.md#H07",
+            "codex/林动",
+            "codex-series/wu_dong_qian_kun"
+          ]
+        },
+        "tokenBudget": {
+          "protectedTokens": 37,
+          "compressibleTokens": 120,
+          "totalSelectedTokens": 157
+        },
+        "compression": {
+          "compiledSource": "runtime/compiled-compressible-context",
+          "protectedSources": [
+            "runtime/chapter_memo"
+          ],
+          "compressedSources": [
+            "story/volume_summaries.md#卷二"
+          ],
+          "protectedTokens": 37,
+          "compressibleTokens": 16,
+          "budgetTokens": 120,
+          "sourceTokens": [
+            {
+              "source": "story/volume_summaries.md#卷二",
+              "tokens": 16
+            }
+          ]
+        },
+        "retrieval": {
+          "engine": "sqlite-fts5-bm25",
+          "query": "林动 应欢欢 镜界 会合",
+          "selectionMode": "semantic",
+          "candidates": [
+            {
+              "id": "doc-10",
+              "kind": "summary",
+              "source": "story/chapter_summaries.md#4",
+              "score": 14
+            },
+            {
+              "id": "doc-11",
+              "kind": "hook",
+              "source": "story/pending_hooks.md#H07",
+              "score": 11.5
+            },
+            {
+              "id": "doc-12",
+              "kind": "summary",
+              "source": "story/chapter_summaries.md#7",
+              "score": -1000000
+            }
+          ],
+          "semanticSelectedIds": [
+            "doc-10",
+            "doc-11"
+          ]
+        },
+        "codex": {
+          "closed": [
+            {
+              "name": "小炎",
+              "layer": "book",
+              "kind": "capacity"
+            },
+            {
+              "name": "武祖",
+              "layer": "series",
+              "kind": "capacity"
+            },
+            {
+              "name": "应欢欢",
+              "layer": "series",
+              "kind": "override"
+            },
+            {
+              "name": "异魔皇",
+              "layer": "series",
+              "kind": "book-scope",
+              "books": [
+                "b2",
+                "b3"
+              ]
+            }
+          ]
+        },
+        "notes": []
+      },
+      "expected": {
+        "version": 3,
+        "chapter": 20,
+        "entries": [
+          {
+            "order": 1,
+            "source": "runtime/chapter_memo",
+            "tier": "book-planning",
+            "tierPrecedence": 80,
+            "protected": true,
+            "tokens": 36,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": "fp-chapter-19-body-a1b2c3d4",
+            "freshnessStatus": "fresh"
+          },
+          {
+            "order": 2,
+            "source": "story/chapter_summaries.md#4",
+            "tier": "book-memory",
+            "tierPrecedence": 60,
+            "protected": false,
+            "tokens": 38,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": "fp-chapter-04-body-e5f6a7b8",
+            "freshnessStatus": "stale"
+          },
+          {
+            "order": 3,
+            "source": "story/pending_hooks.md#H07",
+            "tier": "book-fact",
+            "tierPrecedence": 100,
+            "protected": true,
+            "tokens": 37,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": "fp-chapter-11-body-c9d0e1f2",
+            "freshnessStatus": "unknown"
+          },
+          {
+            "order": 4,
+            "source": "codex/林动",
+            "tier": "user-reference",
+            "tierPrecedence": 40,
+            "protected": false,
+            "tokens": 34,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": null,
+            "freshnessStatus": null
+          },
+          {
+            "order": 5,
+            "source": "codex-series/wu_dong_qian_kun",
+            "tier": "user-reference",
+            "tierPrecedence": 40,
+            "protected": false,
+            "tokens": 36,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": null,
+            "freshnessStatus": null
+          }
+        ],
+        "excluded": [
+          {
+            "source": "story/volume_summaries.md#卷二",
+            "reason": "budget",
+            "detail": "compiled into runtime/compiled-compressible-context"
+          },
+          {
+            "source": "codex/小炎",
+            "reason": "group-closed",
+            "detail": "codex group closed at 8 scene-hit entries"
+          },
+          {
+            "source": "codex-series/武祖",
+            "reason": "group-closed",
+            "detail": "codex group closed at 8 scene-hit entries"
+          },
+          {
+            "source": "codex-series/应欢欢",
+            "reason": "group-closed",
+            "detail": "overridden by book entry of the same name"
+          },
+          {
+            "source": "codex-series/异魔皇",
+            "reason": "book-mismatch",
+            "detail": "bound to books: b2,b3"
+          },
+          {
+            "source": "story/chapter_summaries.md#7",
+            "reason": "keyword-miss",
+            "detail": "semantic score -1000000"
+          }
+        ],
+        "missing": [],
+        "perTier": [
+          {
+            "tier": "book-fact",
+            "entries": 1,
+            "tokens": 37
+          },
+          {
+            "tier": "book-planning",
+            "entries": 1,
+            "tokens": 36
+          },
+          {
+            "tier": "book-memory",
+            "entries": 1,
+            "tokens": 38
+          },
+          {
+            "tier": "user-reference",
+            "entries": 2,
+            "tokens": 70
+          }
+        ],
+        "compression": {
+          "compiledSource": "runtime/compiled-compressible-context",
+          "budgetTokens": 120,
+          "protectedTokens": 37,
+          "compressibleTokens": 16,
+          "preCompressionSources": [
+            {
+              "source": "story/volume_summaries.md#卷二",
+              "tokens": 16
+            }
+          ]
+        },
+        "notes": [],
+        "totals": {
+          "entries": 5,
+          "protectedEntries": 2,
+          "compiledEntries": 0,
+          "tokens": 181
         }
       }
     }

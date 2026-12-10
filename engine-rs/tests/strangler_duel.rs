@@ -10209,12 +10209,15 @@ const CODEX_ROSTER: &str = "# 实体名册（Entity Roster）\n\n## entity-1\n- 
 
 /// R112/1828 号：Context Lens 读端点对跑——**同一份工件**（含排除面全部产生点的
 /// `chapter-0002.context.json` / `chapter-0002.trace.json`：compression 被裁来源、
-/// semantic 检索候选与选中集、条目指纹、空摘录）双树放置（books/＝Rust 树读面、
-/// works/＝TS 树读面），两腿各打 `/context-lens/2` 端点，响应**逐项全等**（entries
-/// 构成、excluded 未注入闭集、missing 缺失清单、perTier 逐层构成、totals）；再与
-/// Rust 投影函数对盘直投对拍（端点＝纯函数薄壳）。字面断言拦「两腿同错」：
-/// version==2、budget/keyword-miss 两条产生点各在位、空摘录 missing 在位、
-/// perTier 条数之和==totals.entries、双端 excluded 源序与 compression/检索候选序一致。
+/// semantic 检索候选与选中集、条目指纹、空摘录；批二/1842 号加 codex 关闭观测
+/// （capacity book/series + override + book-scope 带 books）与条目新鲜度面）
+/// 双树放置（books/＝Rust 树读面、works/＝TS 树读面），两腿各打 `/context-lens/2`
+/// 端点，响应**逐项全等**（entries 构成、excluded 未注入闭集、missing 缺失清单、
+/// perTier 逐层构成、totals）；再与 Rust 投影函数对盘直投对拍（端点＝纯函数薄壳）。
+/// 字面断言拦「两腿同错」：budget/keyword-miss/group-closed/book-mismatch 四类
+/// 产生点各在位（闭集序 budget → group-closed → book-mismatch → keyword-miss）、
+/// 三句 detail 文案逐字、新鲜度透传四面、空摘录 missing 在位、perTier 条数之和
+/// ==totals.entries、双端 excluded 源序与 compression/检索候选/留痕序一致。
 #[tokio::test]
 async fn context_lens_duel() {
     if !duel_enabled() {
@@ -10227,16 +10230,18 @@ async fn context_lens_duel() {
     write_fixture(&root, &llm);
 
     // 同一份工件（Rust 形态：ContextSource 无 protection 键——1828 宽容化后 TS
-    // zod optional 可读；含全部排除面产生点）。
+    // zod optional 可读；含全部排除面产生点；批二加 codex 关闭观测与条目新鲜度）。
     let context_json = r#"{
       "chapter": 2,
       "selectedContext": [
         { "source": "runtime/chapter_memo", "reason": "Carry the planner's chapter memo.",
           "excerpt": "goal=推进主线 | 主角在镜界边缘遭遇伏击",
-          "sourceFingerprint": "fp-chapter-01-body-3f2a91" },
+          "sourceFingerprint": "fp-chapter-01-body-3f2a91",
+          "freshnessStatus": "fresh" },
         { "source": "story/current_focus.md", "reason": "Current task focus." },
         { "source": "story/chapter_summaries.md#1", "reason": "Relevant episodic memory.",
-          "excerpt": "第 1 章：主角夺得玉符", "sourceFingerprint": "fp-chapter-01-body-77c0d4" }
+          "excerpt": "第 1 章：主角夺得玉符", "sourceFingerprint": "fp-chapter-01-body-77c0d4",
+          "freshnessStatus": "stale" }
       ]
     }"#;
     let trace_json = r#"{
@@ -10262,6 +10267,12 @@ async fn context_lens_duel() {
                        { "id": "doc-4", "kind": "volume", "source": "story/volume_summaries.md#卷一", "score": -1000000 }
                      ],
                      "semanticSelectedIds": ["doc-1", "doc-2"] },
+      "codex": { "closed": [
+        { "name": "卡00", "layer": "book", "kind": "capacity" },
+        { "name": "武祖", "layer": "series", "kind": "capacity" },
+        { "name": "应欢欢", "layer": "series", "kind": "override" },
+        { "name": "异魔皇", "layer": "series", "kind": "book-scope", "books": ["b2", "b3"] }
+      ] },
       "notes": []
     }"#;
     for (tree, slug) in [
@@ -10343,11 +10354,64 @@ async fn context_lens_duel() {
         ],
         "keyword-miss 须为未被语义选择选中的候选（保留序）：{excluded:?}"
     );
-    assert!(
-        !excluded
-            .iter()
-            .any(|e| e["reason"] == "group-closed" || e["reason"] == "book-mismatch"),
-        "出现了未接线的闭集类（本仓装配无这两个产生点）"
+    // R112 批二/1842 号：group-closed/book-mismatch 已接线——闭集序
+    // budget → group-closed → book-mismatch → keyword-miss，映射与三句 detail
+    // 逐字钉（拦「两腿同错」；层前缀 codex/ codex-series/ 随留痕 layer）。
+    let excluded_faces: Vec<(&str, &str, &str)> = excluded
+        .iter()
+        .map(|e| {
+            (
+                e["source"].as_str().expect("source str"),
+                e["reason"].as_str().expect("reason str"),
+                e["detail"].as_str().expect("detail str"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        excluded_faces,
+        vec![
+            (
+                "story/chapter_summaries.md#1",
+                "budget",
+                "compiled into runtime/compiled-compressible-context"
+            ),
+            (
+                "story/volume_summaries.md#卷一",
+                "budget",
+                "compiled into runtime/compiled-compressible-context"
+            ),
+            (
+                "codex/卡00",
+                "group-closed",
+                "codex group closed at 8 scene-hit entries"
+            ),
+            (
+                "codex-series/武祖",
+                "group-closed",
+                "codex group closed at 8 scene-hit entries"
+            ),
+            (
+                "codex-series/应欢欢",
+                "group-closed",
+                "overridden by book entry of the same name"
+            ),
+            (
+                "codex-series/异魔皇",
+                "book-mismatch",
+                "bound to books: b2,b3"
+            ),
+            (
+                "story/chapter_summaries.md#4",
+                "keyword-miss",
+                "semantic score -1000000"
+            ),
+            (
+                "story/volume_summaries.md#卷一",
+                "keyword-miss",
+                "semantic score -1000000"
+            ),
+        ],
+        "排除闭集须为四类产生点的精确映射（闭集序与 detail 文案两腿同钉）：{excluded:?}"
     );
     let missing = lens["missing"].as_array().expect("missing 数组");
     assert_eq!(
@@ -10365,6 +10429,20 @@ async fn context_lens_duel() {
         Value::Null,
         "未携带条目指纹为 null"
     );
+    // R112 批二/1842 号：新鲜度透传四面（fresh/stale/缺省 null）。
+    assert_eq!(
+        entries[0]["freshnessStatus"], "fresh",
+        "装配时新鲜度透传（行指纹==来源章当前正文）"
+    );
+    assert_eq!(
+        entries[1]["freshnessStatus"],
+        Value::Null,
+        "行未携带指纹 → freshnessStatus=null（不判定不臆测）"
+    );
+    assert_eq!(
+        entries[2]["freshnessStatus"], "stale",
+        "装配时新鲜度透传（来源章被改写）"
+    );
     let per_tier_entries: usize = lens["perTier"]
         .as_array()
         .expect("perTier 数组")
@@ -10378,7 +10456,7 @@ async fn context_lens_duel() {
     );
 
     eprintln!(
-        "1828 R112 Context Lens 对跑：同一工件双树放置、两腿 /context-lens/2 响应逐项全等且与纯函数直投一致；字面钉 version=2、budget/keyword-miss 两条产生点、missing 空摘录、指纹透传、perTier 之和==totals"
+        "1842 R112 批二 Context Lens 对跑：同一工件双树放置、两腿 /context-lens/2 响应逐项全等且与纯函数直投一致；字面钉闭集四类产生点（budget/group-closed/book-mismatch/keyword-miss）+三句 detail+新鲜度透传四面、missing 空摘录、指纹透传、perTier 之和==totals（腿级扩展零新增对跑测试，地板不变）"
     );
 }
 

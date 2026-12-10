@@ -1195,6 +1195,7 @@ mod tests {
                 excerpt: Some("聚焦夺符".into()),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             }],
         };
         let rule_stack =

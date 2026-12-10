@@ -351,6 +351,8 @@ pub async fn load_narrative_memory_seed(
             chapter_type: r.chapter_type,
             conflict_level: None,
             reveal_level: None,
+            // R112 批二/1842 号：行指纹随投影透传（与张力列同策略的行元数据）。
+            source_fingerprint: r.source_fingerprint.clone(),
         })
         .collect();
     let hooks = snapshot
@@ -594,6 +596,7 @@ mod tests {
                 chapter_type: "类型".into(),
                 conflict_level: None,
                 reveal_level: None,
+                source_fingerprint: None,
             }
         );
         assert_eq!(seed.hooks.len(), 1);

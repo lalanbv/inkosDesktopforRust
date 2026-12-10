@@ -94,6 +94,7 @@ mod tests {
                 excerpt: Some("goal=x".into()),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             }],
         };
         let rule_stack = RuleStack {
@@ -112,6 +113,7 @@ mod tests {
             token_budget: TraceTokenBudget::default(),
             compression: None,
             retrieval: None,
+            codex: None,
             notes: vec![],
         };
 

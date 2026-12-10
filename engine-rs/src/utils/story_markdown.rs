@@ -228,6 +228,8 @@ pub fn parse_chapter_summaries_markdown(markdown: &str) -> Vec<StoredSummary> {
             // R2/358 号：8 列旧表（无张力列）→ None；10 列新表解析并 clamp。
             conflict_level: parse_tension_cell(row.get(8)),
             reveal_level: parse_tension_cell(row.get(9)),
+            // md 表格解析回落：无指纹面（结构化行才携带）。
+            source_fingerprint: None,
         })
         .collect()
 }
@@ -662,6 +664,8 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
                     } else {
                         None
                     },
+                    // md 解析回落：无指纹面（结构化行才携带）。
+                    source_fingerprint: None,
                 })
             })
             .collect();
@@ -699,6 +703,7 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
                     valid_until_chapter: None,
                     source_chapter: state_chapter,
                     declared_by: None,
+                    source_fingerprint: None,
                 })
             })
             .collect();
@@ -729,6 +734,7 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
             valid_until_chapter: None,
             source_chapter: fallback_chapter,
             declared_by: None,
+            source_fingerprint: None,
         })
         .collect()
 }

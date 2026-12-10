@@ -83,6 +83,18 @@ impl Default for ChapterIntent {
     }
 }
 
+/// R112 批二/1842 号：装配时新鲜度闭集（状态行指纹 vs 来源章当前正文指纹）。
+/// 对齐 TS `ContextSourceSchema.freshnessStatus`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum ContextFreshnessStatus {
+    Fresh,
+    Stale,
+    Unknown,
+}
+
 /// 单条入选上下文来源。对齐 TS `ContextSourceSchema`（source/reason 非空由构造方保证）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
@@ -99,6 +111,10 @@ pub struct ContextSource {
     /// R112/1828 号：条目内容指纹（沿用 R104 批二键名；缺省=未携带，Lens 缺失清单口径）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_fingerprint: Option<String>,
+    /// R112 批二/1842 号：装配时新鲜度（行携带指纹时与来源章当前正文比对；
+    /// 缺省=行未携带指纹不判定不臆测；unknown=章文件不可读）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freshness_status: Option<ContextFreshnessStatus>,
 }
 
 /// R6/367 号：排序特征（0–1；缺省维度计 0）。
@@ -278,6 +294,9 @@ pub struct ChapterTrace {
     /// Rust 侧缺字段，反序列化静默丢弃——Lens 的 keyword-miss 推导在 Rust 恒空）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retrieval: Option<TraceRetrieval>,
+    /// R112 批二/1842 号：实体卡关闭观测（空关闭面不带键=trace 零噪音）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex: Option<TraceCodex>,
     pub notes: Vec<String>,
 }
 
@@ -307,6 +326,55 @@ pub struct TraceRetrieval {
     pub semantic_selected_ids: Vec<String>,
 }
 
+/// R112 批二/1842 号：实体卡关闭观测（AW9 分组已关闭/书不匹配的产生点留痕）。
+/// 对齐 TS `ChapterTraceSchema.codex`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "camelCase", default)]
+pub struct TraceCodex {
+    pub closed: Vec<TraceCodexClosure>,
+}
+
+/// 单条关闭观测：场景命中却未注入的卡片。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct TraceCodexClosure {
+    /// 卡名（codex/<name> 或 codex-series/<name> 的来源标识）。
+    pub name: String,
+    pub layer: TraceCodexLayer,
+    /// capacity = 命中数前 8 封顶被裁；override = book 同名条目覆盖；
+    /// book-scope = 条目 books 绑定不含当前书。
+    pub kind: TraceCodexClosureKind,
+    /// book-scope 专属：条目绑定的书 id 列表（detail 面数据源）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub books: Option<Vec<String>>,
+}
+
+/// 卡层（book=codex/<name>；series=codex-series/<name>）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "lowercase")]
+pub enum TraceCodexLayer {
+    Book,
+    Series,
+}
+
+/// 关闭成因闭集。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "kebab-case")]
+pub enum TraceCodexClosureKind {
+    Capacity,
+    Override,
+    #[serde(rename = "book-scope")]
+    BookScope,
+}
+
 impl Default for ChapterTrace {
     fn default() -> Self {
         ChapterTrace {
@@ -319,6 +387,7 @@ impl Default for ChapterTrace {
             token_budget: TraceTokenBudget::default(),
             compression: None,
             retrieval: None,
+            codex: None,
             notes: vec![],
         }
     }
@@ -337,7 +406,8 @@ mod tests {
                 reason: "伏笔".into(),
                 excerpt: Some("摘录".into()),
                 rank: None,
-                source_fingerprint: None,
+                source_fingerprint: Some("fp0123456789abcdef".into()),
+                freshness_status: Some(ContextFreshnessStatus::Stale),
             }],
         };
         let json = serde_json::to_value(&pkg).unwrap();
@@ -347,6 +417,7 @@ mod tests {
             "story/pending_hooks.md#h1"
         );
         assert_eq!(json["selectedContext"][0]["excerpt"], "摘录");
+        assert_eq!(json["selectedContext"][0]["freshnessStatus"], "stale");
         let back: ContextPackage = serde_json::from_value(json).unwrap();
         assert_eq!(back, pkg);
     }
@@ -372,6 +443,23 @@ mod tests {
         assert!(trace.prompt_packs.is_empty());
         assert_eq!(trace.token_budget.total_selected_tokens, 0);
         assert!(trace.compression.is_none());
+        assert!(trace.codex.is_none());
         assert_eq!(trace.chapter, 1);
+        // codex 闭面往返（closure kind kebab/层前缀值面）。
+        let with_codex: ChapterTrace = serde_json::from_value(serde_json::json!({
+            "codex": { "closed": [
+                { "name": "小炎", "layer": "book", "kind": "capacity" },
+                { "name": "异魔皇", "layer": "series", "kind": "book-scope", "books": ["b2", "b3"] }
+            ]}
+        }))
+        .unwrap();
+        let closed = with_codex.codex.expect("codex face").closed;
+        assert_eq!(closed.len(), 2);
+        assert_eq!(closed[0].kind, TraceCodexClosureKind::Capacity);
+        assert_eq!(closed[1].kind, TraceCodexClosureKind::BookScope);
+        assert_eq!(
+            closed[1].books.as_deref(),
+            Some(&["b2".to_string(), "b3".to_string()][..])
+        );
     }
 }

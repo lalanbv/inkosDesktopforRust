@@ -229,13 +229,16 @@ pub async fn compose_governed_chapter(
     selected_context.extend(load_rule_experience_entries(input.book_dir));
     // R10/376 号：实体卡场景命中注入（source=codex/<name>，user-reference 层）；
     // R20/390 号：系列正典双层注入（source=codex-series/<name>，同名 book 覆盖）。
-    selected_context.extend(load_codex_entries(
+    // R112 批二/1842 号：注入面同时产出关闭观测（capacity/override/book-scope），
+    // 经 trace.codex 随留痕落盘（Lens group-closed/book-mismatch 推导数据源）。
+    let codex_injection = load_codex_entries(
         input.book_dir,
         input.plan.intent.chapter,
         &input.plan.intent.goal,
         &input.plan.memo.body,
         input.series_canon_file,
-    ));
+    );
+    selected_context.extend(codex_injection.entries);
     // G2/330 号：组装序固化 == 优先级契约（事实 > 规划 > 记忆 > 参考资料 >
     // 临时），参考资料/更低层永远排在章纲与事实之后。
     // R6/367 号：层内确定性排序（recency×frequency×hookBonus，权重可配），
@@ -295,6 +298,7 @@ pub async fn compose_governed_chapter(
                 .collect(),
             semantic_selected_ids: trace.semantic_selected_ids.unwrap_or_default(),
         }),
+        codex_closed: codex_injection.closed,
     });
 
     let artifacts = write_governed_runtime_artifacts(
@@ -497,7 +501,7 @@ async fn apply_context_budget_if_needed(
         source: "runtime/compiled-compressible-context".to_string(),
         reason: "Semantic compilation of lower-priority context after protected context exceeded the input budget.".to_string(),
         excerpt: Some(compiled),
-        rank: None, source_fingerprint: None,
+        rank: None, source_fingerprint: None, freshness_status: None,
     });
 
     Ok(BudgetedPackage {
@@ -1087,6 +1091,7 @@ async fn collect_selected_context(
             ),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         }]
     } else {
         vec![ContextSource {
@@ -1095,6 +1100,7 @@ async fn collect_selected_context(
             excerpt: Some(format!("goal={}", plan.memo.goal)),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         }]
     };
 
@@ -1126,29 +1132,54 @@ async fn collect_selected_context(
     })
     .await;
 
-    let hook_debt_entries =
-        build_hook_debt_entries(story_dir, plan, &memory_selection.active_hooks, language).await;
+    let hook_debt_entries = build_hook_debt_entries(
+        book_dir,
+        story_dir,
+        plan,
+        &memory_selection.active_hooks,
+        language,
+    )
+    .await;
 
-    let fact_entries = memory_selection
-        .facts
-        .iter()
-        .map(fact_entry)
-        .collect::<Vec<_>>();
-    let summary_entries = memory_selection
-        .summaries
-        .iter()
-        .map(|summary| summary_entry(summary, plan.intent.chapter))
-        .collect::<Vec<_>>();
+    // R112 批二/1842 号：状态行→条目指纹写入点。行携带 source_fingerprint 时
+    // 随条目落 context.json，并与来源章当前正文指纹比对落 freshness_status
+    // （行未携带=不带键，存量零变化）。锚章：事实=source_chapter、摘要=自身
+    // 章号、伏笔=last_advanced_chapter（写入/推进结算章）。
+    let mut fact_entries = Vec::with_capacity(memory_selection.facts.len());
+    for fact in &memory_selection.facts {
+        let freshness = resolve_freshness_status(
+            book_dir,
+            fact.source_chapter,
+            fact.source_fingerprint.as_deref(),
+        )
+        .await;
+        fact_entries.push(fact_entry(fact, freshness));
+    }
+    let mut summary_entries = Vec::with_capacity(memory_selection.summaries.len());
+    for summary in &memory_selection.summaries {
+        let freshness = resolve_freshness_status(
+            book_dir,
+            summary.chapter,
+            summary.source_fingerprint.as_deref(),
+        )
+        .await;
+        summary_entries.push(summary_entry(summary, plan.intent.chapter, freshness));
+    }
     let volume_summary_entries = memory_selection
         .volume_summaries
         .iter()
         .map(volume_summary_entry)
         .collect::<Vec<_>>();
-    let hook_entries = memory_selection
-        .hooks
-        .iter()
-        .map(hook_entry)
-        .collect::<Vec<_>>();
+    let mut hook_entries = Vec::with_capacity(memory_selection.hooks.len());
+    for hook in &memory_selection.hooks {
+        let freshness = resolve_freshness_status(
+            book_dir,
+            i64::from(hook.last_advanced_chapter),
+            hook.source_fingerprint.as_deref(),
+        )
+        .await;
+        hook_entries.push(hook_entry(hook, freshness));
+    }
 
     let mut entries = chapter_memo_entry;
     entries.extend([focus, intent, drift, state].into_iter().flatten());
@@ -1210,6 +1241,7 @@ async fn build_recent_chapter_trail_entries(
             excerpt: Some(recent_titles),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         });
     }
 
@@ -1243,6 +1275,7 @@ async fn build_recent_chapter_trail_entries(
             excerpt: Some(mood_trail),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         });
     }
 
@@ -1251,7 +1284,7 @@ async fn build_recent_chapter_trail_entries(
             source: "story/chapters#recent_endings".to_string(),
             reason: "Show how recent chapters ended so the writer avoids structural repetition (e.g. 3 consecutive collapse endings).".to_string(),
             excerpt: Some(ending_trail),
-            rank: None, source_fingerprint: None,
+            rank: None, source_fingerprint: None, freshness_status: None,
         });
     }
 
@@ -1288,7 +1321,7 @@ async fn build_recent_chapter_trail_entries(
                         source: "story/chapters#opening_hint".to_string(),
                         reason: "Hard constraint: the opening must carry over the previous chapter ending.".to_string(),
                         excerpt: Some(hint),
-                        rank: None, source_fingerprint: None,
+                        rank: None, source_fingerprint: None, freshness_status: None,
                     });
                 }
             }
@@ -1367,6 +1400,7 @@ fn parse_int_prefix(value: &str) -> Option<i64> {
 }
 
 async fn build_hook_debt_entries(
+    book_dir: &Path,
     story_dir: &Path,
     plan: &PlanChapterOutput,
     active_hooks: &[HookRecord],
@@ -1389,116 +1423,124 @@ async fn build_hook_debt_entries(
     );
 
     let en = language == WritingLanguage::En;
-    target_hook_ids
-        .iter()
-        .filter_map(|hook_id| {
-            let hook = active_hooks
-                .iter()
-                .find(|entry| entry.hook_id == **hook_id)?;
+    let mut hook_debt_entries = Vec::new();
+    for hook_id in &target_hook_ids {
+        let Some(hook) = active_hooks.iter().find(|entry| entry.hook_id == **hook_id) else {
+            continue;
+        };
 
-            let seed_summary =
-                find_hook_summary(&summaries, hook_id, i64::from(hook.start_chapter), true);
-            let latest_summary = find_hook_summary(
-                &summaries,
-                hook_id,
-                i64::from(hook.last_advanced_chapter),
-                false,
-            );
-            let role = if en {
-                "memo-referenced debt"
-            } else {
-                "备忘引用旧债"
-            };
-            // R23/396 号：类型标注随行（英文 id；无 kind 省略段）。
-            let kind_text = hook
-                .kind
-                .map(|kind| {
-                    if en {
-                        format!(", kind={}", hook_kind_id(kind))
-                    } else {
-                        format!("，kind={}", hook_kind_id(kind))
-                    }
-                })
-                .unwrap_or_default();
-            let promise = if hook.expected_payoff.is_empty() {
+        let seed_summary =
+            find_hook_summary(&summaries, hook_id, i64::from(hook.start_chapter), true);
+        let latest_summary = find_hook_summary(
+            &summaries,
+            hook_id,
+            i64::from(hook.last_advanced_chapter),
+            false,
+        );
+        let role = if en {
+            "memo-referenced debt"
+        } else {
+            "备忘引用旧债"
+        };
+        // R23/396 号：类型标注随行（英文 id；无 kind 省略段）。
+        let kind_text = hook
+            .kind
+            .map(|kind| {
                 if en {
-                    "(unspecified)"
+                    format!(", kind={}", hook_kind_id(kind))
                 } else {
-                    "（未写明）"
+                    format!("，kind={}", hook_kind_id(kind))
                 }
-            } else {
-                &hook.expected_payoff
-            };
-            let seed_beat = match &seed_summary {
-                Some(summary) => render_hook_debt_beat(summary),
-                None => {
-                    if hook.notes.is_empty() {
-                        promise.to_string()
-                    } else {
-                        hook.notes.clone()
-                    }
-                }
-            };
-            let latest_beat = match &latest_summary {
-                Some(latest) if Some(latest) != seed_summary.as_ref() => {
-                    Some(render_hook_debt_beat(latest))
-                }
-                _ => None,
-            };
-            let age = i64::from(plan.intent.chapter)
-                .saturating_sub(i64::from(hook.start_chapter.max(1)))
-                .max(0);
-
-            let excerpt = if en {
-                [
-                    Some(format!(
-                        "{} ({}{}, {}, open {} chapters)",
-                        hook.hook_id, hook.hook_type, kind_text, role, age
-                    )),
-                    Some(format!("reader promise: {promise}")),
-                    Some(format!(
-                        "original seed (ch{}): {}",
-                        hook.start_chapter, seed_beat
-                    )),
-                    latest_beat.map(|beat| {
-                        format!("latest turn (ch{}): {}", hook.last_advanced_chapter, beat)
-                    }),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" | ")
-            } else {
-                [
-                    Some(format!(
-                        "{}（{}{}，{}，已开{}章）",
-                        hook.hook_id, hook.hook_type, kind_text, role, age
-                    )),
-                    Some(format!("读者承诺：{promise}")),
-                    Some(format!("种于第{}章：{}", hook.start_chapter, seed_beat)),
-                    latest_beat
-                        .map(|beat| format!("推进于第{}章：{}", hook.last_advanced_chapter, beat)),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" | ")
-            };
-
-            Some(ContextSource {
-                source: format!("runtime/hook_debt#{}", hook.hook_id),
-                reason: if en {
-                    "Narrative debt brief with original seed text for this hook agenda target."
-                        .to_string()
-                } else {
-                    "含原始种子文本的叙事债务简报。".to_string()
-                },
-                excerpt: Some(excerpt),
-                rank: None,
-                source_fingerprint: None,
             })
-        })
-        .collect()
+            .unwrap_or_default();
+        let promise = if hook.expected_payoff.is_empty() {
+            if en {
+                "(unspecified)"
+            } else {
+                "（未写明）"
+            }
+        } else {
+            &hook.expected_payoff
+        };
+        let seed_beat = match &seed_summary {
+            Some(summary) => render_hook_debt_beat(summary),
+            None => {
+                if hook.notes.is_empty() {
+                    promise.to_string()
+                } else {
+                    hook.notes.clone()
+                }
+            }
+        };
+        let latest_beat = match &latest_summary {
+            Some(latest) if Some(latest) != seed_summary.as_ref() => {
+                Some(render_hook_debt_beat(latest))
+            }
+            _ => None,
+        };
+        let age = i64::from(plan.intent.chapter)
+            .saturating_sub(i64::from(hook.start_chapter.max(1)))
+            .max(0);
+
+        let excerpt = if en {
+            [
+                Some(format!(
+                    "{} ({}{}, {}, open {} chapters)",
+                    hook.hook_id, hook.hook_type, kind_text, role, age
+                )),
+                Some(format!("reader promise: {promise}")),
+                Some(format!(
+                    "original seed (ch{}): {}",
+                    hook.start_chapter, seed_beat
+                )),
+                latest_beat.map(|beat| {
+                    format!("latest turn (ch{}): {}", hook.last_advanced_chapter, beat)
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" | ")
+        } else {
+            [
+                Some(format!(
+                    "{}（{}{}，{}，已开{}章）",
+                    hook.hook_id, hook.hook_type, kind_text, role, age
+                )),
+                Some(format!("读者承诺：{promise}")),
+                Some(format!("种于第{}章：{}", hook.start_chapter, seed_beat)),
+                latest_beat
+                    .map(|beat| format!("推进于第{}章：{}", hook.last_advanced_chapter, beat)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" | ")
+        };
+
+        // R112 批二/1842 号：hook 债务条目同走状态行指纹写入点（锚章=
+        // last_advanced_chapter）。
+        let freshness = resolve_freshness_status(
+            book_dir,
+            i64::from(hook.last_advanced_chapter),
+            hook.source_fingerprint.as_deref(),
+        )
+        .await;
+        hook_debt_entries.push(ContextSource {
+            source: format!("runtime/hook_debt#{}", hook.hook_id),
+            reason: if en {
+                "Narrative debt brief with original seed text for this hook agenda target."
+                    .to_string()
+            } else {
+                "含原始种子文本的叙事债务简报。".to_string()
+            },
+            excerpt: Some(excerpt),
+            rank: None,
+            source_fingerprint: hook.source_fingerprint.clone(),
+            freshness_status: freshness,
+        });
+    }
+    hook_debt_entries
 }
 
 async fn maybe_context_source(
@@ -1530,6 +1572,7 @@ async fn maybe_context_source(
         excerpt: Some(content.trim().to_string()),
         rank: None,
         source_fingerprint: None,
+        freshness_status: None,
     })
 }
 
@@ -1593,6 +1636,7 @@ async fn select_outline_section_entries(
             excerpt: Some(content.trim().to_string()),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         }];
     }
 
@@ -1656,6 +1700,7 @@ async fn select_outline_section_entries(
                     excerpt: Some(section.raw.trim().to_string()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 })
                 .collect();
             if !llm_sections.is_empty() {
@@ -1676,6 +1721,7 @@ async fn select_outline_section_entries(
                 excerpt: Some(section.raw.trim().to_string()),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             })
             .collect(),
     )
@@ -1878,17 +1924,62 @@ fn to_fact_anchor(predicate: &str) -> String {
     slugify_anchor(predicate, "fact")
 }
 
-fn fact_entry(fact: &NewFact) -> ContextSource {
+/// R112 批二/1842 号：装配时新鲜度——行携带的来源章指纹与该章当前正文指纹
+/// 比对（fresh/stale；章文件不可读=unknown）。行未携带指纹返回 None（条目
+/// 不带键，不判定不臆测）。锚章口径：指纹是结算当时该章正文指纹——事实=
+/// source_chapter、摘要=自身章号、伏笔=last_advanced_chapter。与 TS
+/// composer.resolveFreshnessStatus 1:1 同构。
+async fn resolve_freshness_status(
+    book_dir: &Path,
+    anchor_chapter: i64,
+    stored_fingerprint: Option<&str>,
+) -> Option<crate::models::input_governance::ContextFreshnessStatus> {
+    use crate::models::input_governance::ContextFreshnessStatus;
+    use crate::state::chapter_filename::resolve_chapter_file;
+    let stored = stored_fingerprint?;
+    // 章号域外（0/负/超 u32）无文件可核=unknown。
+    let chapter = u32::try_from(anchor_chapter)
+        .ok()
+        .filter(|number| *number > 0);
+    let Some(chapter) = chapter else {
+        return Some(ContextFreshnessStatus::Unknown);
+    };
+    let Some(file_name) = resolve_chapter_file(&book_dir.join("chapters"), chapter).await else {
+        return Some(ContextFreshnessStatus::Unknown);
+    };
+    match tokio::fs::read_to_string(book_dir.join("chapters").join(file_name)).await {
+        Ok(content) => {
+            let current = crate::interaction::chapter_structure::content_fingerprint(&content);
+            let fresh = current == stored;
+            Some(if fresh {
+                ContextFreshnessStatus::Fresh
+            } else {
+                ContextFreshnessStatus::Stale
+            })
+        }
+        Err(_) => Some(ContextFreshnessStatus::Unknown),
+    }
+}
+
+fn fact_entry(
+    fact: &NewFact,
+    freshness: Option<crate::models::input_governance::ContextFreshnessStatus>,
+) -> ContextSource {
     ContextSource {
         source: format!("story/current_state.md#{}", to_fact_anchor(&fact.predicate)),
         reason: "Relevant current-state fact retrieved for the current chapter goal.".to_string(),
         excerpt: Some(format!("{} | {}", fact.predicate, fact.object)),
         rank: None,
-        source_fingerprint: None,
+        source_fingerprint: fact.source_fingerprint.clone(),
+        freshness_status: freshness,
     }
 }
 
-fn summary_entry(summary: &StoredSummary, current_chapter: u32) -> ContextSource {
+fn summary_entry(
+    summary: &StoredSummary,
+    current_chapter: u32,
+    freshness: Option<crate::models::input_governance::ContextFreshnessStatus>,
+) -> ContextSource {
     ContextSource {
         source: format!("story/chapter_summaries.md#{}", summary.chapter),
         reason: "Relevant episodic memory retrieved for the current chapter goal.".to_string(),
@@ -1917,7 +2008,8 @@ fn summary_entry(summary: &StoredSummary, current_chapter: u32) -> ContextSource
                 1.0
             }),
         }),
-        source_fingerprint: None,
+        source_fingerprint: summary.source_fingerprint.clone(),
+        freshness_status: freshness,
     }
 }
 
@@ -1928,10 +2020,14 @@ fn volume_summary_entry(summary: &VolumeSummarySelection) -> ContextSource {
         excerpt: Some(format!("{} | {}", summary.heading, summary.content)),
         rank: None,
         source_fingerprint: None,
+        freshness_status: None,
     }
 }
 
-fn hook_entry(hook: &HookRecord) -> ContextSource {
+fn hook_entry(
+    hook: &HookRecord,
+    freshness: Option<crate::models::input_governance::ContextFreshnessStatus>,
+) -> ContextSource {
     // R23/396 号：规范分类随行（英文 id；无 kind 空串被 filter 剔除，与 TS 一致）。
     let kind_cell = hook
         .kind
@@ -1957,7 +2053,8 @@ fn hook_entry(hook: &HookRecord) -> ContextSource {
             .join(" | "),
         ),
         rank: None,
-        source_fingerprint: None,
+        source_fingerprint: hook.source_fingerprint.clone(),
+        freshness_status: freshness,
     }
 }
 
@@ -2066,20 +2163,33 @@ fn anchor_edge_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"^-+|-+$").unwrap())
 }
 
+/// R112 批二/1842 号：实体卡注入产物——条目 + 关闭观测（场景命中却未注入的
+/// 卡片，AW9 分组已关闭/书不匹配的产生点留痕；trace.codex.closed 数据源）。
+pub struct CodexInjection {
+    pub entries: Vec<crate::models::input_governance::ContextSource>,
+    pub closed: Vec<crate::models::input_governance::TraceCodexClosure>,
+}
+
 /// R10/376 号：实体卡场景命中注入；R20/390 号：系列正典双层注入。
 /// 读 story/entity_codex.json 与（series_canon_file 提供时）.inkos/series/
 /// {seriesId}.json（缺失/解析失败零打扰），以 goal+memo 正文命中卡片：
 /// book 卡渲染「## 实体卡」（source=codex/<name>）；series 幸存条目
 /// （book 同名覆盖后）渲染「## 系列实体卡」（source=codex-series/<name>）。
+///
+/// R112 批二/1842 号：注入面记关闭观测——capacity（命中数前 8 封顶被裁，
+/// book/series 两层）、override（book 同名条目覆盖 series 条目，仅记场景
+/// 命中的被覆盖者）、book-scope（series 条目 books 绑定不含当前书；无绑定
+/// 条目照旧全书适用，存量零回归）。book_id=book_dir 目录名。
 pub fn load_codex_entries(
     book_dir: &Path,
     chapter_number: u32,
     goal: &str,
     memo_body: &str,
     series_canon_file: Option<&Path>,
-) -> Vec<crate::models::input_governance::ContextSource> {
+) -> CodexInjection {
     let _ = chapter_number;
     let mut entries = Vec::new();
+    let mut closed = Vec::new();
     let scene_text = format!("{goal}\n{memo_body}");
     let mut book_cards: Vec<crate::utils::entity_codex::EntityCodexCard> = Vec::new();
     if let Ok(raw) = std::fs::read_to_string(book_dir.join("story").join("entity_codex.json")) {
@@ -2094,6 +2204,15 @@ pub fn load_codex_entries(
     }
     if !book_cards.is_empty() {
         let matches = crate::utils::entity_codex::match_codex_cards(&scene_text, &book_cards);
+        // capacity 关闭观测：命中排序在第 8 张之后的卡（组容量封顶）。
+        for codex_match in matches.iter().skip(8) {
+            closed.push(crate::models::input_governance::TraceCodexClosure {
+                name: codex_match.card.name.clone(),
+                layer: crate::models::input_governance::TraceCodexLayer::Book,
+                kind: crate::models::input_governance::TraceCodexClosureKind::Capacity,
+                books: None,
+            });
+        }
         let matches = matches.iter().take(8).cloned().collect::<Vec<_>>();
         if let Some(block) = crate::utils::entity_codex::render_codex_block(
             &matches,
@@ -2109,25 +2228,93 @@ pub fn load_codex_entries(
                 excerpt: Some(block),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             });
         }
     }
     if let Some(series_path) = series_canon_file {
         if let Ok(raw) = std::fs::read_to_string(series_path) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                // R20 覆盖语义：book 同名条目覆盖 series 条目（覆盖即省略）。
                 if let Some(parsed) = crate::utils::series_canon::parse_series_canon_file(&value) {
                     if !parsed.entries.is_empty() {
+                        // R112 批二/1842 号：书域圈定——books 绑定不含当前书的
+                        // 条目不参与本书注入（在场景命中时记 book-mismatch 关闭）。
+                        let book_id = book_dir
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let in_scope = |entry: &crate::utils::entity_codex::EntityCodexCard| {
+                            entry
+                                .books
+                                .as_ref()
+                                .map(|books| books.contains(&book_id))
+                                .unwrap_or(true)
+                        };
+                        for codex_match in crate::utils::entity_codex::match_codex_cards(
+                            &scene_text,
+                            &parsed.entries,
+                        ) {
+                            if !in_scope(&codex_match.card) {
+                                closed.push(crate::models::input_governance::TraceCodexClosure {
+                                    name: codex_match.card.name.clone(),
+                                    layer: crate::models::input_governance::TraceCodexLayer::Series,
+                                    kind: crate::models::input_governance::TraceCodexClosureKind::BookScope,
+                                    books: codex_match.card.books.clone(),
+                                });
+                            }
+                        }
+                        let applicable: Vec<crate::utils::entity_codex::EntityCodexCard> = parsed
+                            .entries
+                            .iter()
+                            .filter(|entry| in_scope(entry))
+                            .cloned()
+                            .collect();
+                        // R20 覆盖语义：book 同名条目覆盖 series 条目（覆盖即省略）。
                         let merged = crate::utils::series_canon::merge_codex_layers(
                             &book_cards,
-                            &parsed.entries,
+                            &applicable,
                         );
-                        let series_matches = crate::utils::entity_codex::match_codex_cards(
-                            &scene_text,
-                            &merged.series,
-                        );
+                        // 场景命中按 applicable 集（覆盖前）算：命中逐卡独立，与
+                        // 「先合并后命中」等价，但能看到被覆盖者是否命中。
+                        let survivor_names: std::collections::BTreeSet<&str> = merged
+                            .series
+                            .iter()
+                            .map(|entry| entry.name.as_str())
+                            .collect();
+                        let all_series_matches =
+                            crate::utils::entity_codex::match_codex_cards(&scene_text, &applicable);
+                        // override 关闭观测：场景命中、却在同名合并中被 book 卡覆盖
+                        // （不在幸存集）的条目。
+                        for codex_match in &all_series_matches {
+                            if survivor_names.contains(codex_match.card.name.as_str()) {
+                                continue;
+                            }
+                            closed.push(crate::models::input_governance::TraceCodexClosure {
+                                name: codex_match.card.name.clone(),
+                                layer: crate::models::input_governance::TraceCodexLayer::Series,
+                                kind: crate::models::input_governance::TraceCodexClosureKind::Override,
+                                books: None,
+                            });
+                        }
+                        // 注入面 = 幸存者命中（与旧「合并后命中」逐项等价）。
+                        let survivor_matches: Vec<_> = all_series_matches
+                            .iter()
+                            .filter(|codex_match| {
+                                survivor_names.contains(codex_match.card.name.as_str())
+                            })
+                            .cloned()
+                            .collect();
+                        // capacity 关闭观测：命中排序在第 8 张之后的幸存卡。
+                        for codex_match in survivor_matches.iter().skip(8) {
+                            closed.push(crate::models::input_governance::TraceCodexClosure {
+                                name: codex_match.card.name.clone(),
+                                layer: crate::models::input_governance::TraceCodexLayer::Series,
+                                kind: crate::models::input_governance::TraceCodexClosureKind::Capacity,
+                                books: None,
+                            });
+                        }
                         let series_matches =
-                            series_matches.iter().take(8).cloned().collect::<Vec<_>>();
+                            survivor_matches.iter().take(8).cloned().collect::<Vec<_>>();
                         if let Some(series_block) =
                             crate::utils::series_canon::render_series_codex_block(
                                 &series_matches,
@@ -2143,7 +2330,9 @@ pub fn load_codex_entries(
                                 reason: "Series canon cards detected in this scene (cross-book canon facts)."
                                     .to_string(),
                                 excerpt: Some(series_block),
-                                rank: None, source_fingerprint: None,
+                                rank: None,
+                                source_fingerprint: None,
+                                freshness_status: None,
                             });
                         }
                     }
@@ -2151,7 +2340,7 @@ pub fn load_codex_entries(
             }
         }
     }
-    entries
+    CodexInjection { entries, closed }
 }
 
 /// R5/366 号：书级反AI规则禁则块 + G13 经验条目 → Selected Context 条目。
@@ -2196,6 +2385,7 @@ pub fn load_rule_experience_entries(
                 excerpt: Some(guidance),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             });
         }
     }
@@ -2221,6 +2411,7 @@ pub fn load_rule_experience_entries(
                             excerpt: Some(guidance),
                             rank: None,
                             source_fingerprint: None,
+                            freshness_status: None,
                         });
                     }
                 }
@@ -2277,12 +2468,211 @@ pub fn load_style_binding_entry(
         excerpt: Some(guidance),
         rank: None,
         source_fingerprint: None,
+        freshness_status: None,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R112 批二/1842 号：实体卡注入的关闭观测三类（capacity book / override /
+    /// book-scope）——场景命中却未注入的卡片随 CodexInjection.closed 产出，
+    /// 经 trace.codex 成为 Lens group-closed/book-mismatch 的产生点。
+    #[test]
+    fn load_codex_entries_records_capacity_override_and_book_scope_closures() {
+        let dir = std::env::temp_dir().join(format!("inkos_codex_closures_{}", std::process::id()));
+        let book_dir = dir.join("books").join("b1");
+        std::fs::create_dir_all(book_dir.join("story")).unwrap();
+        // 9 张全命中的书内卡：前 8 注入、第 9 张记 capacity。
+        let cards: Vec<serde_json::Value> = (0..9)
+            .map(|index| {
+                serde_json::json!({
+                    "name": format!("卡{index:02}"), "aliases": [], "kind": "person",
+                    "summary": "", "facts": [], "relationships": []
+                })
+            })
+            .collect();
+        std::fs::write(
+            book_dir.join("story").join("entity_codex.json"),
+            serde_json::json!({ "version": 1, "cards": cards }).to_string(),
+        )
+        .unwrap();
+        let series_file = dir.join(".inkos").join("series").join("wu_dong.json");
+        std::fs::create_dir_all(series_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &series_file,
+            serde_json::json!({
+                "version": 1,
+                "seriesId": "wu_dong",
+                "entries": [
+                    // 场景命中、被书内同名卡覆盖 → override。
+                    { "name": "卡00", "aliases": [], "kind": "person", "summary": "同名被覆盖。", "facts": [], "relationships": [] },
+                    // 场景命中、books 绑定不含 b1 → book-scope。
+                    { "name": "异魔皇", "aliases": [], "kind": "person", "summary": "圈外正典。", "facts": [], "relationships": [], "books": ["b2", "b3"] },
+                    // books 绑定含 b1 → 适用（场景不命中，无观测）。
+                    { "name": "应欢欢", "aliases": [], "kind": "person", "summary": "本书适用圈定。", "facts": [], "relationships": [], "books": ["b1"] }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let injection = load_codex_entries(
+            &book_dir,
+            7,
+            "卡00 卡01 卡02 卡03 卡04 卡05 卡06 卡07 卡08 异魔皇",
+            "",
+            Some(&series_file),
+        );
+        let names = |kind| -> Vec<String> {
+            injection
+                .closed
+                .iter()
+                .filter(|closure| closure.kind == kind)
+                .map(|closure| closure.name.clone())
+                .collect()
+        };
+        use crate::models::input_governance::TraceCodexClosureKind;
+        // capacity（book 层）：命中排序第 9 张被裁。
+        assert_eq!(names(TraceCodexClosureKind::Capacity), vec!["卡08"]);
+        // override：book「卡00」同名覆盖命中的 series 卡。
+        assert_eq!(names(TraceCodexClosureKind::Override), vec!["卡00"]);
+        // book-scope：绑 b2/b3、命中本书场景的 series 条目。
+        let scoped = injection
+            .closed
+            .iter()
+            .find(|closure| closure.kind == TraceCodexClosureKind::BookScope)
+            .expect("book-scope closure");
+        assert_eq!(scoped.name, "异魔皇");
+        assert_eq!(
+            scoped.books.as_deref(),
+            Some(&["b2".to_string(), "b3".to_string()][..])
+        );
+        // 注入面：幸存 series 条目（应欢欢场景未命中不注入）与 book 层条目。
+        let sources: Vec<&str> = injection
+            .entries
+            .iter()
+            .map(|entry| entry.source.as_str())
+            .collect();
+        assert_eq!(sources, vec!["codex/卡00"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// R112 批二/1842 号：装配时新鲜度三态（fresh/stale/unknown）——行携带
+    /// 指纹与来源章当前正文指纹比对；章文件不可读=unknown；行未携带=None。
+    #[tokio::test]
+    async fn resolve_freshness_status_compares_current_chapter_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_dir = dir.path().join("books").join("b1");
+        tokio::fs::create_dir_all(book_dir.join("chapters"))
+            .await
+            .unwrap();
+        let chapter_one = "第一章 开篇\n\n林渊在青石广场醒来。";
+        tokio::fs::write(book_dir.join("chapters").join("0001_开篇.md"), chapter_one)
+            .await
+            .unwrap();
+        let fresh_fp = crate::interaction::chapter_structure::content_fingerprint(chapter_one);
+        use crate::models::input_governance::ContextFreshnessStatus;
+        // fresh：指纹与当前正文一致。
+        assert_eq!(
+            resolve_freshness_status(&book_dir, 1, Some(&fresh_fp)).await,
+            Some(ContextFreshnessStatus::Fresh)
+        );
+        // stale：指纹与当前正文不一致（来源章被改写）。
+        assert_eq!(
+            resolve_freshness_status(&book_dir, 1, Some("deadbeefdeadbeef")).await,
+            Some(ContextFreshnessStatus::Stale)
+        );
+        // unknown：来源章文件不可读（第 3 章不存在）。
+        assert_eq!(
+            resolve_freshness_status(&book_dir, 3, Some(&fresh_fp)).await,
+            Some(ContextFreshnessStatus::Unknown)
+        );
+        // 行未携带指纹 → None（条目不带键，不判定不臆测）。
+        assert_eq!(resolve_freshness_status(&book_dir, 1, None).await, None);
+    }
+
+    /// R112 批二/1842 号：状态行→条目指纹写入端（构造器携带行指纹与传入
+    /// 新鲜度；volume/无行来源恒不带键）。
+    #[test]
+    fn row_derived_entry_constructors_carry_fingerprint_and_freshness() {
+        use crate::models::input_governance::ContextFreshnessStatus;
+        let fact = NewFact {
+            subject: "林渊".into(),
+            predicate: "当前冲突".into(),
+            object: "镜界伏击".into(),
+            valid_from_chapter: 1,
+            valid_until_chapter: None,
+            source_chapter: 2,
+            declared_by: None,
+            source_fingerprint: Some("fp-fact-0123456789".into()),
+        };
+        let entry = fact_entry(&fact, Some(ContextFreshnessStatus::Stale));
+        assert_eq!(
+            entry.source_fingerprint.as_deref(),
+            Some("fp-fact-0123456789")
+        );
+        assert_eq!(entry.freshness_status, Some(ContextFreshnessStatus::Stale));
+
+        let mut summary = StoredSummary {
+            chapter: 4,
+            title: "推进".into(),
+            characters: String::new(),
+            events: "林渊南下".into(),
+            state_changes: String::new(),
+            hook_activity: String::new(),
+            mood: String::new(),
+            chapter_type: String::new(),
+            conflict_level: None,
+            reveal_level: None,
+            source_fingerprint: Some("fp-summary-0123456789".into()),
+        };
+        let entry = summary_entry(&summary, 10, Some(ContextFreshnessStatus::Fresh));
+        assert_eq!(
+            entry.source_fingerprint.as_deref(),
+            Some("fp-summary-0123456789")
+        );
+        assert_eq!(entry.freshness_status, Some(ContextFreshnessStatus::Fresh));
+        // 无指纹行 → 双键均不带。
+        summary.source_fingerprint = None;
+        let entry = summary_entry(&summary, 10, None);
+        assert!(entry.source_fingerprint.is_none());
+        assert!(entry.freshness_status.is_none());
+
+        let mut hook = crate::models::runtime_state::HookRecord {
+            hook_id: "H07".into(),
+            start_chapter: 3,
+            hook_type: "悬念".into(),
+            status: crate::models::runtime_state::HookStatus::Open,
+            status_raw: String::new(),
+            kind: None,
+            last_advanced_chapter: 9,
+            expected_payoff: "石符来历".into(),
+            expected_payoff_chapter: None,
+            payoff_timing: None,
+            notes: String::new(),
+            depends_on: None,
+            pays_off_in_arc: None,
+            core_hook: None,
+            half_life_chapters: None,
+            advanced_count: None,
+            promoted: None,
+            source_fingerprint: Some("fp-hook-0123456789".into()),
+        };
+        let entry = hook_entry(&hook, Some(ContextFreshnessStatus::Unknown));
+        assert_eq!(
+            entry.source_fingerprint.as_deref(),
+            Some("fp-hook-0123456789")
+        );
+        assert_eq!(
+            entry.freshness_status,
+            Some(ContextFreshnessStatus::Unknown)
+        );
+        hook.source_fingerprint = None;
+        let entry = hook_entry(&hook, None);
+        assert!(entry.source_fingerprint.is_none());
+        assert!(entry.freshness_status.is_none());
+    }
 
     #[test]
     fn load_codex_entries_dual_layer_with_override() {
@@ -2316,7 +2706,9 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let entries = load_codex_entries(&book_dir, 7, "林动摩挲祖符石。", "", Some(&series_file));
+        let injection =
+            load_codex_entries(&book_dir, 7, "林动摩挲祖符石。", "", Some(&series_file));
+        let entries = &injection.entries;
         let sources: Vec<&str> = entries.iter().map(|entry| entry.source.as_str()).collect();
         assert_eq!(sources, vec!["codex/林动", "codex-series/祖符石"]);
         let book_block = entries[0].excerpt.as_deref().unwrap();
@@ -2325,6 +2717,17 @@ mod tests {
         let series_block = entries[1].excerpt.as_deref().unwrap();
         assert!(series_block.contains("系列实体卡"));
         assert!(!series_block.contains("同名被覆盖"));
+        // R112 批二/1842 号：同名覆盖（book「林动」覆盖 series「林动」）——场景
+        // 命中的被覆盖者记 override 关闭观测。
+        let override_names: Vec<&str> = injection
+            .closed
+            .iter()
+            .filter(|closure| {
+                closure.kind == crate::models::input_governance::TraceCodexClosureKind::Override
+            })
+            .map(|closure| closure.name.as_str())
+            .collect();
+        assert_eq!(override_names, vec!["林动"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2459,6 +2862,7 @@ mod tests {
                     excerpt: Some("goal=保护条目内容".into()),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
                 ContextSource {
                     source: "story/chapter_summaries.md#1".into(),
@@ -2466,6 +2870,7 @@ mod tests {
                     excerpt: Some("长".repeat(4000)),
                     rank: None,
                     source_fingerprint: None,
+                    freshness_status: None,
                 },
             ],
         }

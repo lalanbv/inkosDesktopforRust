@@ -102,6 +102,12 @@ export interface EntityCodexCard {
   readonly relationships: ReadonlyArray<CodexRelationship>;
   /** 首次出场章（名册 registeredAt 不可用时缺省）。 */
   readonly firstChapter?: number;
+  /**
+   * R112 批二/1842 号：书域圈定（可选；仅系列正典条目消费——绑定的书 id 列表，
+   * 在列表内的书注入、圈外的书记 book-mismatch 关闭观测）。书内文件卡与名册
+   * 派生卡不写本键（书内卡天然属于本书）；缺省 = 系列全书适用（存量零回归）。
+   */
+  readonly books?: ReadonlyArray<string>;
 }
 
 export const CODEX_LIMITS = {

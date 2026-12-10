@@ -292,6 +292,67 @@
           }
         ]
       }
+    },
+    {
+      "name": "book scoping parses, trims, clamps and omits when empty",
+      "raw": {
+        "version": 1,
+        "seriesId": "wu_dong_qian_kun",
+        "entries": [
+          {
+            "name": "异魔皇",
+            "books": [
+              "  b2 ",
+              "",
+              "b3",
+              "bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            ]
+          },
+          {
+            "name": "武祖",
+            "books": []
+          },
+          {
+            "name": "小炎",
+            "books": "not-an-array"
+          }
+        ]
+      },
+      "expected": {
+        "version": 1,
+        "seriesId": "wu_dong_qian_kun",
+        "entries": [
+          {
+            "name": "小炎",
+            "aliases": [],
+            "kind": "other",
+            "summary": "",
+            "facts": [],
+            "relationships": []
+          },
+          {
+            "name": "异魔皇",
+            "aliases": [],
+            "kind": "other",
+            "summary": "",
+            "facts": [],
+            "relationships": [],
+            "books": [
+              "b2",
+              "b3",
+              "bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            ]
+          },
+          {
+            "name": "武祖",
+            "aliases": [],
+            "kind": "other",
+            "summary": "",
+            "facts": [],
+            "relationships": []
+          }
+        ]
+      }
     }
   ],
   "merge": [

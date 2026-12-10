@@ -1742,6 +1742,7 @@ fn build_governed_trace_matches_ts() {
             prompt_packs: None,
             compression: None,
             retrieval: None,
+            codex_closed: Vec::new(),
         });
         assert_eq!(
             serde_json::to_value(&got).unwrap(),

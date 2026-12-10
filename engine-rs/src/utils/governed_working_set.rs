@@ -606,6 +606,7 @@ mod tests {
                 excerpt: None,
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             }],
         };
         let input = GovernedHookWorkingSetInput {
@@ -695,6 +696,7 @@ mod tests {
                 excerpt: Some("甲 拔剑".to_string()),
                 rank: None,
                 source_fingerprint: None,
+                freshness_status: None,
             }],
         };
         let input = GovernedMatrixWorkingSetInput {

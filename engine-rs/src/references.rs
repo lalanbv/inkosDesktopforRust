@@ -637,6 +637,7 @@ pub async fn select_book_reference_context(
             excerpt: Some(section.content.clone()),
             rank: None,
             source_fingerprint: None,
+            freshness_status: None,
         })
         .collect();
     Ok(BookReferenceContextSelection { entries, notes })

@@ -9,6 +9,8 @@ interface SeriesCanonEntry {
   readonly summary: string;
   readonly facts: ReadonlyArray<string>;
   readonly relationships: ReadonlyArray<{ target: string; note: string }>;
+  /** R112 批二/1842 号：书域圈定（可选；缺省=系列全书适用）。 */
+  readonly books?: ReadonlyArray<string>;
 }
 
 const SERIES_ID_PATTERN = /^[a-z0-9_]{1,64}$/;
@@ -27,6 +29,7 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
   const [aliases, setAliases] = useState("");
   const [summary, setSummary] = useState("");
   const [facts, setFacts] = useState("");
+  const [books, setBooks] = useState("");
   const [notice, setNotice] = useState("");
 
   const loadBinding = async () => {
@@ -91,6 +94,7 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
     setAliases((entry?.aliases ?? []).join(", "));
     setSummary(entry?.summary ?? "");
     setFacts((entry?.facts ?? []).join("\n"));
+    setBooks((entry?.books ?? []).join(", "));
   };
 
   const select = (name: string) => {
@@ -119,6 +123,8 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
 
   const saveEntry = async () => {
     if (!current || !seriesId) return;
+    // R112 批二/1842 号：书域圈定编辑（逗号分隔书 id；留空=系列全书适用）。
+    const nextBooks = books.split(/[,，]/).map((book) => book.trim()).filter(Boolean);
     const next = entries.map((entry) =>
       entry.name === current.name
         ? {
@@ -126,6 +132,9 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
             aliases: aliases.split(/[,，]/).map((alias) => alias.trim()).filter(Boolean),
             summary: summary.trim(),
             facts: facts.split("\n").map((line) => line.trim()).filter(Boolean),
+            // 显式覆盖（含 undefined）：清空编辑框=摘除书域键回全书适用，
+            // 而不是沿用旧圈定。
+            books: nextBooks.length > 0 ? nextBooks : undefined,
           }
         : entry,
     );
@@ -166,6 +175,7 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
       setAliases("");
       setSummary("");
       setFacts("");
+      setBooks("");
     } catch {
       setNotice(tr("新增失败", "Add failed"));
     }
@@ -221,6 +231,11 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
                   }`}
                 >
                   {entry.name}
+                  {entry.books?.length ? (
+                    <span className="ml-1 text-[10px] opacity-70">
+                      {tr("书域", "scoped")}·{entry.books.length}
+                    </span>
+                  ) : null}
                 </button>
               ))}
             </div>
@@ -247,6 +262,13 @@ export function SeriesCanonPanel({ bookId }: { bookId: string }) {
                   aria-label={tr("跨书正典事实（每行一条，写作时注入）", "Cross-book canon facts (one per line, injected while writing)")}
                   placeholder={tr("跨书正典事实（每行一条，写作时注入）", "Cross-book canon facts (one per line, injected while writing)")}
                   rows={3}
+                  className="w-full text-xs border border-border rounded-md px-2 py-1.5 bg-background"
+                />
+                <input
+                  value={books}
+                  onChange={(event) => setBooks(event.target.value)}
+                  aria-label={tr("适用书籍（逗号分隔书 id，留空=全系列适用）", "Scoped books (comma-separated book ids, empty = all books in series)")}
+                  placeholder={tr("适用书籍（逗号分隔书 id，留空=全系列适用）", "Scoped books (comma-separated book ids, empty = all books in series)")}
                   className="w-full text-xs border border-border rounded-md px-2 py-1.5 bg-background"
                 />
                 <button
