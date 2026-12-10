@@ -195,10 +195,12 @@ describe("① 构建期内联管道 themeBootInlinePlugin", () => {
     return (hook as (html: string) => Promise<string>).call(plugin, html);
   };
 
-  it("标记位被编译后的引导脚本替换：唯一无属性 <script>，先于图标链接", async () => {
+  it("标记位被编译后的引导脚本替换：唯一 data-inkos-theme-boot 内联 <script>，先于图标链接", async () => {
     const out = await runPlugin(read("packages/studio/index.html"));
     expect(out).not.toContain(THEME_BOOT_MARKER);
-    const scripts = out.match(/<script>[\s\S]*?<\/script>/g);
+    // R76/1832 号：内联脚本带 data-inkos-theme-boot 属性——CSP 面用它把合法
+    // 应用内联脚本与未知内联脚本区分（违例采集 hash / dist 审计白名单）。
+    const scripts = out.match(/<script data-inkos-theme-boot>[\s\S]*?<\/script>/g);
     expect(scripts).toHaveLength(1);
     const script = scripts![0]!;
     expect(out.indexOf(script)).toBeLessThan(out.indexOf('<link rel="icon"'));
@@ -217,7 +219,7 @@ describe("① 构建期内联管道 themeBootInlinePlugin", () => {
     expect(script).toContain("<18");
     // 与直接编译引导源逐字同值（同一条编译链）。
     const expected = await compileThemeBootScript(readFileSync(THEME_BOOT_SOURCE, "utf-8"));
-    expect(script).toBe(`<script>\n${expected}\n</script>`);
+    expect(script).toBe(`<script data-inkos-theme-boot>\n${expected}\n</script>`);
   });
 
   it("无标记的 HTML 原样返回（不误注入）", async () => {

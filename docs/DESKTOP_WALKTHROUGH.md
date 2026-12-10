@@ -60,6 +60,19 @@
 | 5.1 | 创建/切换/删除工作区 | 命令族 `cmd_*_workspace` 行为正确，项目列表随工作区切换 |
 | 5.2 | 向工作区添加已有项目 | 不产生重复条目（`cmd_add_project_to_workspace`） |
 
+## 5·六、内容安全策略（R76/1832 号——R59a 清单第十六条：违例计数）
+
+`tauri.conf.json` 的 `app.security.csp` 为显式 release 形状（script-src 锁 'self'；样式首版允许内联；connect-src 放行 IPC 两源与本机回环任意端口——引擎地址是回环+动态端口），`devCsp` 为 tauri dev 形态（更宽，容 Vite 热更新）。`withGlobalTauri` 保留：picker/Studio 经 `window.__TAURI__.invoke` 调壳命令（App.tsx dispatchCommand、shell-backdrop 上报），Tauri 会为自身注入脚本自动追加哈希，与 CSP 兼容。
+
+| # | 步骤 | 预期 |
+|---|---|---|
+| 7.1 | 冷启动进书架 → 书详情 → 写作/聊天 → 导出预览 | 各页功能无 CSP 症状：无样式破图、无脚本不执行、无网络请求被拦提示（CSP 拦截的请求在 WKWebView 中表现为静默失败或控制台报错） |
+| 7.2 | 主题切换（浅/深/自动） | 首屏无白闪（theme-boot 内联脚本在 `script-src 'self'` 下正常执行——真壳内由 Tauri 的 CSP 修改器处理；异常即该脚本被拦，首绘后回弹或恒浅色） |
+| 7.3 | 壳命令通道 | 对话页快捷动作、底色上报等 `__TAURI__.invoke` 面功能正常（IPC 源 `ipc:`/`http://ipc.localhost` 未被 connect-src 误拦） |
+| 7.4 | 违例计数 | 若需量化：dev 形态（`tauri dev`，走 devCsp）无违例可比；真壳面以 7.1–7.3 的功能症状为计数依据，发现症状即记一条违例并回填本清单与 e2e 面（`packages/studio/e2e/csp-violations.spec.ts` 是浏览器侧的常驻零违例断言与检测器活性探针） |
+
+自动化面：`scripts/check-shell-csp.mjs`（策略非空/script-src 锁 self/IPC+回环源/devCsp 分开四断言 + dist 内联白名单审计 + 必红自检四夹具）挂在 `scripts/desktop-build-inkos.sh` 构建链。
+
 ## 6. 已知不在人工范围的面
 
 - Studio Web 层（聊天/书架/设置页）：已有三轮真机走查（574/577/591 号）与全量组件测试；

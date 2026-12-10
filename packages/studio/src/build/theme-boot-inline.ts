@@ -44,8 +44,15 @@ export function themeBootInlinePlugin(): Plugin {
     async transformIndexHtml(html) {
       if (!html.includes(THEME_BOOT_MARKER)) return html;
       const code = await compileThemeBootScript(readFileSync(THEME_BOOT_SOURCE, "utf-8"));
+      // R76/1832 号：data-inkos-theme-boot 标记属性——内容安全策略面用它把
+      // 这枚「合法应用内联脚本」与未知内联脚本区分开（e2e 违例采集器按属性
+      // 取内容算 sha256 加进 script-src 白名单；dist 构建产物审计按属性断言
+      // inline 白名单只含它）。
       // 函数式替换：编译产物里的 $ 不被当作替换模式。
-      return html.replace(THEME_BOOT_MARKER, () => `<script>\n${code}\n</script>`);
+      return html.replace(
+        THEME_BOOT_MARKER,
+        () => `<script data-inkos-theme-boot>\n${code}\n</script>`,
+      );
     },
   };
 }
