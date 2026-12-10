@@ -275,8 +275,10 @@ export function ContextLensPanel({ bookId }: { bookId: string }) {
                   `${lens.excluded.length} candidates not injected:`,
                 )}
               </p>
-              {lens.excluded.map((item) => (
-                <p key={`${item.reason}-${item.source}`} className="text-muted-foreground">
+              {/* R112 批二/1843 号校验轮：key 用下标——同因同源可重复（两条
+                  keyword-miss 候选指向同一来源时 reason+source 重号）。 */}
+              {lens.excluded.map((item, index) => (
+                <p key={index} className="text-muted-foreground">
                   <span className="px-1 rounded bg-red-500/10 text-red-600 mr-1">
                     {excludeReasonLabel(item.reason)}
                   </span>

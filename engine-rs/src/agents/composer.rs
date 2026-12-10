@@ -2250,10 +2250,21 @@ pub fn load_codex_entries(
                                 .map(|books| books.contains(&book_id))
                                 .unwrap_or(true)
                         };
-                        for codex_match in crate::utils::entity_codex::match_codex_cards(
+                        // R112 批二/1843 号校验轮：场景命中**单次扫描**全量集——
+                        // 匹配逐卡独立、(hits desc, name asc) 是被匹配卡上的全序
+                        // 且 sort_by 稳定（等键保持输入序），故「全量命中按
+                        // in_scope 过滤」与「对 applicable 直匹配」逐项恒等
+                        // （applicable 恰是全量集按同一谓词的保序过滤）；此前
+                        // 全量/applicable 各扫一遍是纯浪费（match_codex_cards
+                        // 内层逐位子串扫描是装配面最重的一步）。
+                        let all_series_matches = crate::utils::entity_codex::match_codex_cards(
                             &scene_text,
                             &parsed.entries,
-                        ) {
+                        );
+                        // book-mismatch 关闭观测：场景命中、书域圈定不含当前书的
+                        // 条目（books 列表随行；圈外卡不入 applicable/幸存集，
+                        // 与 override/capacity 三类对同一卡不重复记账）。
+                        for codex_match in &all_series_matches {
                             if !in_scope(&codex_match.card) {
                                 closed.push(crate::models::input_governance::TraceCodexClosure {
                                     name: codex_match.card.name.clone(),
@@ -2274,18 +2285,20 @@ pub fn load_codex_entries(
                             &book_cards,
                             &applicable,
                         );
-                        // 场景命中按 applicable 集（覆盖前）算：命中逐卡独立，与
+                        // 场景命中按 applicable 面（覆盖前）推导：命中逐卡独立，与
                         // 「先合并后命中」等价，但能看到被覆盖者是否命中。
                         let survivor_names: std::collections::BTreeSet<&str> = merged
                             .series
                             .iter()
                             .map(|entry| entry.name.as_str())
                             .collect();
-                        let all_series_matches =
-                            crate::utils::entity_codex::match_codex_cards(&scene_text, &applicable);
                         // override 关闭观测：场景命中、却在同名合并中被 book 卡覆盖
-                        // （不在幸存集）的条目。
+                        // （不在幸存集）的**圈内**条目——圈外卡已记 book-scope，
+                        // 三类闭包对同一卡不重复记账。
                         for codex_match in &all_series_matches {
+                            if !in_scope(&codex_match.card) {
+                                continue;
+                            }
                             if survivor_names.contains(codex_match.card.name.as_str()) {
                                 continue;
                             }
