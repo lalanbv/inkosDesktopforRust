@@ -199,12 +199,14 @@ export const ProjectConfigSchema = z.object({
     retentionDays: z.number().int().positive().optional(),
   }).optional(),
   // ── R123 批一/1833 号：每书备份段（Rust BackupConfig 镜像，models/project.rs）──
-  // 批一落 directory+keepPerBook（手动备份与轮换）；intervalHours 批二随定时
-  // 接线再加。默认关：directory 缺省=功能不动作。keepPerBook 合法域 1..=52 在
-  // 端点层判定（越界 400），schema 只负责键面（strict 根认识该键）。
+  // 批一落 directory+keepPerBook（手动备份与轮换）；批二/1840 号加 intervalHours
+  // （定时自动备份间隔小时数，0/缺省=关，开启档 1..=8760——合法域在归一化层
+  // 判定，非法回落 0 关，schema 只负责键面）。默认关：directory 缺省=功能不
+  // 动作。keepPerBook 合法域 1..=52 在端点层判定（越界 400）。
   backup: z.object({
     directory: z.string().min(1).optional(),
     keepPerBook: z.number().int().optional(),
+    intervalHours: z.number().int().optional(),
   }).optional(),
   // ── 1429 号：inputGovernanceMode 遗留键容忍（686 号删管线遗留，709 同族）──
   // 686 号随 TS 上游 e7c04465 删除 legacy 输入治理管线，Rust 侧

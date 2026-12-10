@@ -325,6 +325,47 @@ async fn main() -> Result<(), std::io::Error> {
             swept.books, swept.batches
         );
     }
+    // R123 批二/1840 号：定时自动备份——启动补做（错过的时间点启动时补做一次，
+    // 与回收站清扫同一装配点；bind 之前跑完，慢/失败都不占端口也不阻启动）+
+    // 运行期整点检查任务（与补做同一执行面；tick 首响立即被消费，补做只此一次）。
+    let backup_report =
+        inkos_engine::server::book_backup_routes::startup_auto_book_backups(&project_root).await;
+    {
+        let line =
+            inkos_engine::server::book_backup_routes::auto_book_backup_report_line(&backup_report);
+        let failed = backup_report.outcomes.iter().any(|outcome| !outcome.ok);
+        // off=默认关零噪音；no-directory/逐书失败=warn 诊断（「目录不可写降级
+        // 为关闭并在诊断里说明」）；有动作且全成=info。
+        if backup_report.skipped == Some("no-directory") || failed {
+            tracing::warn!("{line}");
+            eprintln!("inkos-engine-server: {line}");
+        } else if backup_report.skipped.is_none() {
+            tracing::info!("{line}");
+            eprintln!("inkos-engine-server: {line}");
+        }
+    }
+    {
+        let project_root_for_tick = project_root.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3_600));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await; // interval 首响立即——启动补做已跑，此处只消费掉
+            loop {
+                tick.tick().await;
+                let report = inkos_engine::server::book_backup_routes::startup_auto_book_backups(
+                    &project_root_for_tick,
+                )
+                .await;
+                let line =
+                    inkos_engine::server::book_backup_routes::auto_book_backup_report_line(&report);
+                if report.outcomes.iter().any(|outcome| !outcome.ok) {
+                    tracing::warn!("{line}");
+                } else if report.skipped.is_none() {
+                    tracing::info!("{line}");
+                }
+            }
+        });
+    }
     let (app, hub) = build_router_with_root(&project_root);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!("listening on 127.0.0.1:{port}");

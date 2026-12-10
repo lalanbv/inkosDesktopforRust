@@ -14,6 +14,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -89,6 +90,209 @@ fn plan_rotation(names: &[String], keep: u64) -> Option<(Vec<String>, Vec<String
     let keep_list = sorted[..keep_count].to_vec();
     let remove = sorted[keep_count..].to_vec();
     Some((keep_list, remove))
+}
+
+// ── R123 批二/1840 号：定时自动备份（TS book-backup.ts 批二段镜像）──
+
+/// intervalHours 开启档上限：8760（一年）；0/缺省=关。
+pub const BOOK_BACKUP_INTERVAL_MAX: u64 = 8760;
+/// 自动备份在 keepPerBook 未设置时的轮换默认值（TS BOOK_BACKUP_AUTO_KEEP_DEFAULT）。
+const BOOK_BACKUP_AUTO_KEEP_DEFAULT: u64 = 5;
+const HOUR_MS: u64 = 3_600_000;
+
+/// intervalHours 归一化：缺省/0=关；开启档 1..=8760；越界一律回落 0（关）——
+/// 与 trash retentionDays 归一化同水位（脏配置绝不拒跑，只降级）。
+pub fn normalize_backup_interval_hours(value: Option<u64>) -> u64 {
+    match value {
+        Some(v) if (1..=BOOK_BACKUP_INTERVAL_MAX).contains(&v) => v,
+        _ => 0,
+    }
+}
+
+/// 到期判定（纯函数）：interval=0（关）→ false；域内无归档 → true（开启后
+/// 首轮）；否则 now−最新档 ≥ interval×3600_000（等号即到期——「错过的时间点」口径）。
+pub fn book_backup_due_ms(
+    newest_archive_millis: Option<u64>,
+    interval_hours: u64,
+    now_ms: u64,
+) -> bool {
+    if interval_hours == 0 {
+        return false;
+    }
+    match newest_archive_millis {
+        None => true,
+        Some(newest) => now_ms.saturating_sub(newest) >= interval_hours * HOUR_MS,
+    }
+}
+
+/// 单书自动备份结果（逐书汇总进 [`AutoBookBackupReport`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoBookBackupOutcome {
+    pub book_id: String,
+    pub due: bool,
+    pub ok: bool,
+    /// ok=false 时的失败码（BOOK_BACKUP_DIR_UNWRITABLE / BOOK_NOT_FOUND / …）。
+    pub code: Option<String>,
+}
+
+/// 一次调度（启动补做或整点 tick）的汇总报告。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoBookBackupReport {
+    /// Some("off")=interval 关；Some("no-directory")=开了间隔但没配目录；
+    /// None=逐书判定已执行。
+    pub skipped: Option<&'static str>,
+    pub outcomes: Vec<AutoBookBackupOutcome>,
+}
+
+/// 域内最新归档毫秒戳（无域/无归档 → None）。
+fn newest_archive_millis(directory: &str, book_id: &str) -> Option<u64> {
+    let children = std::fs::read_dir(book_backup_dir(directory, book_id)).ok()?;
+    let mut newest: Option<u64> = None;
+    for entry in children.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(millis) = parse_stamp_archive_name(&name) {
+            if newest.is_none_or(|current| millis > current) {
+                newest = Some(millis);
+            }
+        }
+    }
+    newest
+}
+
+/// 定时自动备份执行面（书架全枚举与启动清扫同一枚举面）。逐书失败吞掉带码
+/// 回传（诊断面），永不 panic/Err——调用方再兜一层，备份出任何意外不阻启动、
+/// 不阻写作。keepPerBook 未设置/越界落默认 5。settings 取 raw inkos.json 的
+/// `backup` 值（与 trash sweep 同一读面：缺失/损坏按关处理）。
+pub async fn run_auto_book_backups(
+    project_root: &std::path::Path,
+    settings: Option<&serde_json::Value>,
+    now_ms: u64,
+) -> AutoBookBackupReport {
+    let interval_hours = normalize_backup_interval_hours(
+        settings
+            .and_then(|s| s.get("intervalHours"))
+            .and_then(serde_json::Value::as_u64),
+    );
+    if interval_hours == 0 {
+        return AutoBookBackupReport {
+            skipped: Some("off"),
+            outcomes: Vec::new(),
+        };
+    }
+    let directory = settings
+        .and_then(|s| s.get("directory"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if directory.is_empty() {
+        return AutoBookBackupReport {
+            skipped: Some("no-directory"),
+            outcomes: Vec::new(),
+        };
+    }
+    let keep_raw = settings
+        .and_then(|s| s.get("keepPerBook"))
+        .and_then(serde_json::Value::as_u64);
+    let keep_per_book = match keep_raw {
+        Some(v) if (BOOK_BACKUP_KEEP_MIN..=BOOK_BACKUP_KEEP_MAX).contains(&v) => v,
+        _ => BOOK_BACKUP_AUTO_KEEP_DEFAULT,
+    };
+    let state = crate::state::manager::StateManager::new(project_root.to_path_buf());
+    let book_ids = state.list_books().await;
+    let mut outcomes = Vec::new();
+    for book_id in book_ids {
+        if !is_valid_book_id(&book_id) {
+            continue;
+        }
+        let due = book_backup_due_ms(
+            newest_archive_millis(&directory, &book_id),
+            interval_hours,
+            now_ms,
+        );
+        if !due {
+            outcomes.push(AutoBookBackupOutcome {
+                book_id,
+                due: false,
+                ok: true,
+                code: None,
+            });
+            continue;
+        }
+        let root = project_root.to_path_buf();
+        let directory_for_book = directory.clone();
+        let book_for_book = book_id.clone();
+        let created = tokio::task::spawn_blocking(move || {
+            run_create_book_backup(
+                &root,
+                &book_for_book,
+                &directory_for_book,
+                keep_per_book,
+                now_ms,
+            )
+        })
+        .await;
+        match created {
+            Ok(Ok(_)) => outcomes.push(AutoBookBackupOutcome {
+                book_id,
+                due: true,
+                ok: true,
+                code: None,
+            }),
+            Ok(Err((_, body))) => outcomes.push(AutoBookBackupOutcome {
+                book_id,
+                due: true,
+                ok: false,
+                code: body
+                    .get("code")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+            }),
+            Err(error) => outcomes.push(AutoBookBackupOutcome {
+                book_id,
+                due: true,
+                ok: false,
+                code: Some(error.to_string()),
+            }),
+        }
+    }
+    AutoBookBackupReport {
+        skipped: None,
+        outcomes,
+    }
+}
+
+/// 启动装配点入口：读 raw inkos.json（缺失/损坏一律按关——清扫绝不因配置
+/// 缺失/损坏而拒跑的同款降级），再交 [`run_auto_book_backups`]。
+pub async fn startup_auto_book_backups(project_root: &std::path::Path) -> AutoBookBackupReport {
+    let raw = crate::server::project_config_routes::load_raw_config(project_root)
+        .await
+        .unwrap_or(serde_json::Value::Null);
+    run_auto_book_backups(project_root, raw.get("backup"), current_millis()).await
+}
+
+/// 汇总报告的诊断一行（tracing 与 eprintln 双落点共用；R70 惯例）。
+pub fn auto_book_backup_report_line(report: &AutoBookBackupReport) -> String {
+    match report.skipped {
+        Some("off") => "auto book backup off (intervalHours unset/0)".to_string(),
+        Some("no-directory") => {
+            "auto book backup skipped: intervalHours set but backup.directory empty".to_string()
+        }
+        _ => {
+            let due = report.outcomes.iter().filter(|o| o.due).count();
+            let failed: Vec<String> = report
+                .outcomes
+                .iter()
+                .filter(|o| !o.ok)
+                .map(|o| format!("{}:{}", o.book_id, o.code.as_deref().unwrap_or("unknown")))
+                .collect();
+            if failed.is_empty() {
+                format!("auto book backup done: {due} book(s) due")
+            } else {
+                format!("auto book backup failures: {}", failed.join(", "))
+            }
+        }
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -649,5 +853,522 @@ pub async fn backup_restore(
             Json(json!({ "error": error.to_string() })),
         )
             .into_response(),
+    }
+}
+
+// ── R123 批二/1840 号：定时备份设置（GET/PUT /api/v1/project/backup-settings）──
+// TS server.ts backup-settings 两腿同契约。GET 读面降级（缺失/损坏一律按
+// 「功能关」空设置）；PUT 是 project 配置族写入点（错误形态与 trash-retention
+// 同位：非法值平铺 500 两腿同文；配置文件状态契约由 config-write-parity.json
+// 登记）。归一化口径：intervalHours 0..=8760（0/缺省=关）；keepPerBook null
+// 或 1..=52；directory 字符串（空串=清除）。
+
+fn backup_settings_of(raw: &serde_json::Value) -> serde_json::Value {
+    let backup = raw.get("backup");
+    let directory = backup
+        .and_then(|b| b.get("directory"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let keep_raw = backup
+        .and_then(|b| b.get("keepPerBook"))
+        .and_then(serde_json::Value::as_u64);
+    let keep_per_book = match keep_raw {
+        Some(v) if (BOOK_BACKUP_KEEP_MIN..=BOOK_BACKUP_KEEP_MAX).contains(&v) => {
+            serde_json::Value::from(v)
+        }
+        _ => serde_json::Value::Null,
+    };
+    json!({
+        "directory": directory,
+        "keepPerBook": keep_per_book,
+        "intervalHours": normalize_backup_interval_hours(
+            backup
+                .and_then(|b| b.get("intervalHours"))
+                .and_then(serde_json::Value::as_u64),
+        ),
+    })
+}
+
+pub async fn get_backup_settings(State(runtime): State<BooksRuntime>) -> Response {
+    let raw = crate::server::project_config_routes::load_raw_config(runtime.state.project_root())
+        .await
+        .unwrap_or(serde_json::Value::Null);
+    (StatusCode::OK, Json(backup_settings_of(&raw))).into_response()
+}
+
+pub async fn put_backup_settings(State(runtime): State<BooksRuntime>, body: Bytes) -> Response {
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return crate::server::project_config_routes::internal_error().into_response();
+    };
+    let mut directory: Option<String> = None;
+    if let Some(value) = parsed.get("directory") {
+        match value.as_str() {
+            Some(text) => directory = Some(text.to_string()),
+            None => {
+                return crate::server::project_config_routes::flat_internal(
+                    "directory must be a string",
+                )
+                .into_response();
+            }
+        }
+    }
+    let mut keep_per_book: Option<Option<u64>> = None;
+    if let Some(value) = parsed.get("keepPerBook") {
+        let accepted = match value {
+            serde_json::Value::Null => Some(None),
+            serde_json::Value::Number(number) => number.as_u64().and_then(|v| {
+                if (BOOK_BACKUP_KEEP_MIN..=BOOK_BACKUP_KEEP_MAX).contains(&v) {
+                    Some(Some(v))
+                } else {
+                    None
+                }
+            }),
+            _ => None,
+        };
+        if accepted.is_none() {
+            return crate::server::project_config_routes::flat_internal(&format!(
+                "keepPerBook must be null or an integer between {BOOK_BACKUP_KEEP_MIN} and {BOOK_BACKUP_KEEP_MAX}"
+            ))
+            .into_response();
+        }
+        keep_per_book = accepted;
+    }
+    let mut interval_hours: Option<u64> = None;
+    if let Some(value) = parsed.get("intervalHours") {
+        match value.as_u64() {
+            Some(v) if v <= BOOK_BACKUP_INTERVAL_MAX => interval_hours = Some(v),
+            _ => {
+                return crate::server::project_config_routes::flat_internal(&format!(
+                    "intervalHours must be an integer between 0 and {BOOK_BACKUP_INTERVAL_MAX}"
+                ))
+                .into_response();
+            }
+        }
+    }
+    let root = runtime.state.project_root().to_path_buf();
+    let Some(mut raw) = crate::server::project_config_routes::load_raw_config(&root).await else {
+        return crate::server::project_config_routes::internal_error().into_response();
+    };
+    // 根不是对象 → 配置文件状态契约拒绝（Node 腿同位）。
+    let serde_json::Value::Object(obj) = &mut raw else {
+        return crate::server::project_config_routes::config_refused(
+            crate::server::project_config_routes::CONFIG_NOT_OBJECT,
+        )
+        .into_response();
+    };
+    let mut backup = obj
+        .get("backup")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(text) = directory {
+        if text.trim().is_empty() {
+            backup.remove("directory");
+        } else {
+            backup.insert("directory".to_string(), json!(text));
+        }
+    }
+    if let Some(value) = keep_per_book {
+        match value {
+            Some(v) => {
+                backup.insert("keepPerBook".to_string(), json!(v));
+            }
+            None => {
+                backup.remove("keepPerBook");
+            }
+        }
+    }
+    if let Some(v) = interval_hours {
+        if v == 0 {
+            backup.remove("intervalHours");
+        } else {
+            backup.insert("intervalHours".to_string(), json!(v));
+        }
+    }
+    if backup.is_empty() {
+        obj.remove("backup");
+    } else {
+        obj.insert(
+            "backup".to_string(),
+            serde_json::Value::Object(backup.clone()),
+        );
+    }
+    if !crate::server::project_config_routes::save_raw_config(&root, &raw).await {
+        return crate::server::project_config_routes::internal_error().into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "directory": backup.get("directory").and_then(serde_json::Value::as_str).unwrap_or(""),
+            "keepPerBook": backup.get("keepPerBook").cloned().unwrap_or(serde_json::Value::Null),
+            "intervalHours": normalize_backup_interval_hours(
+                backup.get("intervalHours").and_then(serde_json::Value::as_u64),
+            ),
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod auto_backup_tests {
+    use super::*;
+    use tower::util::ServiceExt;
+
+    const HOUR_MS: u64 = 3_600_000;
+
+    #[test]
+    fn normalize_interval_rejects_invalid_and_accepts_open_range() {
+        assert_eq!(normalize_backup_interval_hours(None), 0);
+        assert_eq!(normalize_backup_interval_hours(Some(0)), 0);
+        assert_eq!(
+            normalize_backup_interval_hours(Some(BOOK_BACKUP_INTERVAL_MAX + 1)),
+            0
+        );
+        assert_eq!(normalize_backup_interval_hours(Some(1)), 1);
+        assert_eq!(normalize_backup_interval_hours(Some(24)), 24);
+        assert_eq!(
+            normalize_backup_interval_hours(Some(BOOK_BACKUP_INTERVAL_MAX)),
+            BOOK_BACKUP_INTERVAL_MAX
+        );
+    }
+
+    #[test]
+    fn due_gate_off_never_due_and_equal_boundary_is_due() {
+        let now: u64 = 1_700_000_000_000;
+        // 关（interval=0）永不到期。
+        assert!(!book_backup_due_ms(None, 0, now));
+        assert!(!book_backup_due_ms(Some(now - 100 * HOUR_MS), 0, now));
+        // 首轮（无归档）到期。
+        assert!(book_backup_due_ms(None, 24, now));
+        // 等号即到期；差 1ms 未到。
+        assert!(book_backup_due_ms(Some(now - 24 * HOUR_MS), 24, now));
+        assert!(!book_backup_due_ms(Some(now - 24 * HOUR_MS + 1), 24, now));
+        assert!(book_backup_due_ms(Some(now - 25 * HOUR_MS), 24, now));
+    }
+
+    fn seed_book(root: &std::path::Path, book_id: &str, chapter_text: &str) {
+        let book = root.join("books").join(book_id);
+        std::fs::create_dir_all(book.join("chapters")).unwrap();
+        std::fs::write(
+            book.join("book.json"),
+            r#"{"id":"b1","title":"风起之卷","platform":"other","genre":"other","status":"active","createdAt":"","updatedAt":""}"#,
+        )
+        .unwrap();
+        std::fs::write(book.join("chapters").join("0001_风起.md"), chapter_text).unwrap();
+    }
+
+    fn settings_value(
+        directory: &str,
+        interval_hours: u64,
+        keep: Option<u64>,
+    ) -> serde_json::Value {
+        let mut value = json!({ "directory": directory, "intervalHours": interval_hours });
+        if let Some(keep) = keep {
+            value["keepPerBook"] = json!(keep);
+        }
+        value
+    }
+
+    #[tokio::test]
+    async fn run_auto_catches_up_due_book_and_skips_fresh_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        seed_book(&root, "due-book", "到期书正文");
+        seed_book(&root, "fresh-book", "新备份书正文");
+        let target = dir.path().join("backups");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("user-file.txt"), "用户自己的文件").unwrap();
+        let now: u64 = 1_700_000_000_000;
+        let fresh_dir = book_backup_dir(target.to_str().unwrap(), "fresh-book");
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        std::fs::write(
+            fresh_dir.join(stamp_archive_name(now - 2 * HOUR_MS)),
+            "fresh",
+        )
+        .unwrap();
+        let due_dir = book_backup_dir(target.to_str().unwrap(), "due-book");
+        std::fs::create_dir_all(&due_dir).unwrap();
+        std::fs::write(
+            due_dir.join(stamp_archive_name(now - 48 * HOUR_MS)),
+            "stale",
+        )
+        .unwrap();
+
+        let report = run_auto_book_backups(
+            &root,
+            Some(&settings_value(target.to_str().unwrap(), 24, None)),
+            now,
+        )
+        .await;
+        assert_eq!(report.skipped, None);
+        let due = report
+            .outcomes
+            .iter()
+            .find(|o| o.book_id == "due-book")
+            .unwrap();
+        let fresh = report
+            .outcomes
+            .iter()
+            .find(|o| o.book_id == "fresh-book")
+            .unwrap();
+        assert!(due.due && due.ok, "{due:?}");
+        assert!(!fresh.due && fresh.ok, "{fresh:?}");
+        // due-book 域恰两份（预置旧档+新档，keep 默认 5 不轮换）；fresh-book 域不动。
+        assert_eq!(std::fs::read_dir(&due_dir).unwrap().count(), 2);
+        assert!(due_dir
+            .join(stamp_archive_name(now - 48 * HOUR_MS))
+            .exists());
+        assert_eq!(std::fs::read_dir(&fresh_dir).unwrap().count(), 1);
+        assert!(target.join("user-file.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn run_auto_off_and_no_directory_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        seed_book(&root, "b1", "正文");
+        let target = dir.path().join("backups");
+        std::fs::create_dir_all(&target).unwrap();
+        let off = run_auto_book_backups(
+            &root,
+            Some(&settings_value(target.to_str().unwrap(), 0, None)),
+            1,
+        )
+        .await;
+        assert_eq!(off.skipped, Some("off"));
+        let no_dir = run_auto_book_backups(&root, Some(&json!({ "intervalHours": 2 })), 1).await;
+        assert_eq!(no_dir.skipped, Some("no-directory"));
+        // 配置段缺失=关（trash sweep 同款降级）。
+        let none = run_auto_book_backups(&root, None, 1).await;
+        assert_eq!(none.skipped, Some("off"));
+    }
+
+    #[tokio::test]
+    async fn run_auto_unwritable_directory_degrades_with_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        seed_book(&root, "b1", "正文");
+        let block_file = dir.path().join("not-a-dir");
+        std::fs::write(&block_file, "占位").unwrap();
+        let report = run_auto_book_backups(
+            &root,
+            Some(&settings_value(block_file.to_str().unwrap(), 2, None)),
+            1_700_000_000_000,
+        )
+        .await;
+        assert_eq!(report.skipped, None);
+        assert_eq!(report.outcomes.len(), 1);
+        let outcome = &report.outcomes[0];
+        assert!(outcome.due && !outcome.ok);
+        assert_eq!(outcome.code.as_deref(), Some("BOOK_BACKUP_DIR_UNWRITABLE"));
+    }
+
+    #[tokio::test]
+    async fn run_auto_keep_out_of_range_falls_back_to_default_five() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        seed_book(&root, "b1", "轮换默认正文");
+        let target = dir.path().join("backups");
+        let now: u64 = 1_700_000_000_000;
+        let domain = book_backup_dir(target.to_str().unwrap(), "b1");
+        std::fs::create_dir_all(&domain).unwrap();
+        for index in 1..=6u64 {
+            std::fs::write(
+                domain.join(stamp_archive_name(now - index * HOUR_MS)),
+                "旧档",
+            )
+            .unwrap();
+        }
+        let report = run_auto_book_backups(
+            &root,
+            Some(&settings_value(target.to_str().unwrap(), 1, Some(99))),
+            now,
+        )
+        .await;
+        assert_eq!(
+            report.outcomes[0],
+            AutoBookBackupOutcome {
+                book_id: "b1".into(),
+                due: true,
+                ok: true,
+                code: None,
+            }
+        );
+        // 7 份 → keep 默认 5 → 最旧两份被轮换删除。
+        assert_eq!(std::fs::read_dir(&domain).unwrap().count(), 5);
+        assert!(!domain.join(stamp_archive_name(now - 6 * HOUR_MS)).exists());
+        assert!(!domain.join(stamp_archive_name(now - 5 * HOUR_MS)).exists());
+    }
+
+    // ── settings 路由（GET/PUT /api/v1/project/backup-settings）──
+
+    fn settings_runtime(root: &std::path::Path) -> crate::server::books_routes::BooksRuntime {
+        use crate::llm::agent_router::{AgentRouter, LlmEndpointConfig};
+        use crate::pipeline::merged_audit::RevisionGate;
+        use std::sync::Arc;
+        crate::server::books_routes::BooksRuntime {
+            hub: Arc::new(crate::server::sse::BroadcastHub::new()),
+            state: Arc::new(crate::state::manager::StateManager::new(root.to_path_buf())),
+            router: Arc::new(AgentRouter::new(
+                LlmEndpointConfig {
+                    context_window_tokens: 128_000,
+                    base_url: "http://127.0.0.1:9".into(),
+                    api_key: "k".into(),
+                    model: "m".into(),
+                    max_tokens: 1024,
+                    extra_headers: Default::default(),
+                },
+                Default::default(),
+            )),
+            builtin_genres_dir: root.to_path_buf(),
+            revision_gate: RevisionGate::default(),
+        }
+    }
+
+    fn settings_app(root: &std::path::Path) -> axum::Router {
+        axum::Router::new()
+            .route(
+                "/api/v1/project/backup-settings",
+                axum::routing::get(get_backup_settings).put(put_backup_settings),
+            )
+            .with_state(settings_runtime(root))
+    }
+
+    fn settings_request(
+        method: &str,
+        body: Option<&serde_json::Value>,
+    ) -> axum::http::Request<axum::body::Body> {
+        let builder = axum::http::Request::builder()
+            .method(method)
+            .uri("/api/v1/project/backup-settings")
+            .header("content-type", "application/json");
+        match body {
+            Some(value) => builder
+                .body(axum::body::Body::from(serde_json::to_vec(value).unwrap()))
+                .unwrap(),
+            None => builder.body(axum::body::Body::empty()).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_roundtrip_persists_and_zero_removes_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("inkos.json"), r#"{"name":"x"}"#).unwrap();
+        let app = settings_app(root);
+
+        let empty = app
+            .clone()
+            .oneshot(settings_request("GET", None))
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::OK);
+        let body: serde_json::Value = {
+            let bytes = axum::body::to_bytes(empty.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        assert_eq!(
+            body,
+            json!({ "directory": "", "keepPerBook": null, "intervalHours": 0 })
+        );
+
+        let put = app
+            .clone()
+            .oneshot(settings_request(
+                "PUT",
+                Some(&json!({ "directory": "/Users/me/inkos-backups", "keepPerBook": 3, "intervalHours": 24 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(put.status(), StatusCode::OK);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("inkos.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved.get("backup"),
+            Some(
+                &json!({ "directory": "/Users/me/inkos-backups", "keepPerBook": 3, "intervalHours": 24 })
+            )
+        );
+
+        // 越界 500 平铺（trash-retention 同位；文案两腿同）。
+        let bad = app
+            .clone()
+            .oneshot(settings_request(
+                "PUT",
+                Some(&json!({ "intervalHours": BOOK_BACKUP_INTERVAL_MAX + 1 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bad_keep = app
+            .clone()
+            .oneshot(settings_request("PUT", Some(&json!({ "keepPerBook": 53 }))))
+            .await
+            .unwrap();
+        assert_eq!(bad_keep.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        // 0 值摘键（配置回归「没配过」形态），其余键保留。
+        let zero = app
+            .oneshot(settings_request(
+                "PUT",
+                Some(&json!({ "intervalHours": 0 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(zero.status(), StatusCode::OK);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("inkos.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved.get("backup"),
+            Some(&json!({ "directory": "/Users/me/inkos-backups", "keepPerBook": 3 }))
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_get_degrades_on_missing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let app = settings_app(root);
+        let response = app.oneshot(settings_request("GET", None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({ "directory": "", "keepPerBook": null, "intervalHours": 0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_put_refuses_non_object_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("inkos.json"), "[1]").unwrap();
+        let app = settings_app(root);
+        let response = app
+            .oneshot(settings_request(
+                "PUT",
+                Some(&json!({ "intervalHours": 24 })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        // config_refused 形态（PROJECT_CONFIG_INVALID 信封；配置逐字节不动）。
+        assert_eq!(body["error"]["code"], "PROJECT_CONFIG_INVALID");
+        assert_eq!(
+            std::fs::read_to_string(root.join("inkos.json")).unwrap(),
+            "[1]"
+        );
     }
 }

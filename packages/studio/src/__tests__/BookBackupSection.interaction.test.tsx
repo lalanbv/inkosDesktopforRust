@@ -2,6 +2,7 @@
 /**
  * R123 批一（1833 号）：BookBackupSection 交互测——列档案、立即备份、书位
  * 被占恢复的错误提示（409 BOOK_EXISTS 线格式）。
+ * R123 批二（1840 号）：定时设置保存走 PUT /project/backup-settings。
  */
 
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
@@ -84,5 +85,31 @@ describe("BookBackupSection（R123 批一）", () => {
     await waitFor(() => {
       expect(screen.getByTestId("book-backup-error")).toBeTruthy();
     });
+  });
+
+  it("批二：设置保存走 PUT /project/backup-settings，定时开启横幅", async () => {
+    const user = userEvent.setup();
+    mockedFetch.mockImplementation(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/backup-settings") && init?.method === "PUT") {
+        expect(JSON.parse(String(init.body))).toEqual({ directory: "", keepPerBook: 2, intervalHours: 6 });
+        return { ok: true, directory: "", keepPerBook: 2, intervalHours: 6 } as never;
+      }
+      if (url.includes("/backup-settings")) {
+        return { directory: "", keepPerBook: null, intervalHours: 0 } as never;
+      }
+      if (url.includes("/backups?")) {
+        return { ok: true, archives: [], totalBytes: 0 } as never;
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    render(<BookBackupSection bookId="b1" />);
+    await user.type(screen.getByTestId("book-backup-interval"), "6");
+    await user.click(screen.getByTestId("book-backup-save-settings"));
+    await waitFor(() => {
+      expect(screen.getByTestId("book-backup-ok")).toBeTruthy();
+    });
+    expect(screen.getByTestId("book-backup-ok").textContent).toContain("6");
   });
 });

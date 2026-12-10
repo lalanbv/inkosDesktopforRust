@@ -10943,3 +10943,209 @@ async fn book_backup_rotation_duel() {
         "1833 R123 每书备份对跑：三轮备份轮换收敛（keep=2 双腿域恰 2 份、无关文件不动）→列举/越界 400 同码→删书位恢复逐文件回归→篡改包 400 拒且无部分写盘→次新归档恢复正常"
     );
 }
+
+/// 1840 对跑夹具（单腿）：独立项目根 + 独立 target 目录 + backup 配置段注入 +
+/// 预置 2 小时前旧档。返回（项目根, target 目录, 预置旧档名, 启动时刻毫秒）。
+/// books=b1（Rust 判据 book.json）/ works=b2（TS 判据 work.json）——两腿各自
+/// 只列得自己的书，域隔离 inkos-book-backup/<bookId>/ 互不轮换对方归档。
+async fn backup_auto_fixture(
+    dir: &std::path::Path,
+    book_id: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, String, u64) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let stale_millis = now_ms.saturating_sub(2 * 3_600_000);
+    let root = dir.join(format!("project-{book_id}"));
+    std::fs::create_dir_all(&root).unwrap();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+    let target = dir.join(format!("backups-{book_id}"));
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("user-file.txt"), "用户自己的文件").unwrap();
+    let domain = target.join("inkos-book-backup").join(book_id);
+    std::fs::create_dir_all(&domain).unwrap();
+    let stale_name = format!("{stale_millis:013}.tar");
+    std::fs::write(domain.join(&stale_name), "预置旧档").unwrap();
+    let book = if book_id == "b1" {
+        // Rust 判据：books/b1 带 book.json。
+        let book = root.join("books").join(book_id);
+        std::fs::create_dir_all(book.join("chapters")).unwrap();
+        std::fs::write(
+            book.join("book.json"),
+            r#"{"id":"b1","title":"定时备份","platform":"other","genre":"other","status":"active","createdAt":"","updatedAt":""}"#,
+        )
+        .unwrap();
+        book
+    } else {
+        // TS 判据：works/b2 带 work.json（write_fixture 迁移面之外的第二书位）。
+        // 形态须过 TS /books 探针的严格 zod（1833 先起腿后造书位躲探针，本轮
+        // 补做要求书位先在——用全形 work.json 正面过探针）；profileId 须
+        // longform-novel（TS listBooks 按此档过滤，short-story 会被滤出书架）。
+        let book = root.join("works").join(book_id);
+        std::fs::create_dir_all(book.join("chapters")).unwrap();
+        std::fs::write(
+            book.join("work.json"),
+            r#"{"version":2,"id":"b2","title":"定时备份","profileId":"longform-novel","language":"zh","status":"draft","lineage":[],"artifacts":[],"metadata":{},"createdAt":"2026-12-11T00:00:00.000Z","updatedAt":"2026-12-11T00:00:00.000Z"}"#,
+        )
+        .unwrap();
+        book
+    };
+    std::fs::write(book.join("chapters").join("duel-notes.md"), "已知内容").unwrap();
+    // inkos.json 注入 backup 段（write_fixture 已落 llm mock 配置）。
+    let config_path = root.join("inkos.json");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    let directory_value = target.to_string_lossy().replace('\\', "/");
+    config["backup"] =
+        json!({ "directory": directory_value, "keepPerBook": 2, "intervalHours": 1 });
+    std::fs::write(&config_path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    (root, target, stale_name, now_ms)
+}
+
+/// 1840 单腿收敛断言：域恰 2 份（预置旧档+补做新档）、旧档保留、新档毫秒
+/// 戳合理、无关文件不动、GET backups 读面恰两份。
+async fn assert_backup_auto_converged(
+    base: &str,
+    target: &std::path::Path,
+    book_id: &str,
+    stale_name: &str,
+    stale_millis: u64,
+    now_ms: u64,
+) {
+    let domain = target.join("inkos-book-backup").join(book_id);
+    let names: Vec<String> = std::fs::read_dir(&domain)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "{book_id} 域恰 2 份（旧档+补做新档）: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == stale_name),
+        "{book_id} 预置旧档保留（keep=2 不轮换）: {names:?}"
+    );
+    let new_names: Vec<&String> = names.iter().filter(|name| *name != stale_name).collect();
+    assert_eq!(new_names.len(), 1, "{book_id} 补做恰产一份新档: {names:?}");
+    let new_name = (*new_names[0]).clone();
+    let new_millis: u64 = new_name.strip_suffix(".tar").unwrap().parse().unwrap();
+    assert!(
+        new_millis > stale_millis && new_millis <= now_ms + 3_600_000,
+        "{book_id} 新档时间戳合理: {new_millis}"
+    );
+    assert!(
+        target.join("user-file.txt").exists(),
+        "{book_id} 无关文件不动"
+    );
+
+    let directory_value = target.to_string_lossy().replace('\\', "/");
+    let (status, listing) = get_json(
+        base,
+        &format!("/api/v1/books/{book_id}/backups?directory={directory_value}"),
+    )
+    .await;
+    assert_eq!(status, 200, "{book_id} GET backups: {listing}");
+    let listed = listing["archives"].as_array().expect("archives 数组");
+    assert_eq!(listed.len(), 2, "{book_id} 读面恰两份: {listing}");
+}
+
+// ── R123 批二/1840 号：定时自动备份启动补做——真 bin 装配点对跑 ──
+// Rust 腿经真 bin 起服务：启动补做在 bin main 的 bind 之前 await 完成，
+// wait_child_ready（health 探活）返回即补做已收敛——装配点行为面只有真 bin
+// 咬得住（in-process router 不走 bin main；1685 清扫「对跑咬装配须真 bin」
+// 先例同族）。TS 腿 sidecar 走 startStudioServer 真启动链（index.ts → 启动
+// 补做 → listen，探活返回即收敛）。两腿各用独立项目根与独立 target（同一
+// 配置形态各自实例化），域隔离互不轮换对方归档。
+#[tokio::test]
+async fn book_backup_auto_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+
+    // 双腿夹具（books=b1 归 Rust、works=b2 归 TS；各带 2h 前预置旧档）。
+    let (root_rust, target_rust, stale_rust, now_rust) =
+        backup_auto_fixture(dir.path(), "b1").await;
+    let (root_ts, target_ts, stale_ts, now_ts) = backup_auto_fixture(dir.path(), "b2").await;
+    let stale_rust_millis = stale_rust
+        .strip_suffix(".tar")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let stale_ts_millis = stale_ts
+        .strip_suffix(".tar")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+
+    // Rust 腿：真 bin（探活返回即启动补做已收敛）。spawn 形态=字面量程序名 +
+    // PATH 前置拷贝目录（1771 web_face_direct_run 先例——静态字面量过扫描）。
+    let port = next_sidecar_port().await;
+    let bin_dir = dir.path().join("bin-shadow");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::copy(
+        assert_cmd::cargo::cargo_bin("inkos-engine-server"),
+        bin_dir.join("inkos-engine-server"),
+    )
+    .expect("拷贝引擎二进制失败");
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
+    );
+    let genres_dir = root_rust.join("assets").join("genres");
+    let skills_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("packages")
+        .join("core")
+        .join("skills");
+    let mut rust_bin = std::process::Command::new("inkos-engine-server")
+        .env("PATH", &path_env)
+        .env("INKOS_PROJECT_ROOT", root_rust.display().to_string())
+        .env("INKOS_PORT", port.to_string())
+        .env("INKOS_BUILTIN_GENRES_DIR", genres_dir.display().to_string())
+        .env("INKOS_BUILTIN_SKILLS_DIR", skills_dir.display().to_string())
+        .stdout(std::process::Stdio::from(
+            std::fs::File::create("/tmp/duel-backup-bin-out.log").unwrap(),
+        ))
+        .stderr(std::process::Stdio::from(
+            std::fs::File::create("/tmp/duel-backup-bin-err.log").unwrap(),
+        ))
+        .spawn()
+        .map(EngineBin)
+        .expect("bin 起动失败");
+    let rust_base = format!("http://127.0.0.1:{port}");
+    wait_child_ready(&mut rust_bin, &rust_base, "/tmp/duel-backup-bin-err.log").await;
+
+    // TS 腿：sidecar 真启动链（探活返回即启动补做已收敛）。
+    let ts = spawn_ts_sidecar_ready(&root_ts).await;
+
+    // 两腿各自域收敛断言（目录状态 + 读面）。
+    assert_backup_auto_converged(
+        &rust_base,
+        &target_rust,
+        "b1",
+        &stale_rust,
+        stale_rust_millis,
+        now_rust,
+    )
+    .await;
+    assert_backup_auto_converged(
+        &ts.base,
+        &target_ts,
+        "b2",
+        &stale_ts,
+        stale_ts_millis,
+        now_ts,
+    )
+    .await;
+
+    eprintln!(
+        "1840 R123 定时备份启动补做对跑：真 bin/sidecar 装配点各自补做到期书（域恰 2 份、旧档保留、无关文件不动、读面两份）——interval=1h 预置 2h 前旧档"
+    );
+}

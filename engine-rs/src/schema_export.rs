@@ -613,6 +613,8 @@ fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
         Some(crate::models::project::BackupConfig {
             directory: Some(String::new()),
             keep_per_book: Some(2),
+            // R123 批二/1840 号：intervalHours 进 maximal probe（conditional 键位）。
+            interval_hours: Some(24),
         }),
         Some(std::collections::HashMap::from([(
             String::new(),

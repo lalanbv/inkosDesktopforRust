@@ -508,10 +508,11 @@ pub struct TrashConfig {
 }
 
 // ── 每书备份段（R123 批一/1833 号；TS models/project.ts backup 镜像）──
-// 批一落 directory+keepPer_book（手动备份与轮换）；interval_hours 批二随定时
-// 接线再加。默认关：directory 缺省=功能不动作。keep_per_book 合法域 1..=52
-// 在端点层判定（越界 400）。skip_serializing_if：没配过的项目序列化形态
-// 保持原样（键面夹具不动）。
+// 批一落 directory+keepPerBook（手动备份与轮换）；批二/1840 号加 interval_hours
+// （定时自动备份间隔小时数，0/缺省=关，开启档 1..=8760——合法域在归一化层
+// 判定，非法回落 0 关）。默认关：directory 缺省=功能不动作。keep_per_book
+// 合法域 1..=52 在端点层判定（越界 400）。skip_serializing_if：没配过的项目
+// 序列化形态保持原样（键面夹具不动）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
@@ -520,6 +521,8 @@ pub struct BackupConfig {
     pub directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_per_book: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_hours: Option<u64>,
 }
 
 #[cfg(test)]

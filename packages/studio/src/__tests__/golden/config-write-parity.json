@@ -106,6 +106,12 @@
     },
     {
       "method": "PUT",
+      "path": "/api/v1/project/backup-settings",
+      "body": "{\"intervalHours\":24}",
+      "expect": { "missing": "internal", "corrupt": "internal", "array": "contractNotObject", "number": "contractNotObject", "string": "contractNotObject", "bool": "contractNotObject", "null": "contractNotObject" }
+    },
+    {
+      "method": "PUT",
       "path": "/api/v1/project/default-model",
       "body": "{\"defaultModel\":\"m1\"}",
       "expect": { "missing": "internal", "corrupt": "internal", "array": "contractNotObject", "number": "contractNotObject", "string": "contractNotObject", "bool": "contractNotObject", "null": "contractNotObject" }

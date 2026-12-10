@@ -2,11 +2,18 @@
  * R123 批一（1833 号）守卫面：每书备份的纯函数向量 + 临时目录活体（创建→
  * 轮换→恢复闭环、无关文件不碰、.trash 排除、篡改包拒恢复）。
  *
+ * R123 批二（1840 号）守卫面：intervalHours 归一化与到期判定纯函数向量、
+ * runAutoBookBackups 活体（到期补做/不到期不动/关与缺目录跳过/keep 默认轮换/
+ * 目录不可写降级）、backup-settings 路由层（空配置降级/落盘/越界 500 平铺/
+ * 0 值摘键）。
+ *
  * 必红变异咬合位：
- * - M1（摘 bookId 子目录限定=目录级误删）：「无关文件不碰」活体红；
- * - M2（摘 keepPerBook 上限）：keep=0/53 越界红；
- * - M3（恢复摘 sha256 先验）：篡改包恢复红；
- * - M4（备份摘 .trash 排除）：trash 文件入 manifest 红。
+ * - 批一 M1（摘 bookId 子目录限定=目录级误删）：「无关文件不碰」活体红；
+ * - 批一 M2（摘 keepPerBook 上限）：keep=0/53 越界红；
+ * - 批一 M3（恢复摘 sha256 先验）：篡改包恢复红；
+ * - 批一 M4（备份摘 .trash 排除）：trash 文件入 manifest 红；
+ * - 批二 M2（到期判定摘除=恒不到期）：「到期补做」活体红；
+ * - 批二 M3（归一化摘除=非法值透传）：非法 interval 红。
  */
 
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from "node:fs";
@@ -15,15 +22,19 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, afterEach } from "vitest";
 import {
+  BOOK_BACKUP_INTERVAL_MAX,
   BOOK_BACKUP_SUBDIR,
   bookBackupDir,
+  bookBackupDueMs,
   createBookBackup,
   isValidBookId,
   listBookBackups,
+  normalizeBackupIntervalHours,
   ownBookBackupNames,
   parseStampArchiveName,
   planBookBackupRotation,
   restoreBookBackup,
+  runAutoBookBackups,
   stampArchiveName,
 } from "../api/book-backup";
 import { createStudioServer } from "../api/server.js";
@@ -313,5 +324,180 @@ describe("每书备份路由（R123/1833；route-coverage 咬合）", () => {
     expect(occupied.status).toBe(409);
     const occupiedBody = (await occupied.json()) as { code: string };
     expect(occupiedBody.code).toBe("BOOK_EXISTS");
+  });
+});
+
+// ── R123 批二/1840 号：定时自动备份 ──
+
+describe("批二纯函数：intervalHours 归一化与到期判定", () => {
+  it("normalizeBackupIntervalHours：缺省/非法回落 0（关）；开启档 1..=8760", () => {
+    expect(normalizeBackupIntervalHours(undefined)).toBe(0);
+    expect(normalizeBackupIntervalHours(0)).toBe(0);
+    expect(normalizeBackupIntervalHours(-1)).toBe(0);
+    expect(normalizeBackupIntervalHours(1.5)).toBe(0);
+    expect(normalizeBackupIntervalHours(Number.NaN)).toBe(0);
+    expect(normalizeBackupIntervalHours(BOOK_BACKUP_INTERVAL_MAX + 1)).toBe(0);
+    // 只认 JSON 原生数字（与端点层 as_u64 同式——字符串拒）。
+    expect(normalizeBackupIntervalHours("2")).toBe(0);
+    expect(normalizeBackupIntervalHours(null)).toBe(0);
+    expect(normalizeBackupIntervalHours(1)).toBe(1);
+    expect(normalizeBackupIntervalHours(24)).toBe(24);
+    expect(normalizeBackupIntervalHours(BOOK_BACKUP_INTERVAL_MAX)).toBe(BOOK_BACKUP_INTERVAL_MAX);
+  });
+
+  it("bookBackupDueMs：关=永不到期；无档=到期（首轮）；等号即到期；差 1ms=未到", () => {
+    const now = 1_700_000_000_000;
+    const hour = 3_600_000;
+    // 关（interval=0）永不到期——哪怕从无归档。
+    expect(bookBackupDueMs(null, 0, now)).toBe(false);
+    expect(bookBackupDueMs(now - 100 * hour, 0, now)).toBe(false);
+    // 开启后从未备份 → 到期（首轮）。
+    expect(bookBackupDueMs(null, 24, now)).toBe(true);
+    // 等号即到期（「错过的时间点」口径），差 1ms 未到。
+    expect(bookBackupDueMs(now - 24 * hour, 24, now)).toBe(true);
+    expect(bookBackupDueMs(now - 24 * hour + 1, 24, now)).toBe(false);
+    expect(bookBackupDueMs(now - 25 * hour, 24, now)).toBe(true);
+    expect(bookBackupDueMs(now - 1, 24, now)).toBe(false);
+  });
+});
+
+describe("批二活体：runAutoBookBackups（临时目录）", () => {
+  it("到期书补做、未到期书不动、无关文件不碰、预置旧档保留（keep 默认不轮换）", async () => {
+    const root = tempRoot();
+    seedBook(root, "due-book", "到期书正文");
+    seedBook(root, "fresh-book", "新备份书正文");
+    const target = tempRoot();
+    writeFileSync(join(target, "user-file.txt"), "用户自己的文件");
+    const now = 1_700_000_000_000;
+    const hour = 3_600_000;
+    const freshDir = bookBackupDir(target, "fresh-book");
+    mkdirSync(freshDir, { recursive: true });
+    writeFileSync(join(freshDir, stampArchiveName(now - 2 * hour)), "fresh");
+    const dueDir = bookBackupDir(target, "due-book");
+    mkdirSync(dueDir, { recursive: true });
+    writeFileSync(join(dueDir, stampArchiveName(now - 48 * hour)), "stale");
+
+    const report = await runAutoBookBackups(
+      root,
+      { directory: target, intervalHours: 24 },
+      async () => ["due-book", "fresh-book"],
+      { nowMs: now },
+    );
+    expect(report.skipped).toBeNull();
+    const due = report.outcomes.find((outcome) => outcome.bookId === "due-book");
+    const fresh = report.outcomes.find((outcome) => outcome.bookId === "fresh-book");
+    expect(due).toMatchObject({ due: true, ok: true });
+    expect(fresh).toMatchObject({ due: false, ok: true });
+    // due-book 域恰两份（预置旧档+新档，keep 默认 5 未触发轮换）；fresh-book 域不动。
+    expect(readdirSync(dueDir).length).toBe(2);
+    expect(existsSync(join(dueDir, stampArchiveName(now - 48 * hour)))).toBe(true);
+    expect(readdirSync(freshDir).length).toBe(1);
+    expect(existsSync(join(target, "user-file.txt"))).toBe(true);
+  });
+
+  it("interval=0 与缺目录各自 skip；目录不可写降级带码不抛", async () => {
+    const root = tempRoot();
+    seedBook(root, "b1", "正文");
+    const target = tempRoot();
+    const off = await runAutoBookBackups(root, { directory: target, intervalHours: 0 }, async () => ["b1"], { nowMs: 1 });
+    expect(off.skipped).toBe("off");
+    expect(off.outcomes).toEqual([]);
+    const noDir = await runAutoBookBackups(root, { intervalHours: 2 }, async () => ["b1"], { nowMs: 1 });
+    expect(noDir.skipped).toBe("no-directory");
+    // 目录不可写：directory 指向一个普通文件 → mkdir 失败 → 逐书失败带码。
+    const blockFile = join(target, "not-a-dir");
+    writeFileSync(blockFile, "占位");
+    const unwritable = await runAutoBookBackups(
+      root,
+      { directory: blockFile, intervalHours: 2 },
+      async () => ["b1"],
+      { nowMs: 1_700_000_000_000 },
+    );
+    expect(unwritable.skipped).toBeNull();
+    expect(unwritable.outcomes).toHaveLength(1);
+    expect(unwritable.outcomes[0]).toMatchObject({ due: true, ok: false, code: "BOOK_BACKUP_DIR_UNWRITABLE" });
+  });
+
+  it("keepPerBook 越界落默认 5：6 份全过期旧档 → 补做后轮换至 5", async () => {
+    const root = tempRoot();
+    seedBook(root, "b1", "轮换默认正文");
+    const target = tempRoot();
+    const now = 1_700_000_000_000;
+    const hour = 3_600_000;
+    const domain = bookBackupDir(target, "b1");
+    mkdirSync(domain, { recursive: true });
+    for (let index = 1; index <= 6; index += 1) {
+      writeFileSync(join(domain, stampArchiveName(now - index * hour)), "旧档");
+    }
+    const report = await runAutoBookBackups(
+      root,
+      { directory: target, intervalHours: 1, keepPerBook: 99 },
+      async () => ["b1"],
+      { nowMs: now },
+    );
+    expect(report.skipped).toBeNull();
+    expect(report.outcomes[0]).toMatchObject({ due: true, ok: true });
+    // 7 份 → keep 默认 5 → 最旧两份被轮换删除。
+    expect(readdirSync(domain).length).toBe(5);
+    expect(existsSync(join(domain, stampArchiveName(now - 6 * hour)))).toBe(false);
+    expect(existsSync(join(domain, stampArchiveName(now - 5 * hour)))).toBe(false);
+  });
+});
+
+describe("备份设置路由（R123 批二/1840；config-write 族）", () => {
+  it("GET 空配置降级；PUT 落盘 inkos.json；越界 500 平铺；0 值摘键", async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, "inkos.json"), JSON.stringify({ name: "x" }));
+    const app = createStudioServer({} as never, root);
+
+    const empty = await app.request("/api/v1/project/backup-settings");
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ directory: "", keepPerBook: null, intervalHours: 0 });
+
+    const put = await app.request("/api/v1/project/backup-settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ directory: "/Users/me/inkos-backups", keepPerBook: 3, intervalHours: 24 }),
+    });
+    expect(put.status).toBe(200);
+    expect(await put.json()).toEqual({
+      ok: true,
+      directory: "/Users/me/inkos-backups",
+      keepPerBook: 3,
+      intervalHours: 24,
+    });
+    const saved = JSON.parse(readFileSync(join(root, "inkos.json"), "utf-8")) as { backup?: Record<string, unknown> };
+    expect(saved.backup).toEqual({ directory: "/Users/me/inkos-backups", keepPerBook: 3, intervalHours: 24 });
+
+    const badInterval = await app.request("/api/v1/project/backup-settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ intervalHours: BOOK_BACKUP_INTERVAL_MAX + 1 }),
+    });
+    expect(badInterval.status).toBe(500);
+    const badIntervalBody = (await badInterval.json()) as { error: string };
+    expect(badIntervalBody.error).toContain("intervalHours");
+
+    const badKeep = await app.request("/api/v1/project/backup-settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ keepPerBook: 53 }),
+    });
+    expect(badKeep.status).toBe(500);
+    const badKeepBody = (await badKeep.json()) as { error: string };
+    expect(badKeepBody.error).toContain("keepPerBook");
+
+    // intervalHours=0 → 键摘除（配置序列化形态回归「没配过」）。
+    const zero = await app.request("/api/v1/project/backup-settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ intervalHours: 0 }),
+    });
+    expect(zero.status).toBe(200);
+    const zeroBody = (await zero.json()) as { intervalHours: number };
+    expect(zeroBody.intervalHours).toBe(0);
+    const savedAfterZero = JSON.parse(readFileSync(join(root, "inkos.json"), "utf-8")) as { backup?: Record<string, unknown> };
+    expect(savedAfterZero.backup?.intervalHours).toBeUndefined();
+    expect(savedAfterZero.backup?.directory).toBe("/Users/me/inkos-backups");
   });
 });

@@ -36,7 +36,9 @@ use crate::server::books_routes::BooksRuntime;
 
 type ApiError = (StatusCode, Json<Value>);
 
-fn internal_error() -> ApiError {
+// R123 批二/1840 号：book_backup_routes 的 backup-settings 写入点复用本族
+// 错误形态（trash-retention 同位），提为 pub(crate)。
+pub(crate) fn internal_error() -> ApiError {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(
@@ -260,7 +262,7 @@ pub async fn get_project(State(runtime): State<BooksRuntime>) -> impl IntoRespon
 
 /// `/project` 族里两个自带 catch 的端点（`PUT /project`、`POST /project/language`）
 /// 的平铺 500：`{ "error": "<文案>" }`。文案与 Node 腿同名处理器逐字相同。
-fn flat_internal(message: &str) -> ApiError {
+pub(crate) fn flat_internal(message: &str) -> ApiError {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": message })),

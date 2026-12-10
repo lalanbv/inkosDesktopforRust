@@ -570,6 +570,14 @@ fn books_domain_router(
             "/api/v1/books/{id}/state/declare",
             post(books_state_routes::state_declare).with_state(books.clone()),
         )
+        // R123 批二/1840 号：定时备份设置（项目配置 backup 段读写；TS
+        // /api/v1/project/backup-settings 同契约，受 route-parity 守卫约束）。
+        .route(
+            "/api/v1/project/backup-settings",
+            get(book_backup_routes::get_backup_settings)
+                .put(book_backup_routes::put_backup_settings)
+                .with_state(books.clone()),
+        )
         .route(
             "/api/v1/backup/import",
             post(backup_routes::import)

@@ -4,6 +4,12 @@
  * （bookId 走路径段；spec 原文「文件名前缀」的施工轮改形，回填 §4）。轮换只删
  * 本目录下自己生成的归档；包与项目级备份同走 `inkos-backup/` 前缀约定，恢复复用
  * runBackupImport 全套执行体；manifest 带逐文件 sha256（恢复前逐档校验）。
+ *
+ * R123 批二（1840 号）：定时自动备份——间隔小时数（0/缺省=关）+ 启动补做
+ * （错过的时间点启动时补做一次）+ 运行期整点检查（与回收站保留期清扫同一个
+ * 装配点，1685 先例）。到期判定零新增状态：归档文件名本身是 13 位毫秒时间戳，
+ * 域内最新档减 now 即上次备份时刻；逐书域 `inkos-book-backup/<bookId>/` 天然
+ * 隔离，两腿/多引擎共用一个用户目录互不轮换对方的档。
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -17,6 +23,10 @@ export const BOOK_BACKUP_SUBDIR = "inkos-book-backup";
 /** keepPerBook 合法域：1..=52（spec「正整数，设上限」）。 */
 export const BOOK_BACKUP_KEEP_MIN = 1;
 export const BOOK_BACKUP_KEEP_MAX = 52;
+/** intervalHours 开启档上限：8760（一年）；0/缺省=关。 */
+export const BOOK_BACKUP_INTERVAL_MAX = 8760;
+/** 自动备份在 keepPerBook 未设置时的轮换默认值（设置页 placeholder 同值）。 */
+export const BOOK_BACKUP_AUTO_KEEP_DEFAULT = 5;
 const STAMP_NAME_PATTERN = /^(\d{13})\.tar$/;
 const BOOK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** 任何 `.trash` 段不进包（server.ts export 同一条规则）。 */
@@ -74,6 +84,100 @@ export function planBookBackupRotation(
     return mb - ma;
   });
   return { keep: sorted.slice(0, keep), remove: sorted.slice(keep) };
+}
+
+/**
+ * intervalHours 归一化（R123 批二/1840 号）：配置与请求的原始值 → 合法档。
+ * 语义：缺省/0=关；开启档 1..=8760；非整数/负数/越界一律回落 0（关）——
+ * 与 trash retentionDays 归一化同水位（脏配置绝不拒跑，只降级）。
+ */
+export function normalizeBackupIntervalHours(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) return 0;
+  if (value <= 0 || value > BOOK_BACKUP_INTERVAL_MAX) return 0;
+  return value;
+}
+
+/**
+ * 到期判定（纯函数，R123 批二）：该书的定时备份此刻是否该做。
+ * - intervalHours ≤ 0（关）→ 永不到期；
+ * - 域内尚无归档（null）→ 到期（开启定时后的首轮备份）；
+ * - 否则 now−最新档 ≥ interval×3600_000（等号即到期——「错过的时间点」口径）。
+ */
+export function bookBackupDueMs(
+  newestArchiveMillis: number | null,
+  intervalHours: number,
+  nowMs: number,
+): boolean {
+  if (!Number.isInteger(intervalHours) || intervalHours <= 0) return false;
+  if (newestArchiveMillis === null) return true;
+  return nowMs - newestArchiveMillis >= intervalHours * 3_600_000;
+}
+
+/** 单书自动备份结果（逐书汇总进 AutoBookBackupReport）。 */
+export type AutoBookBackupOutcome = {
+  readonly bookId: string;
+  readonly due: boolean;
+  readonly ok: boolean;
+  /** ok=false 时的失败码（BOOK_BACKUP_DIR_UNWRITABLE / BOOK_NOT_FOUND / …）。 */
+  readonly code?: string;
+};
+
+export type AutoBookBackupReport = {
+  /** interval≤0：功能关，零动作（skipped=off）。 */
+  readonly skipped: "off" | "no-directory" | null;
+  readonly outcomes: ReadonlyArray<AutoBookBackupOutcome>;
+};
+
+/** 备份配置的原始形态（zod 解析后可 undefined；归一化在此层统一兜底）。 */
+export type BookBackupSettingsInput = {
+  readonly directory?: unknown;
+  readonly keepPerBook?: unknown;
+  readonly intervalHours?: unknown;
+};
+
+/**
+ * 定时自动备份执行面（R123 批二）：书架全枚举（listBooks，与启动清扫同一
+ * 枚举面——本腿只备份自己列得出来的书）逐书判定到期即备份一次。失败逐书
+ * 吞掉并带码回传（诊断面），永不抛出——调用方（启动装配点/整点 tick）再兜
+ * 一层，备份出了任何意外不阻启动、不阻写作。keepPerBook 未设置落默认 5。
+ */
+export async function runAutoBookBackups(
+  root: string,
+  settings: BookBackupSettingsInput | undefined,
+  listBookIds: () => Promise<ReadonlyArray<string>>,
+  opts?: { nowMs?: number },
+): Promise<AutoBookBackupReport> {
+  const intervalHours = normalizeBackupIntervalHours(settings?.intervalHours);
+  if (intervalHours === 0) return { skipped: "off", outcomes: [] };
+  const directory = typeof settings?.directory === "string" ? settings.directory : "";
+  if (directory.trim().length === 0) return { skipped: "no-directory", outcomes: [] };
+  const keepRaw = typeof settings?.keepPerBook === "number" ? settings.keepPerBook : BOOK_BACKUP_AUTO_KEEP_DEFAULT;
+  const keepPerBook = Number.isInteger(keepRaw) && keepRaw >= BOOK_BACKUP_KEEP_MIN && keepRaw <= BOOK_BACKUP_KEEP_MAX
+    ? keepRaw
+    : BOOK_BACKUP_AUTO_KEEP_DEFAULT;
+  const nowMs = Math.max(0, opts?.nowMs ?? Date.now());
+  const outcomes: AutoBookBackupOutcome[] = [];
+  for (const bookId of await listBookIds()) {
+    if (!isValidBookId(bookId)) continue;
+    let newest: number | null = null;
+    const children = await readdir(bookBackupDir(directory, bookId)).catch((): string[] => []);
+    for (const name of ownBookBackupNames(children, bookId)) {
+      const millis = parseStampArchiveName(name);
+      if (millis !== null && (newest === null || millis > newest)) newest = millis;
+    }
+    const due = bookBackupDueMs(newest, intervalHours, nowMs);
+    if (!due) {
+      outcomes.push({ bookId, due: false, ok: true });
+      continue;
+    }
+    const created = await createBookBackup(root, bookId, directory, keepPerBook, { nowMs });
+    outcomes.push(
+      "ok" in created
+        ? { bookId, due: true, ok: true }
+        : { bookId, due: true, ok: false, code: created.code },
+    );
+  }
+  return { skipped: null, outcomes };
 }
 
 function sha256Hex(bytes: Uint8Array): string {

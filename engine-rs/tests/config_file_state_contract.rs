@@ -211,7 +211,7 @@ async fn parity_matrix_refusals_match_the_shared_table() {
         .collect();
     assert_eq!(states.len(), 7);
     let matrix = table["matrix"].as_array().unwrap();
-    assert_eq!(matrix.len(), 14);
+    assert_eq!(matrix.len(), 15);
     let state_names: BTreeSet<&str> = states.iter().map(|(name, _)| *name).collect();
     let mut checked = 0usize;
     for row in matrix {
@@ -248,9 +248,9 @@ async fn parity_matrix_refusals_match_the_shared_table() {
             checked += 1;
         }
     }
-    // 4 × 6（服务配置族：缺失即新建，不在本表）+ 10 × 7（`/project` 族）：表被
-    // 删行 / 删格时立刻可见。
-    assert_eq!(checked, 94);
+    // 4 × 6（服务配置族：缺失即新建，不在本表）+ 11 × 7（`/project` 族，含
+    // 1840 backup-settings）：表被删行 / 删格时立刻可见。
+    assert_eq!(checked, 101);
 }
 
 #[tokio::test]

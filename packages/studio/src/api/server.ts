@@ -311,7 +311,16 @@ import {
   snapshotStagingDatabases,
   writeDailyDbSnapshots,
 } from "./backup-snapshot.js";
-import { createBookBackup, listBookBackups, restoreBookBackup } from "./book-backup.js";
+import {
+  BOOK_BACKUP_INTERVAL_MAX,
+  BOOK_BACKUP_KEEP_MAX,
+  BOOK_BACKUP_KEEP_MIN,
+  createBookBackup,
+  listBookBackups,
+  normalizeBackupIntervalHours,
+  restoreBookBackup,
+  runAutoBookBackups,
+} from "./book-backup.js";
 import {
   applyAuthorFactDeclaration,
   AUTHOR_FACT_ACTIONS,
@@ -8584,6 +8593,86 @@ function yamlScalar(value: unknown): string {
     }
   });
 
+  // ── R123 批二/1840 号：定时备份设置（项目配置 backup 段的读写端点）──
+  // GET 读面降级（缺失/损坏一律按「功能关」空设置——trash-retention 同款）；
+  // PUT 是 project 配置族写入点（错误形态与 trash-retention 同位：非法值平铺
+  // 500 两腿同文；配置文件状态契约由 config-write-parity.json 登记）。归一化
+  // 口径：intervalHours 0..=8760（0/缺省=关）；keepPerBook null 或 1..=52；
+  // directory 字符串（空串=清除）。
+  app.get("/api/v1/project/backup-settings", async (c) => {
+    const raw = await loadRawConfigForRead(root);
+    const backup = (raw.backup ?? {}) as Record<string, unknown>;
+    const directory = typeof backup.directory === "string" ? backup.directory : "";
+    const keepRaw = backup.keepPerBook;
+    const keepPerBook = typeof keepRaw === "number" && Number.isInteger(keepRaw) && keepRaw >= BOOK_BACKUP_KEEP_MIN && keepRaw <= BOOK_BACKUP_KEEP_MAX
+      ? keepRaw
+      : null;
+    return c.json({
+      directory,
+      keepPerBook,
+      intervalHours: normalizeBackupIntervalHours(backup.intervalHours),
+    });
+  });
+
+  app.put("/api/v1/project/backup-settings", async (c) => {
+    const body = await c.req
+      .json<{ directory?: unknown; keepPerBook?: unknown; intervalHours?: unknown }>()
+      .catch(() => ({}) as { directory?: unknown; keepPerBook?: unknown; intervalHours?: unknown });
+    // 只认 JSON 原生类型（与产品引擎 as_u64/as_str 同式——不 Number()/String() 强转）。
+    let directory: string | undefined;
+    if (body.directory !== undefined) {
+      if (typeof body.directory !== "string") {
+        return c.json({ error: "directory must be a string" }, 500);
+      }
+      directory = body.directory;
+    }
+    let keepPerBook: number | null | undefined;
+    if (body.keepPerBook !== undefined) {
+      if (body.keepPerBook === null) {
+        keepPerBook = null;
+      } else if (
+        typeof body.keepPerBook === "number"
+        && Number.isInteger(body.keepPerBook)
+        && body.keepPerBook >= BOOK_BACKUP_KEEP_MIN
+        && body.keepPerBook <= BOOK_BACKUP_KEEP_MAX
+      ) {
+        keepPerBook = body.keepPerBook;
+      } else {
+        return c.json({ error: `keepPerBook must be null or an integer between ${BOOK_BACKUP_KEEP_MIN} and ${BOOK_BACKUP_KEEP_MAX}` }, 500);
+      }
+    }
+    let intervalHours: number | undefined;
+    if (body.intervalHours !== undefined) {
+      if (typeof body.intervalHours !== "number" || !Number.isInteger(body.intervalHours) || body.intervalHours < 0 || body.intervalHours > BOOK_BACKUP_INTERVAL_MAX) {
+        return c.json({ error: `intervalHours must be an integer between 0 and ${BOOK_BACKUP_INTERVAL_MAX}` }, 500);
+      }
+      intervalHours = body.intervalHours;
+    }
+    const raw = await loadRawConfigForObjectWrite(root);
+    const backup = { ...((raw.backup as Record<string, unknown> | undefined) ?? {}) };
+    if (directory !== undefined) {
+      if (directory.trim().length === 0) delete backup.directory;
+      else backup.directory = directory;
+    }
+    if (keepPerBook !== undefined) {
+      if (keepPerBook === null) delete backup.keepPerBook;
+      else backup.keepPerBook = keepPerBook;
+    }
+    if (intervalHours !== undefined) {
+      if (intervalHours === 0) delete backup.intervalHours;
+      else backup.intervalHours = intervalHours;
+    }
+    if (Object.keys(backup).length === 0) delete raw.backup;
+    else raw.backup = backup;
+    await saveRawConfig(root, raw);
+    return c.json({
+      ok: true,
+      directory: typeof backup.directory === "string" ? backup.directory : "",
+      keepPerBook: typeof backup.keepPerBook === "number" ? backup.keepPerBook : null,
+      intervalHours: normalizeBackupIntervalHours(backup.intervalHours),
+    });
+  });
+
 
   // 938/939 号：备份域对照引擎数据目录全集补缺（works/translations/
   // genres/skills/radar/worlds——缺失即对应用户数据不进备份；import 为
@@ -12730,6 +12819,37 @@ export async function startStudioServer(
   } catch (error) {
     console.warn(`[studio] Trash sweep skipped: ${String(error)}`);
   }
+
+  // R123 批二/1840 号：定时自动备份——启动补做（错过的时间点启动时补做一次）
+  // 与运行期整点检查注册在与回收站清扫同一个装配点（1685 先例：该触发点不依赖
+  // 壳生命周期钩子）。逐书失败吞掉带诊断，外层再兜一层——备份出任何意外不阻
+  // 启动、不阻写作。tick 用真实时钟每小时醒一次；unref 不阻进程退出。每次醒
+  // 都重读 inkos.json（与 Rust 腿 startup_auto_book_backups 同语义：设置改动
+  // 不等重启即生效——启动补做用启动时的配置，之后跟走最新值）。
+  const runScheduledBookBackups = async (reason: string): Promise<void> => {
+    try {
+      const settings = reason === "startup"
+        ? config.backup
+        : (await loadProjectConfig(root, { consumer: "studio", requireApiKey: false })).backup;
+      const report = await runAutoBookBackups(root, settings, () => new StateManager(root).listBooks());
+      const failures = report.outcomes.filter((outcome) => !outcome.ok);
+      if (report.skipped === "no-directory" && reason === "startup") {
+        // 缺目录诊断只在启动面告警（Rust bin 同位）；整点 tick 静默防刷屏。
+        console.warn(`[studio] Auto book backup skipped (${reason}): backup.intervalHours set but backup.directory empty.`);
+      } else if (failures.length > 0) {
+        for (const failure of failures) {
+          console.warn(`[studio] Auto book backup failed (${reason}) for ${failure.bookId}: ${failure.code ?? "unknown"}`);
+        }
+      } else if (report.outcomes.some((outcome) => outcome.due)) {
+        console.log(`[studio] Auto book backup (${reason}): ${report.outcomes.filter((outcome) => outcome.due).length} book(s) backed up.`);
+      }
+    } catch (error) {
+      console.warn(`[studio] Auto book backup skipped (${reason}): ${String(error)}`);
+    }
+  };
+  await runScheduledBookBackups("startup");
+  const autoBackupTick = setInterval(() => { void runScheduledBookBackups("schedule"); }, 3_600_000);
+  autoBackupTick.unref();
 
   const app = createStudioServer(config, root, { hostname: options?.hostname, allowedOrigins: options?.allowedOrigins });
 
