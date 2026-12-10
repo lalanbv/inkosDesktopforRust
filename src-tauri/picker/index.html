@@ -2,11 +2,73 @@
 <html lang="zh">
   <head>
     <meta charset="utf-8" />
+    <!-- 1824 号：声明深浅双 scheme——原生控件/滚动条/默认画布色随系统外观取色；
+         页面调色板见下方 --page-* 等变量（prefers-color-scheme 切换深色半表）。 -->
+    <meta name="color-scheme" content="light dark" />
     <title>inkosDesktop</title>
     <style>
+      /* 1824 号：调色板变量化——此前整页硬编码浅色十六进制（浅灰底 / 近黑字），
+         系统深色外观下是一块刺眼的浅色板。浅色半表逐值保持原样（零回归），
+         深色半表为新增。--page-bg 浅深两值与壳侧 shell_backdrop.rs 的初始底板常量、
+         以及下方 syncBackdrop 的 LIGHT_BG/DARK_BG 逐字同值（测试钉定）。 */
+      :root {
+        color-scheme: light dark;
+        --page-bg: #fafafa;
+        --page-fg: #1a1a1a;
+        --panel-bg: #fff;
+        --panel-hover: #f0f0f0;
+        --border: #d0d0d0;
+        --border-soft: #e0e0e0;
+        --text-muted: #666;
+        --text-dim: #595959;
+        --primary: #1d4ed8;
+        --primary-hover: #1e3a8a;
+        --on-primary: #fff;
+        --link: #1d4ed8;
+        --link-hover-bg: #eff6ff;
+        --recents-hover-bg: #f0f6ff;
+        --recents-hover-border: #93c5fd;
+        --badge-bg: #eef2ff;
+        --badge-fg: #4338ca;
+        --badge-border: #c7d2fe;
+        --fav-idle: #d4d4d4;
+        --fav-hover-bg: #e5e7eb;
+        --fav-on: #d97706;
+        --danger: #b91c1c;
+        --danger-bg: #fef2f2;
+        --danger-border: #fecaca;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page-bg: #1c1c1e;
+          --page-fg: #f5f5f7;
+          --panel-bg: #2c2c2e;
+          --panel-hover: #3a3a3c;
+          --border: #48484a;
+          --border-soft: #3a3a3c;
+          --text-muted: #a1a1a6;
+          --text-dim: #98989d;
+          --primary: #2563eb;
+          --primary-hover: #3b82f6;
+          --on-primary: #fff;
+          --link: #60a5fa;
+          --link-hover-bg: #1f2a44;
+          --recents-hover-bg: #1f2a44;
+          --recents-hover-border: #3b82f6;
+          --badge-bg: #312e81;
+          --badge-fg: #a5b4fc;
+          --badge-border: #4338ca;
+          --fav-idle: #6e6e73;
+          --fav-hover-bg: #3a3a3c;
+          --fav-on: #fbbf24;
+          --danger: #f87171;
+          --danger-bg: #3b1d1d;
+          --danger-border: #7f1d1d;
+        }
+      }
       html, body {
         margin: 0; height: 100%;
-        background: #fafafa; color: #1a1a1a;
+        background: var(--page-bg); color: var(--page-fg);
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       }
       main {
@@ -15,48 +77,48 @@
         height: 100%; padding: 2rem; text-align: center; box-sizing: border-box;
       }
       h1 { font-weight: 600; margin: 0 0 1.5rem; font-size: 1.25rem; }
-      p { color: #666; margin: 0.5rem 0; }
+      p { color: var(--text-muted); margin: 0.5rem 0; }
       button {
-        font: inherit; padding: 0.6rem 1.2rem; border: 1px solid #d0d0d0;
-        background: #fff; color: #1a1a1a; border-radius: 8px; cursor: pointer;
+        font: inherit; padding: 0.6rem 1.2rem; border: 1px solid var(--border);
+        background: var(--panel-bg); color: var(--page-fg); border-radius: 8px; cursor: pointer;
         transition: background 0.15s;
       }
-      button:hover { background: #f0f0f0; }
-      button.primary { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
-      button.primary:hover { background: #1e3a8a; }
-      button.link-btn { border: none; background: none; color: #1d4ed8; padding: 0.3rem 0.6rem; font-size: 0.85rem; }
-      button.link-btn:hover { background: #eff6ff; text-decoration: underline; }
+      button:hover { background: var(--panel-hover); }
+      button.primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+      button.primary:hover { background: var(--primary-hover); }
+      button.link-btn { border: none; background: none; color: var(--link); padding: 0.3rem 0.6rem; font-size: 0.85rem; }
+      button.link-btn:hover { background: var(--link-hover-bg); text-decoration: underline; }
       #recents { list-style: none; padding: 0; margin: 1rem 0; max-width: 28rem; width: 100%; }
       #recents li {
-        padding: 0.7rem 0.9rem; border: 1px solid #e0e0e0; border-radius: 8px;
+        padding: 0.7rem 0.9rem; border: 1px solid var(--border-soft); border-radius: 8px;
         margin-bottom: 0.5rem; cursor: pointer; text-align: left;
         display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
       }
-      #recents li:hover { background: #f0f6ff; border-color: #93c5fd; }
-      #recents .path { color: #595959; font-size: 0.8rem; word-break: break-all; }
+      #recents li:hover { background: var(--recents-hover-bg); border-color: var(--recents-hover-border); }
+      #recents .path { color: var(--text-dim); font-size: 0.8rem; word-break: break-all; }
       /* M6f：类型徽章 + 收藏。数据来自 M6 索引；索引未命中时不渲染这些元素。 */
       #recents .meta { display: flex; align-items: center; gap: 0.4rem; }
       #recents .badge {
         font-size: 0.7rem; padding: 0.1rem 0.4rem; border-radius: 4px;
-        background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe;
+        background: var(--badge-bg); color: var(--badge-fg); border: 1px solid var(--badge-border);
         white-space: nowrap;
       }
       #recents .fav {
         border: none; background: none; padding: 0.2rem; font-size: 0.95rem;
-        line-height: 1; cursor: pointer; color: #d4d4d4; border-radius: 4px;
+        line-height: 1; cursor: pointer; color: var(--fav-idle); border-radius: 4px;
       }
-      #recents .fav:hover { background: #e5e7eb; }
-      #recents .fav.on { color: #d97706; }
+      #recents .fav:hover { background: var(--fav-hover-bg); }
+      #recents .fav.on { color: var(--fav-on); }
       .hidden { display: none !important; }
-      .err { color: #b91c1c; margin-top: 0.75rem; min-height: 1.2em; }
-      .muted { color: #595959; font-size: 0.85rem; }
+      .err { color: var(--danger); margin-top: 0.75rem; min-height: 1.2em; }
+      .muted { color: var(--text-dim); font-size: 0.85rem; }
       .err-banner {
-        background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;
+        background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 8px;
         padding: 1rem; margin: 1rem 0; text-align: left; max-width: 28rem;
       }
-      .err-banner h3 { color: #b91c1c; margin: 0 0 0.5rem; font-size: 0.95rem; }
-      .err-banner p { color: #666; margin: 0.25rem 0; font-size: 0.85rem; }
-      .err-banner .details { color: #595959; font-size: 0.75rem; margin-top: 0.5rem; font-family: monospace; }
+      .err-banner h3 { color: var(--danger); margin: 0 0 0.5rem; font-size: 0.95rem; }
+      .err-banner p { color: var(--text-muted); margin: 0.25rem 0; font-size: 0.85rem; }
+      .err-banner .details { color: var(--text-dim); font-size: 0.75rem; margin-top: 0.5rem; font-family: monospace; }
       .err-banner button {
         margin-top: 0.5rem; padding: 0.4rem 0.8rem; font-size: 0.85rem;
       }
@@ -174,6 +236,20 @@
       invoke("cmd_set_locale", { tag: navigator.language || "zh" }).catch((e) =>
         console.warn("[inkos] set_locale 失败:", e)
       );
+      // 1824 号：窗口「底板色」随系统外观上报给壳——页面调色板跟随
+      // prefers-color-scheme，壳侧 NSWindow/WKWebView 背景同步同色（首绘之前与
+      // 滚动悬出区不再露白板）。两值须与上方 --page-bg 浅/深值逐字同值
+      // （studio __tests__/theme-bootstrap.test.ts 钉定）。上报失败静默。
+      (function syncBackdrop() {
+        const LIGHT_BG = "#fafafa";
+        const DARK_BG = "#1c1c1e";
+        const query = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+        const report = () =>
+          invoke("cmd_set_shell_backdrop", { color: query && query.matches ? DARK_BG : LIGHT_BG })
+            .catch(() => {});
+        report();
+        if (query && query.addEventListener) query.addEventListener("change", report);
+      })();
 
       // 显示结构化错误（AppError）。retryLabel：按钮文案——用户操作链路传
       // "重试"（可重发 invoke）；非用户链路（unhandledrejection）传"知道了"，

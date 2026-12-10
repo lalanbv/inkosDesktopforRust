@@ -3,6 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 1824 号：声明深浅双 scheme——UA 默认面（原生控件/滚动条/默认画布色）按
+         color-scheme 取色。生效档由下方引导脚本即时打 .dark，再由 index.css 的
+         color-scheme 规则收口（渲染阻塞 CSS 到位前不首绘）。 -->
+    <meta name="color-scheme" content="light dark" />
+    <!-- 1824 号：首屏主题引导——构建期由 vite.config.ts 的 themeBootInlinePlugin 把
+         src/lib/theme-boot.ts 编译成内联经典脚本注入此标记位（同步执行、先于首绘；
+         判定与 React 侧是同一份函数，见该文件头注）。源码里只留标记，勿手写脚本。 -->
+    <!--inkos:theme-boot:inline-->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📜</text></svg>">
     <title>InkOS Studio</title>
   </head>

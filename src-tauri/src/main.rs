@@ -386,6 +386,7 @@ fn main() {
             cmd_apply_shell_update,
             cmd_get_diagnostics,
             cmd_set_locale,
+            cmd_set_shell_backdrop,
             workspace::cmd_list_workspaces,
             workspace::cmd_create_workspace,
             workspace::cmd_switch_workspace,
@@ -1274,6 +1275,27 @@ fn cmd_set_locale(tag: String, tray: tauri::State<'_, TrayController>) {
     }
 }
 
+/// 1824 号：页面上报**所在窗口**的「底板色」（`#rrggbb`）——studio / picker /
+/// settings 启动与主题变化时调。落到调用方窗口的 NSWindow 与 WebView 背景
+/// （macOS：关 drawsBackground + 设 underPageBackgroundColor），首绘之前与深色
+/// 滚动回弹悬出区不再露白板。非法颜色串拒收为命令错误（前端静默，壳侧可观测）。
+///
+/// 刻意同步（1737 号「文件类命令一律 async」不适用）：这里只向事件循环投递
+/// 一条窗口消息，无 I/O、不占主线程。
+///
+/// 运行时泛型 `<R: Runtime>`（1741 号 cmd_r94 同形）：真实应用 `R = Wry`
+/// 零行为变化；测试可经 mock 运行时 IPC 分发面打真实命令
+/// （`shell_backdrop_ipc_tests`）。
+#[tauri::command]
+fn cmd_set_shell_backdrop<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    color: String,
+) -> Result<(), String> {
+    let parsed = inkos_desktop::shell_backdrop::parse_hex_color(&color)
+        .ok_or_else(|| format!("invalid backdrop color: {color}"))?;
+    inkos_desktop::shell_backdrop::apply(&window, parsed).map_err(|e| e.to_string())
+}
+
 /// 打开插件管理窗口（独立窗口加载 settings.html）。
 ///
 /// 窗口创建/聚焦逻辑抽在 `plugin::commands::open_manager_window`，托盘菜单
@@ -1958,6 +1980,103 @@ mod renderer_diagnostics_ipc_tests {
             registered
                 .split_whitespace()
                 .any(|token| token.trim_end_matches(',') == "cmd_r94_report_renderer_diagnostic"),
+            "命令须在 generate_handler! 注册"
+        );
+    }
+}
+
+/// 1824 号：底板同步命令的 IPC 层活体验证——经 Tauri 自己的 IPC 分发面
+/// （`tauri::test::get_ipc_response` + mock 运行时）打真实的
+/// `cmd_set_shell_backdrop`：合法 `#rrggbb` 经 `generate_handler!` 可达并成功，
+/// 非法颜色串拒收为命令错误（不是静默吞掉后恒成功）。mock 运行时的
+/// `set_background_color` 恒 Ok——真壳上的观感由实机走查取证。
+#[cfg(test)]
+mod shell_backdrop_ipc_tests {
+    use super::cmd_set_shell_backdrop;
+
+    fn invoke_backdrop(color: &str) -> Result<serde_json::Value, serde_json::Value> {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![cmd_set_shell_backdrop])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock app");
+        let webview = tauri::WebviewWindowBuilder::new(
+            &app,
+            "main",
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .build()
+        .expect("build mock webview");
+        // 与页面侧上报同形：{ color: "#rrggbb" }。
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({ "color": color }));
+        let response = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "cmd_set_shell_backdrop".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body,
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        );
+        match response {
+            Ok(body) => body
+                .deserialize::<serde_json::Value>()
+                .map_err(|e| serde_json::Value::String(e.to_string())),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// 同步命令成功返回 ()：IPC 响应体为 JSON null（与 cmd_r94 的 void 语义同）。
+    #[test]
+    fn backdrop_command_round_trips_through_ipc() {
+        assert_eq!(
+            invoke_backdrop("#0b0e18").expect("合法颜色须经 IPC 成功"),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            invoke_backdrop("#FAFAFA").expect("大写十六进制同收"),
+            serde_json::Value::Null
+        );
+    }
+
+    /// 拒收面逐向量独立断言：任何一条被放行都红。
+    #[test]
+    fn backdrop_command_rejects_malformed_color() {
+        for junk in ["#fff", "#0b0e18ff", "0b0e18", "rgb(1,2,3)", "", "#gggggg"] {
+            let err = invoke_backdrop(junk).expect_err("非法颜色须拒收为命令错误");
+            assert!(
+                serde_json::to_string(&err)
+                    .unwrap_or_default()
+                    .contains("invalid backdrop color"),
+                "{junk} → {err}"
+            );
+        }
+    }
+
+    /// 形态守卫：命令须在 `generate_handler!` 注册（漏注册 = 前端 invoke 恒拒）。
+    /// 自匹配防线：搜索面截到本测试模块之前——否则守卫源码里的字面量把自己命中。
+    #[test]
+    fn backdrop_command_is_registered() {
+        let source = include_str!("main.rs");
+        let production = source
+            .split("mod shell_backdrop_ipc_tests")
+            .next()
+            .unwrap_or("");
+        assert!(
+            !production.is_empty() && production.len() < source.len(),
+            "搜索面须截到测试模块之前"
+        );
+        let handler_block = production
+            .split(".invoke_handler(tauri::generate_handler![")
+            .nth(1)
+            .expect("main.rs 须有 generate_handler! 注册面");
+        let registered = handler_block.split(']').next().unwrap_or("");
+        assert!(
+            registered
+                .split_whitespace()
+                .any(|token| token.trim_end_matches(',') == "cmd_set_shell_backdrop"),
             "命令须在 generate_handler! 注册"
         );
     }

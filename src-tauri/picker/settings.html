@@ -3,77 +3,136 @@
   <head>
     <meta charset="utf-8" />
     <!-- 1009 号：title 由 JS 按 locale 设置（静态 HTML 无法查字典） -->
+    <!-- 1824 号：声明深浅双 scheme——原生控件/滚动条/默认画布色随系统外观取色；
+         页面调色板见下方 --page-* 等变量（prefers-color-scheme 切换深色半表）。 -->
+    <meta name="color-scheme" content="light dark" />
     <title>inkosDesktop</title>
     <style>
+      /* 1824 号：调色板变量化——此前整页硬编码浅色十六进制（浅灰底 / 近黑字），
+         系统深色外观下是一块刺眼的浅色板。浅色半表逐值保持原样（零回归），
+         深色半表为新增。
+         --page-bg 浅深两值与壳侧 shell_backdrop.rs 的初始底板常量、以及下方
+         syncBackdrop 的 LIGHT_BG/DARK_BG 逐字同值（测试钉定）。 */
+      :root {
+        color-scheme: light dark;
+        --page-bg: #fafafa;
+        --page-fg: #1a1a1a;
+        --panel-bg: #fff;
+        --panel-hover: #f0f0f0;
+        --border: #d0d0d0;
+        --border-soft: #e0e0e0;
+        --text-muted: #666;
+        --text-dim: #595959;
+        --text-metrics: #4b5563;
+        --primary: #1d4ed8;
+        --primary-hover: #1e3a8a;
+        --on-primary: #fff;
+        --danger: #b91c1c;
+        --danger-bg: #fef2f2;
+        --danger-border: #fecaca;
+        --success: #166534;
+        --success-bg: #dcfce7;
+        --success-border: #bbf7d0;
+        --off-bg: #f3f4f6;
+        --off-fg: #4b5563;
+        --off-border: #e5e7eb;
+        --code-bg: #f3f4f6;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page-bg: #1c1c1e;
+          --page-fg: #f5f5f7;
+          --panel-bg: #2c2c2e;
+          --panel-hover: #3a3a3c;
+          --border: #48484a;
+          --border-soft: #3a3a3c;
+          --text-muted: #a1a1a6;
+          --text-dim: #98989d;
+          --text-metrics: #c7c7cc;
+          --primary: #2563eb;
+          --primary-hover: #3b82f6;
+          --on-primary: #fff;
+          --danger: #f87171;
+          --danger-bg: #3b1d1d;
+          --danger-border: #7f1d1d;
+          --success: #4ade80;
+          --success-bg: #14532d;
+          --success-border: #166534;
+          --off-bg: #3a3a3c;
+          --off-fg: #d1d1d6;
+          --off-border: #48484a;
+          --code-bg: #2c2c2e;
+        }
+      }
       html, body {
         margin: 0; min-height: 100%;
-        background: #fafafa; color: #1a1a1a;
+        background: var(--page-bg); color: var(--page-fg);
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       }
       main { max-width: 42rem; margin: 0 auto; padding: 2rem 1.5rem; }
       h1 { font-weight: 600; font-size: 1.25rem; margin: 0 0 0.5rem; }
-      p { color: #666; margin: 0.4rem 0; font-size: 0.9rem; }
+      p { color: var(--text-muted); margin: 0.4rem 0; font-size: 0.9rem; }
       .toolbar { display: flex; gap: 0.5rem; align-items: center; margin: 1.5rem 0 0.5rem; }
       button {
-        font: inherit; padding: 0.5rem 1rem; border: 1px solid #d0d0d0;
-        background: #fff; color: #1a1a1a; border-radius: 8px; cursor: pointer;
+        font: inherit; padding: 0.5rem 1rem; border: 1px solid var(--border);
+        background: var(--panel-bg); color: var(--page-fg); border-radius: 8px; cursor: pointer;
         transition: background 0.15s;
       }
-      button:hover { background: #f0f0f0; }
-      button.primary { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
-      button.primary:hover { background: #1e3a8a; }
-      button.danger { color: #b91c1c; border-color: #fecaca; }
-      button.danger:hover { background: #fef2f2; }
+      button:hover { background: var(--panel-hover); }
+      button.primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+      button.primary:hover { background: var(--primary-hover); }
+      button.danger { color: var(--danger); border-color: var(--danger-border); }
+      button.danger:hover { background: var(--danger-bg); }
       button:disabled { opacity: 0.5; cursor: not-allowed; }
       button.small { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 
       ul#plugins { list-style: none; padding: 0; margin: 0; }
       ul#plugins li {
-        padding: 0.8rem 1rem; border: 1px solid #e0e0e0; border-radius: 8px;
+        padding: 0.8rem 1rem; border: 1px solid var(--border-soft); border-radius: 8px;
         margin-bottom: 0.6rem; display: flex; justify-content: space-between;
-        align-items: center; gap: 0.8rem; background: #fff;
+        align-items: center; gap: 0.8rem; background: var(--panel-bg);
       }
       .plugin-info { text-align: left; flex: 1; min-width: 0; }
       .plugin-name { font-weight: 600; font-size: 0.95rem; }
-      .plugin-meta { color: #595959; font-size: 0.8rem; margin-top: 0.2rem; }
+      .plugin-meta { color: var(--text-dim); font-size: 0.8rem; margin-top: 0.2rem; }
       .plugin-badge {
         display: inline-block; font-size: 0.7rem; padding: 0.1rem 0.45rem;
         border-radius: 4px; margin-left: 0.4rem; vertical-align: middle;
       }
-      .badge-on { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
-      .badge-off { background: #f3f4f6; color: #4b5563; border: 1px solid #e5e7eb; }
+      .badge-on { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+      .badge-off { background: var(--off-bg); color: var(--off-fg); border: 1px solid var(--off-border); }
       .plugin-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
-      .empty { text-align: center; color: #595959; padding: 3rem 1rem; }
-      .err { color: #b91c1c; margin: 0.75rem 0; min-height: 1.2em; font-size: 0.85rem; }
-      .muted { color: #595959; font-size: 0.85rem; }
-      .metrics { color: #4b5563; font-size: 0.8rem; margin: 0.3rem 0 0; font-family: ui-monospace, monospace; }
+      .empty { text-align: center; color: var(--text-dim); padding: 3rem 1rem; }
+      .err { color: var(--danger); margin: 0.75rem 0; min-height: 1.2em; font-size: 0.85rem; }
+      .muted { color: var(--text-dim); font-size: 0.85rem; }
+      .metrics { color: var(--text-metrics); font-size: 0.8rem; margin: 0.3rem 0 0; font-family: ui-monospace, monospace; }
 
       /* 配置编辑表单 */
       fieldset {
-        border: 1px solid #e0e0e0; border-radius: 8px; margin: 0 0 1rem; padding: 0.8rem 1rem;
+        border: 1px solid var(--border-soft); border-radius: 8px; margin: 0 0 1rem; padding: 0.8rem 1rem;
       }
-      legend { font-weight: 600; font-size: 0.9rem; padding: 0 0.4rem; color: #1a1a1a; }
+      legend { font-weight: 600; font-size: 0.9rem; padding: 0 0.4rem; color: var(--page-fg); }
       .cfg-row { display: flex; align-items: center; gap: 0.6rem; margin: 0.5rem 0; }
-      .cfg-row > label { flex: 0 0 11rem; font-size: 0.85rem; color: #1a1a1a; }
+      .cfg-row > label { flex: 0 0 11rem; font-size: 0.85rem; color: var(--page-fg); }
       .cfg-row > input[type="text"],
       .cfg-row > input[type="number"],
       .cfg-row > select {
         flex: 1; max-width: 18rem; font: inherit; font-size: 0.85rem; padding: 0.35rem 0.5rem;
-        border: 1px solid #d0d0d0; border-radius: 6px; background: #fff; color: #1a1a1a;
+        border: 1px solid var(--border); border-radius: 6px; background: var(--panel-bg); color: var(--page-fg);
       }
       .cfg-row > input[type="checkbox"] { width: 1rem; height: 1rem; }
-      .cfg-hint { color: #595959; font-size: 0.78rem; margin: 0.2rem 0 0 11.6rem; }
+      .cfg-hint { color: var(--text-dim); font-size: 0.78rem; margin: 0.2rem 0 0 11.6rem; }
       .cfg-actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.5rem; }
       .form-msg { font-size: 0.82rem; min-height: 1.2em; }
-      .form-msg.ok { color: #166534; }
-      .form-msg.err { color: #b91c1c; }
+      .form-msg.ok { color: var(--success); }
+      .form-msg.err { color: var(--danger); }
       .hidden { display: none !important; }
 
       /* 插件市场列表（复用 plugin-info/name/meta/metrics 类） */
       ul#market-list { list-style: none; padding: 0; margin: 0; }
       ul#market-list > li {
-        padding: 0.8rem 1rem; border: 1px solid #e0e0e0; border-radius: 8px;
-        margin-bottom: 0.6rem; background: #fff;
+        padding: 0.8rem 1rem; border: 1px solid var(--border-soft); border-radius: 8px;
+        margin-bottom: 0.6rem; background: var(--panel-bg);
       }
     </style>
   </head>
@@ -95,7 +154,7 @@
       <section id="diagnostics" style="margin-top:2rem; text-align:left;">
         <h2 style="font-size:1rem; margin:0 0 0.5rem;" data-i18n="diag.title">系统诊断</h2>
         <p class="muted" style="margin:0 0 0.5rem;" data-i18n="diag.muted">聚合应用版本、引擎、插件/项目遥测、崩溃记录，便于排障。可复制报告附到 issue。</p>
-        <pre id="diag-output" role="status" aria-live="polite" aria-atomic="true" style="background:#f3f4f6; padding:0.8rem; border-radius:8px; font-size:0.78rem; line-height:1.4; overflow-x:auto; max-height:20rem;" data-i18n="diag.loading">加载中…</pre>
+        <pre id="diag-output" role="status" aria-live="polite" aria-atomic="true" style="background:var(--code-bg); padding:0.8rem; border-radius:8px; font-size:0.78rem; line-height:1.4; overflow-x:auto; max-height:20rem;" data-i18n="diag.loading">加载中…</pre>
         <div class="toolbar" style="margin-top:0.5rem;">
           <button id="diag-refresh" class="small" data-i18n="diag.refresh">刷新诊断</button>
           <button id="diag-copy" class="small" data-i18n="diag.copy">复制报告</button>
@@ -454,6 +513,20 @@
       invoke("cmd_set_locale", { tag: navigator.language || "zh" }).catch((e) =>
         console.warn("[inkos] set_locale 失败:", e)
       );
+      // 1824 号：窗口「底板色」随系统外观上报给壳——页面调色板跟随
+      // prefers-color-scheme，壳侧 NSWindow/WKWebView 背景同步同色（首绘之前与
+      // 滚动悬出区不再露白板）。两值须与上方 --page-bg 浅/深值逐字同值
+      // （studio __tests__/theme-bootstrap.test.ts 钉定）。上报失败静默。
+      (function syncBackdrop() {
+        const LIGHT_BG = "#fafafa";
+        const DARK_BG = "#1c1c1e";
+        const query = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+        const report = () =>
+          invoke("cmd_set_shell_backdrop", { color: query && query.matches ? DARK_BG : LIGHT_BG })
+            .catch(() => {});
+        report();
+        if (query && query.addEventListener) query.addEventListener("change", report);
+      })();
 
       // 插件能力（capability）→ 本地化标签（1009 号：双语字典化）。未知值原样回显，不抛错。
       function capLabel(tag) {

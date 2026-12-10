@@ -17,13 +17,16 @@
  */
 
 @media print {
-  /* 页面基调：去暗色与装饰底色（壳的 dark 主题与 R72 阅读主题/亮度滤镜均不能带进纸面）。 */
+  /* 页面基调：去暗色与装饰底色（壳的 dark 主题与 R72 阅读主题/亮度滤镜均不能带进纸面）。
+     1824 号：color-scheme 一并压回 light——壳主题深色时 UA 默认面（表单控件/
+     滚动条/系统色）不能以深色形态进纸面。 */
   html,
   body,
   .paper-sheet,
   .reader-paper {
     background: #ffffff !important;
     color: #111111 !important;
+    color-scheme: light !important;
     filter: none !important;
   }
 

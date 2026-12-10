@@ -336,7 +336,12 @@ pub fn build_app_window<R: Runtime>(
     if let Some((w, h)) = spec.min_size {
         builder = builder.min_inner_size(w, h);
     }
-    builder.build()
+    let window = builder.build()?;
+    // 1824 号：建窗即落初始底板（按窗口当前系统外观取色）。WKWebView 默认自画
+    // 不透明白底，此前首帧之前恒白屏；这里在事件循环回到显示步之前把 NSWindow
+    // 与 WebView 背景落下，页面随后经 cmd_set_shell_backdrop 上报自己的生效底色。
+    crate::shell_backdrop::apply_initial(&window);
+    Ok(window)
 }
 
 #[cfg(test)]
@@ -491,6 +496,33 @@ mod tests {
         assert!(
             handle.get_webview_window("main").is_some(),
             "窗口须已注册进 app（后续 get_webview_window(\"main\") 消费面可达）"
+        );
+    }
+
+    /// 1824 号：建窗路径必须落初始底板。mock 运行时观测不到 `set_background_color`
+    /// 的效果，故按源码钉：`build_app_window` 在 `build()?` 之后、返回之前调用
+    /// `shell_backdrop::apply_initial`——漏调 = WKWebView 默认白底回归（首帧白屏）。
+    /// 自匹配防线：搜索面截到 `mod tests` 之前。
+    #[test]
+    fn build_app_window_applies_initial_backdrop() {
+        let source = include_str!("shell_nav.rs");
+        let production = source.split("mod tests {").next().unwrap_or("");
+        assert!(
+            !production.is_empty() && production.len() < source.len(),
+            "搜索面须截到测试模块之前"
+        );
+        let body = production
+            .split("pub fn build_app_window")
+            .nth(1)
+            .expect("须有 build_app_window");
+        let call = "crate::shell_backdrop::apply_initial(&window);";
+        let call_at = body
+            .find(call)
+            .unwrap_or_else(|| panic!("build_app_window 须调用 {call}"));
+        assert!(
+            body.find("builder.build()?").expect("须先 build") < call_at
+                && call_at < body.find("Ok(window)").expect("须返回 window"),
+            "apply_initial 须在 build()? 之后、返回之前"
         );
     }
 }

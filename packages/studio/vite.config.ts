@@ -2,9 +2,12 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { resolve } from "node:path";
+import { themeBootInlinePlugin } from "./src/build/theme-boot-inline";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  // 1824 号：themeBootInlinePlugin 把 src/lib/theme-boot.ts 编译成内联经典脚本
+  // 注入 index.html 标记位（首屏主题引导，先于首绘）。
+  plugins: [react(), tailwindcss(), themeBootInlinePlugin()],
   resolve: {
     alias: {
       "@": resolve(__dirname, "src"),

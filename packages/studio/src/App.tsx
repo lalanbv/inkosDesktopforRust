@@ -45,7 +45,8 @@ import { LanguageSelector } from "./pages/LanguageSelector";
 import { BookSidebar, BookSidebarToggle } from "./components/chat/BookSidebar";
 import { useSSE } from "./hooks/use-sse";
 import { useSessionEvents } from "./hooks/use-session-events";
-import { useTheme, cycleThemeMode } from "./hooks/use-theme";
+import { applyDocumentTheme, useTheme, cycleThemeMode } from "./hooks/use-theme";
+import { notifyShellBackdrop, sampleDocumentBackdrop } from "./lib/shell-backdrop";
 import { useI18n } from "./hooks/use-i18n";
 import { setAppLanguage, tr, getAppLanguage } from "./lib/app-language";
 import { buildTaskReport } from "@actalk/inkos-core/utils/author-report";
@@ -191,9 +192,14 @@ export function App() {
     setAppLanguage(currentLang);
   }, [currentLang]);
 
+  // 1824 号：生效主题落到文档根（.dark 驱动 Tailwind dark 变体与 color-scheme），
+  // 并把画布底色上报给壳窗口——NSWindow/WKWebView 背景与页面同色，首绘之前与
+  // 深色回弹悬出区不再露白板。首帧的 .dark 已由 index.html 引导脚本先行落下。
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", isDark);
-  }, [isDark]);
+    applyDocumentTheme(document.documentElement, theme);
+    const backdrop = sampleDocumentBackdrop(document);
+    if (backdrop) void notifyShellBackdrop(backdrop);
+  }, [theme]);
 
   // 全局快捷键分发器（P2-4）：单一 keydown → 归一组合 → 注册表分发。
   // ⌘K 自 P1-5 的临时 keydown 迁入；⌘P 快速打开（P2-5）；⌘/ 速查（P2-6）。

@@ -65,6 +65,11 @@
 :root {
   --radius: 0.6rem;
 
+  /* 1824 号：UA 默认面（原生控件/滚动条/默认画布色）随生效主题取色。
+     深浅由 .dark 类驱动而非窗口外观——显式选深色时系统仍是浅色，
+     只靠 prefers-color-scheme 会分叉。 */
+  color-scheme: light;
+
   /* Background: Warm, aged paper with subtle radial light */
   --background: oklch(0.985 0.005 80);
   --background-radial: radial-gradient(circle at 50% 0%, oklch(0.995 0.002 85) 0%, oklch(0.985 0.005 80) 100%);
@@ -103,6 +108,8 @@
 
 /* ── Dark Mode: Obsidian & Candlelight ── */
 .dark {
+  color-scheme: dark;
+
   /* Background: Deep obsidian with soft top glow */
   --background: oklch(0.12 0.01 250);
   --background-radial: radial-gradient(circle at 50% 0%, oklch(0.16 0.015 250) 0%, oklch(0.12 0.01 250) 100%);
@@ -139,6 +146,17 @@
   --ring: oklch(0.78 0.14 85);
 }
 
+/* 1824 号：画布底色落在文档根。此前根元素无背景，body 只带径向渐变（纯图像、
+   背景色透明）——画布底色因此是 UA 默认白：深色下回弹露出的页面外区域、
+   body 盒外区域都是白边。现在 html 携带不透明 --background（WebKit 据此把
+   页面背景延伸到 rubber-band 悬出区），渐变随根铺满视口（不再依赖 body 盒高）。 */
+html {
+  background-color: var(--background);
+  background-image: var(--background-radial);
+  background-attachment: fixed;
+  transition: background-color 0.5s ease;
+}
+
 body {
   font-family: var(--font-sans);
   font-size: 16px;
@@ -146,10 +164,8 @@ body {
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background: var(--background-radial);
-  background-attachment: fixed;
   color: var(--foreground);
-  transition: background 0.5s ease, color 0.5s ease;
+  transition: color 0.5s ease;
 }
 
 /* ── UI readability scale ──

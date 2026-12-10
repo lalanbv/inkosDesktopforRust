@@ -1,21 +1,34 @@
 import { useEffect, useState } from "react";
+import {
+  getTimeBasedThemeForHour,
+  readStoredThemeMode,
+  resolveEffectiveTheme,
+  THEME_STORAGE_KEY,
+  type ThemeMode,
+  type ThemeStorageLike,
+} from "../lib/theme-boot";
 
-export type Theme = "light" | "dark";
-/** P2-3 起的三态偏好：显式浅色 / 显式深色 / 跟随系统（auto）。 */
-export type ThemeMode = "light" | "dark" | "auto";
+/**
+ * 1824 号：主题判定（三态解析 / 时段默认 / 存储读取 / `.dark` 落点）的唯一实现
+ * 在 lib/theme-boot.ts——同一份函数经 vite 插件编译成 <head> 内联经典脚本做首屏
+ * 引导，这里只管 React 侧的偏好状态与系统外观监听。原导出面（类型 / 纯函数 /
+ * 存储键）原样再导出，既有 import 零改动。
+ */
+export {
+  applyDocumentTheme,
+  getTimeBasedThemeForHour,
+  readStoredThemeMode,
+  resolveEffectiveTheme,
+  THEME_STORAGE_KEY,
+} from "../lib/theme-boot";
+export type {
+  ResolveThemeInput,
+  Theme,
+  ThemeDocumentRoot,
+  ThemeMode,
+} from "../lib/theme-boot";
 
-const THEME_STORAGE_KEY = "inkos:studio:theme";
-
-interface ThemeStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-export function getTimeBasedThemeForHour(hour: number): Theme {
-  return hour >= 6 && hour < 18 ? "light" : "dark";
-}
-
-function getTimeBasedTheme(): Theme {
+function getTimeBasedTheme(): "light" | "dark" {
   return getTimeBasedThemeForHour(new Date().getHours());
 }
 
@@ -32,39 +45,10 @@ function getThemeStorage(): ThemeStorageLike | null {
 }
 
 /**
- * 存储读取（三态）。null = 从未显式选择：保留旧版"按时段"默认行为，
- * 避免老用户升级后体感突变（151 号 P2-3 既定）。
- */
-export function readStoredThemeMode(storage: Pick<ThemeStorageLike, "getItem"> | null | undefined): ThemeMode | null {
-  const stored = storage?.getItem(THEME_STORAGE_KEY);
-  return stored === "light" || stored === "dark" || stored === "auto" ? stored : null;
-}
-
-export interface ResolveThemeInput {
-  readonly mode: ThemeMode | null;
-  readonly systemPrefersDark: boolean;
-  readonly hour: number;
-}
-
-/** 偏好 → 生效主题（纯函数）：auto 跟随系统；未选择按时段。 */
-export function resolveEffectiveTheme(input: ResolveThemeInput): Theme {
-  switch (input.mode) {
-    case "light":
-      return "light";
-    case "dark":
-      return "dark";
-    case "auto":
-      return input.systemPrefersDark ? "dark" : "light";
-    default:
-      return getTimeBasedThemeForHour(input.hour);
-  }
-}
-
-/**
  * 顶栏主题按钮的三态循环：light → dark → auto → light。
  * 从未选择（null）时首击按当前生效主题取反，保持经典开关体感。
  */
-export function cycleThemeMode(mode: ThemeMode | null, current: Theme): ThemeMode {
+export function cycleThemeMode(mode: ThemeMode | null, current: "light" | "dark"): ThemeMode {
   if (mode === null) return current === "light" ? "dark" : "light";
   return mode === "light" ? "dark" : mode === "dark" ? "auto" : "light";
 }

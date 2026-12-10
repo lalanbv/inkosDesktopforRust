@@ -13,6 +13,8 @@ pub mod projects;
 pub mod secrets;
 // R69：壳侧导航/新窗口/下载三类处理器+窗口代码创建收敛（真壳验收随 R59a）。
 pub mod shell_nav;
+// 1824 号：窗口「底板色」——建窗初始背景 + 页面上报生效底色的落点。
+pub mod shell_backdrop;
 pub mod supervisor;
 pub mod updater;
 pub mod util;
