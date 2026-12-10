@@ -1,10 +1,10 @@
 # 第三方许可证清单（THIRD PARTY LICENSES）
 
-> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-07T13:52:55.785Z（cargo-about 0.9.3）。
+> 由 `scripts/generate-licenses.mjs` 生成于 2026-12-10T02:55:28.932Z（cargo-about 0.9.3）。
 > 依赖树变更后必须重生成——发版脚本断言本清单指纹头与 Cargo.lock / pnpm-lock.yaml 内容（sha256）一致。
-<!-- inkos:licenses-fingerprint cargo-lock=2d8e00336020cad5a828b0398194ae39ffbd10e258139a140b45c880aa36f64e pnpm-lock=2935e6db6080ec7a0fd22793e92d25304f28ed392af6eb12e9ae28b1adc33a77 -->
+<!-- inkos:licenses-fingerprint cargo-lock=2d8e00336020cad5a828b0398194ae39ffbd10e258139a140b45c880aa36f64e pnpm-lock=00f26e16e531944fc50a8ca9700572148d749dea6643e6d32224ae27a78a8037 -->
 
-## npm 依赖（1061 包）
+## npm 依赖（950 包）
 
 | 包 | 版本 | 许可证 |
 | --- | --- | --- |
@@ -14,63 +14,28 @@
 | @alcalzone/ansi-tokenize | 0.3.0 | MIT |
 | @antfu/install-pkg | 1.1.0 | MIT |
 | @anthropic-ai/sdk | 0.129.0 | MIT |
-| @anthropic-ai/sdk | 0.91.1 | MIT |
 | @asamuzakjp/css-color | 7.2.0 | MIT |
 | @asamuzakjp/dom-selector | 10.0.8 | MIT |
-| @aws-crypto/crc32 | 5.2.0 | Apache-2.0 |
-| @aws-crypto/sha256-browser | 5.2.0 | Apache-2.0 |
-| @aws-crypto/sha256-js | 5.2.0 | Apache-2.0 |
-| @aws-crypto/supports-web-crypto | 5.2.0 | Apache-2.0 |
-| @aws-crypto/util | 5.2.0 | Apache-2.0 |
-| @aws-sdk/client-bedrock-runtime | 3.1030.0 | Apache-2.0 |
 | @aws-sdk/client-bedrock-runtime | 3.1127.0 | Apache-2.0 |
-| @aws-sdk/core | 3.973.27 | Apache-2.0 |
 | @aws-sdk/core | 3.981.2 | Apache-2.0 |
-| @aws-sdk/credential-provider-env | 3.972.25 | Apache-2.0 |
 | @aws-sdk/credential-provider-env | 3.972.86 | Apache-2.0 |
-| @aws-sdk/credential-provider-http | 3.972.27 | Apache-2.0 |
 | @aws-sdk/credential-provider-http | 3.972.89 | Apache-2.0 |
-| @aws-sdk/credential-provider-ini | 3.972.29 | Apache-2.0 |
 | @aws-sdk/credential-provider-ini | 3.973.33 | Apache-2.0 |
-| @aws-sdk/credential-provider-login | 3.972.29 | Apache-2.0 |
 | @aws-sdk/credential-provider-login | 3.972.94 | Apache-2.0 |
 | @aws-sdk/credential-provider-node | 3.972.100 | Apache-2.0 |
-| @aws-sdk/credential-provider-node | 3.972.30 | Apache-2.0 |
 | @aws-sdk/credential-provider-node | 3.972.82 | Apache-2.0 |
-| @aws-sdk/credential-provider-process | 3.972.25 | Apache-2.0 |
 | @aws-sdk/credential-provider-process | 3.972.86 | Apache-2.0 |
-| @aws-sdk/credential-provider-sso | 3.972.29 | Apache-2.0 |
 | @aws-sdk/credential-provider-sso | 3.973.30 | Apache-2.0 |
-| @aws-sdk/credential-provider-web-identity | 3.972.29 | Apache-2.0 |
 | @aws-sdk/credential-provider-web-identity | 3.972.92 | Apache-2.0 |
-| @aws-sdk/eventstream-handler-node | 3.972.13 | Apache-2.0 |
 | @aws-sdk/eventstream-handler-node | 3.972.43 | Apache-2.0 |
 | @aws-sdk/middleware-eventstream | 3.972.39 | Apache-2.0 |
-| @aws-sdk/middleware-eventstream | 3.972.9 | Apache-2.0 |
-| @aws-sdk/middleware-host-header | 3.972.9 | Apache-2.0 |
-| @aws-sdk/middleware-logger | 3.972.9 | Apache-2.0 |
-| @aws-sdk/middleware-recursion-detection | 3.972.10 | Apache-2.0 |
-| @aws-sdk/middleware-user-agent | 3.972.29 | Apache-2.0 |
-| @aws-sdk/middleware-websocket | 3.972.15 | Apache-2.0 |
 | @aws-sdk/middleware-websocket | 3.972.68 | Apache-2.0 |
-| @aws-sdk/nested-clients | 3.996.19 | Apache-2.0 |
 | @aws-sdk/nested-clients | 3.998.5 | Apache-2.0 |
-| @aws-sdk/region-config-resolver | 3.972.11 | Apache-2.0 |
 | @aws-sdk/signature-v4-multi-region | 3.996.52 | Apache-2.0 |
-| @aws-sdk/token-providers | 3.1026.0 | Apache-2.0 |
-| @aws-sdk/token-providers | 3.1030.0 | Apache-2.0 |
 | @aws-sdk/token-providers | 3.1127.0 | Apache-2.0 |
 | @aws-sdk/token-providers | 3.1177.0 | Apache-2.0 |
-| @aws-sdk/types | 3.973.7 | Apache-2.0 |
 | @aws-sdk/types | 3.975.1 | Apache-2.0 |
-| @aws-sdk/util-endpoints | 3.996.6 | Apache-2.0 |
-| @aws-sdk/util-format-url | 3.972.9 | Apache-2.0 |
-| @aws-sdk/util-locate-window | 3.965.5 | Apache-2.0 |
-| @aws-sdk/util-user-agent-browser | 3.972.9 | Apache-2.0 |
-| @aws-sdk/util-user-agent-node | 3.973.15 | Apache-2.0 |
-| @aws-sdk/xml-builder | 3.972.17 | Apache-2.0 |
 | @aws-sdk/xml-builder | 3.972.43 | Apache-2.0 |
-| @aws/lambda-invoke-store | 0.2.4 | Apache-2.0 |
 | @aws/lambda-invoke-store | 0.3.0 | Apache-2.0 |
 | @babel/code-frame | 7.29.0 | MIT |
 | @babel/code-frame | 7.29.17 | MIT |
@@ -130,13 +95,9 @@
 | @csstools/css-syntax-patches-for-csstree | 1.1.17 | MIT-0 |
 | @csstools/css-tokenizer | 4.0.3 | MIT |
 | @dotenvx/dotenvx | 1.61.0 | BSD-3-Clause |
-| @earendil-works/pi-agent-core | 1.6.0 | MIT |
 | @earendil-works/pi-agent-core | 1.8.0 | MIT |
-| @earendil-works/pi-ai | 1.6.0 | MIT |
 | @earendil-works/pi-ai | 1.8.0 | MIT |
-| @earendil-works/pi-schema | 1.6.0 | MIT |
 | @earendil-works/pi-schema | 1.8.0 | MIT |
-| @earendil-works/pi-telemetry | 1.6.0 | MIT |
 | @earendil-works/pi-telemetry | 1.8.0 | MIT |
 | @ecies/ciphers | 0.2.6 | MIT |
 | @esbuild/darwin-arm64 | 0.28.2 | MIT |
@@ -146,8 +107,6 @@
 | @floating-ui/react-dom | 2.1.9 | MIT |
 | @floating-ui/utils | 0.2.12 | MIT |
 | @fontsource-variable/geist | 5.3.0 | OFL-1.1 |
-| @google/genai | 1.50.0 | Apache-2.0 |
-| @google/genai | 2.32.0 | Apache-2.0 |
 | @google/genai | 3.6.1 | Apache-2.0 |
 | @hono/node-server | 1.19.19 | MIT |
 | @iconify/types | 2.0.0 | MIT |
@@ -167,17 +126,13 @@
 | @jridgewell/sourcemap-codec | 1.5.5 | MIT |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT |
 | @jridgewell/trace-mapping | 0.3.31 | MIT |
-| @mariozechner/pi-agent-core | 0.73.1 | MIT |
-| @mariozechner/pi-ai | 0.73.1 | MIT |
 | @mermaid-js/parser | 1.2.1 | MIT |
-| @mistralai/mistralai | 2.7.0 | Apache-2.0 |
 | @modelcontextprotocol/core | 2.4.0 | Apache-2.0 |
 | @modelcontextprotocol/server | 2.4.0 | Apache-2.0 |
 | @mswjs/interceptors | 0.41.3 | MIT |
 | @noble/ciphers | 1.3.0 | MIT |
 | @noble/curves | 1.9.7 | MIT |
 | @noble/hashes | 1.8.0 | MIT |
-| @nodable/entities | 3.1.0 | MIT |
 | @nodelib/fs.scandir | 2.1.5 | MIT |
 | @nodelib/fs.stat | 2.0.5 | MIT |
 | @nodelib/fs.walk | 1.2.8 | MIT |
@@ -185,7 +140,6 @@
 | @open-draft/logger | 0.3.0 | MIT |
 | @open-draft/until | 2.1.0 | MIT |
 | @opentelemetry/api | 1.9.0 | Apache-2.0 |
-| @opentelemetry/semantic-conventions | 1.45.0 | Apache-2.0 |
 | @playwright/test | 1.65.2 | Apache-2.0 |
 | @protobufjs/aspromise | 1.1.2 | BSD-3-Clause |
 | @protobufjs/base64 | 1.1.2 | BSD-3-Clause |
@@ -240,60 +194,13 @@
 | @shikijs/vscode-textmate | 10.1.0 | MIT |
 | @sindresorhus/is | 4.6.0 | MIT |
 | @sindresorhus/merge-streams | 4.0.0 | MIT |
-| @smithy/config-resolver | 4.4.15 | Apache-2.0 |
-| @smithy/core | 3.23.14 | Apache-2.0 |
 | @smithy/core | 3.41.1 | Apache-2.0 |
-| @smithy/credential-provider-imds | 4.2.13 | Apache-2.0 |
 | @smithy/credential-provider-imds | 4.5.2 | Apache-2.0 |
-| @smithy/eventstream-codec | 4.2.13 | Apache-2.0 |
-| @smithy/eventstream-serde-browser | 4.2.13 | Apache-2.0 |
-| @smithy/eventstream-serde-config-resolver | 4.3.13 | Apache-2.0 |
-| @smithy/eventstream-serde-node | 4.2.13 | Apache-2.0 |
-| @smithy/eventstream-serde-universal | 4.2.13 | Apache-2.0 |
-| @smithy/fetch-http-handler | 5.3.16 | Apache-2.0 |
 | @smithy/fetch-http-handler | 5.8.1 | Apache-2.0 |
-| @smithy/hash-node | 4.2.13 | Apache-2.0 |
-| @smithy/invalid-dependency | 4.2.13 | Apache-2.0 |
-| @smithy/is-array-buffer | 2.2.0 | Apache-2.0 |
-| @smithy/is-array-buffer | 4.2.2 | Apache-2.0 |
-| @smithy/middleware-content-length | 4.2.13 | Apache-2.0 |
-| @smithy/middleware-endpoint | 4.4.29 | Apache-2.0 |
-| @smithy/middleware-retry | 4.5.1 | Apache-2.0 |
-| @smithy/middleware-serde | 4.2.17 | Apache-2.0 |
-| @smithy/middleware-stack | 4.2.13 | Apache-2.0 |
-| @smithy/node-config-provider | 4.3.13 | Apache-2.0 |
 | @smithy/node-http-handler | 4.12.1 | Apache-2.0 |
 | @smithy/node-http-handler | 4.14.2 | Apache-2.0 |
-| @smithy/node-http-handler | 4.5.2 | Apache-2.0 |
-| @smithy/property-provider | 4.2.13 | Apache-2.0 |
-| @smithy/protocol-http | 5.3.13 | Apache-2.0 |
-| @smithy/querystring-builder | 4.2.13 | Apache-2.0 |
-| @smithy/querystring-parser | 4.2.13 | Apache-2.0 |
-| @smithy/service-error-classification | 4.2.13 | Apache-2.0 |
-| @smithy/shared-ini-file-loader | 4.4.8 | Apache-2.0 |
-| @smithy/signature-v4 | 5.3.13 | Apache-2.0 |
 | @smithy/signature-v4 | 5.7.5 | Apache-2.0 |
-| @smithy/smithy-client | 4.12.9 | Apache-2.0 |
-| @smithy/types | 4.14.0 | Apache-2.0 |
 | @smithy/types | 4.20.0 | Apache-2.0 |
-| @smithy/url-parser | 4.2.13 | Apache-2.0 |
-| @smithy/util-base64 | 4.3.2 | Apache-2.0 |
-| @smithy/util-body-length-browser | 4.2.2 | Apache-2.0 |
-| @smithy/util-body-length-node | 4.2.3 | Apache-2.0 |
-| @smithy/util-buffer-from | 2.2.0 | Apache-2.0 |
-| @smithy/util-buffer-from | 4.2.2 | Apache-2.0 |
-| @smithy/util-config-provider | 4.2.2 | Apache-2.0 |
-| @smithy/util-defaults-mode-browser | 4.3.45 | Apache-2.0 |
-| @smithy/util-defaults-mode-node | 4.2.50 | Apache-2.0 |
-| @smithy/util-endpoints | 3.4.0 | Apache-2.0 |
-| @smithy/util-hex-encoding | 4.2.2 | Apache-2.0 |
-| @smithy/util-middleware | 4.2.13 | Apache-2.0 |
-| @smithy/util-retry | 4.3.1 | Apache-2.0 |
-| @smithy/util-stream | 4.5.22 | Apache-2.0 |
-| @smithy/util-uri-escape | 4.2.2 | Apache-2.0 |
-| @smithy/util-utf8 | 2.3.0 | Apache-2.0 |
-| @smithy/util-utf8 | 4.2.2 | Apache-2.0 |
-| @smithy/uuid | 1.1.2 | Apache-2.0 |
 | @stablelib/base64 | 1.0.1 | MIT |
 | @stablelib/binary | 1.0.1 | MIT |
 | @stablelib/ed25519 | 1.0.3 | MIT |
@@ -315,7 +222,6 @@
 | @testing-library/dom | 10.4.2 | MIT |
 | @testing-library/react | 16.3.3 | MIT |
 | @testing-library/user-event | 14.6.14 | MIT |
-| @tootallnate/quickjs-emscripten | 0.23.0 | MIT |
 | @ts-morph/common | 0.29.1 | MIT |
 | @types/aria-query | 5.0.4 | MIT |
 | @types/babel__core | 7.20.5 | MIT |
@@ -397,12 +303,10 @@
 | ansi-styles | 5.2.0 | MIT |
 | ansi-styles | 6.2.3 | MIT |
 | any-promise | 1.3.0 | MIT |
-| anynum | 1.0.1 | MIT |
 | argparse | 2.0.1 | Python-2.0 |
 | aria-hidden | 1.2.6 | MIT |
 | aria-query | 5.3.0 | Apache-2.0 |
 | assertion-error | 2.0.1 | MIT |
-| ast-types | 0.13.4 | MIT |
 | ast-types | 0.16.1 | MIT |
 | async | 3.2.6 | MIT |
 | auto-bind | 5.0.1 | MIT |
@@ -413,10 +317,10 @@
 | balanced-match | 4.0.4 | MIT |
 | base64-js | 1.5.1 | MIT |
 | baseline-browser-mapping | 2.11.41 | Apache-2.0 |
-| basic-ftp | 6.2.6 | MIT |
 | bidi-js | 1.1.0 | MIT |
 | bignumber.js | 9.3.1 | MIT |
 | boolbase | 1.0.0 | ISC |
+| boolbase | 2.0.0 | ISC |
 | bowser | 2.14.1 | MIT |
 | brace-expansion | 2.1.8 | MIT |
 | brace-expansion | 5.1.2 | MIT |
@@ -471,9 +375,11 @@
 | cose-base | 2.2.0 | MIT |
 | cross-spawn | 7.1.2 | MIT |
 | css-select | 4.3.0 | BSD-2-Clause |
+| css-select | 7.0.0 | BSD-2-Clause |
 | css-tree | 1.1.3 | MIT |
 | css-tree | 3.2.1 | MIT |
 | css-what | 6.2.2 | BSD-2-Clause |
+| css-what | 8.1.0 | BSD-2-Clause |
 | csstype | 3.2.3 | MIT |
 | cytoscape | 3.35.0 | MIT |
 | cytoscape-cose-bilkent | 4.1.0 | MIT |
@@ -516,7 +422,6 @@
 | d3-zoom | 3.0.0 | ISC |
 | dagre-d3-es | 7.0.14 | MIT |
 | data-uri-to-buffer | 4.0.1 | MIT |
-| data-uri-to-buffer | 6.0.2 | MIT |
 | data-urls | 8.0.0 | MIT |
 | dayjs | 1.11.23 | MIT |
 | debug | 4.4.3 | MIT |
@@ -527,7 +432,6 @@
 | default-browser | 5.5.1 | MIT |
 | default-browser-id | 5.0.1 | MIT |
 | define-lazy-prop | 3.0.0 | MIT |
-| degenerator | 5.0.1 | MIT |
 | delaunator | 5.1.0 | ISC |
 | dequal | 2.0.3 | MIT |
 | detect-libc | 2.1.2 | Apache-2.0 |
@@ -537,10 +441,14 @@
 | diff | 8.0.4 | BSD-3-Clause |
 | dom-accessibility-api | 0.5.16 | MIT |
 | dom-serializer | 1.4.1 | MIT |
+| dom-serializer | 3.2.0 | MIT |
 | domelementtype | 2.3.0 | BSD-2-Clause |
+| domelementtype | 3.0.0 | BSD-2-Clause |
 | domhandler | 4.3.1 | BSD-2-Clause |
+| domhandler | 6.0.1 | BSD-2-Clause |
 | dompurify | 3.5.1 | (MPL-2.0 OR Apache-2.0) |
 | domutils | 2.8.0 | BSD-2-Clause |
+| domutils | 4.1.2 | BSD-2-Clause |
 | dot-prop | 6.0.1 | MIT |
 | dotenv | 16.6.1 | BSD-2-Clause |
 | dotenv | 17.4.2 | BSD-2-Clause |
@@ -567,13 +475,10 @@
 | escalade | 3.2.0 | MIT |
 | escape-string-regexp | 2.0.0 | MIT |
 | escape-string-regexp | 5.0.0 | MIT |
-| escodegen | 2.1.0 | BSD-2-Clause |
 | esniff | 2.0.1 | ISC |
 | esprima | 4.0.1 | BSD-2-Clause |
-| estraverse | 5.3.0 | BSD-2-Clause |
 | estree-util-is-identifier-name | 3.0.0 | MIT |
 | estree-walker | 3.0.3 | MIT |
-| esutils | 2.0.3 | BSD-2-Clause |
 | event-emitter | 0.3.7 | ISC |
 | event-target-shim | 5.0.1 | MIT |
 | eventsource-parser | 3.1.1 | MIT |
@@ -585,8 +490,6 @@
 | fast-check | 4.11.0 | MIT |
 | fast-glob | 3.3.3 | MIT |
 | fast-sha256 | 1.3.0 | Unlicense |
-| fast-xml-builder | 1.3.2 | MIT |
-| fast-xml-parser | 5.12.1 | MIT |
 | fastdom | 1.0.12 | MIT |
 | fastq | 1.20.1 | ISC |
 | fdir | 6.5.0 | MIT |
@@ -609,7 +512,6 @@
 | get-own-enumerable-keys | 1.0.0 | MIT |
 | get-stream | 6.0.1 | MIT |
 | get-stream | 9.0.1 | MIT |
-| get-uri | 6.0.5 | MIT |
 | glob-parent | 5.1.2 | ISC |
 | google-auth-library | 10.6.2 | Apache-2.0 |
 | google-logging-utils | 1.1.3 | Apache-2.0 |
@@ -639,7 +541,6 @@
 | html-url-attributes | 3.0.1 | MIT |
 | html-void-elements | 3.0.0 | MIT |
 | htmlparser2 | 7.2.0 | MIT |
-| http-proxy-agent | 7.0.2 | MIT |
 | http-proxy-agent | 9.1.0 | MIT |
 | https-proxy-agent | 7.0.6 | MIT |
 | https-proxy-agent | 9.1.0 | MIT |
@@ -682,7 +583,6 @@
 | is-stream | 4.0.1 | MIT |
 | is-unicode-supported | 1.3.0 | MIT |
 | is-unicode-supported | 2.1.0 | MIT |
-| is-unsafe | 2.0.3 | MIT |
 | is-wsl | 3.1.1 | MIT |
 | isarray | 1.0.0 | MIT |
 | isexe | 2.0.0 | ISC |
@@ -719,7 +619,6 @@
 | longest-streak | 3.1.0 | MIT |
 | lru-cache | 11.5.4 | BlueOak-1.0.0 |
 | lru-cache | 5.1.1 | ISC |
-| lru-cache | 7.18.3 | ISC |
 | lucide-react | 0.577.0 | ISC |
 | lz-string | 1.5.0 | MIT |
 | magic-string | 1.4.5 | MIT |
@@ -804,7 +703,6 @@
 | mz | 2.7.0 | MIT |
 | nanoid | 3.3.20 | MIT |
 | nanoid | 5.1.16 | MIT |
-| netmask | 2.1.1 | MIT |
 | next-tick | 1.1.0 | ISC |
 | node-domexception | 1.0.0 | MIT |
 | node-emoji | 2.2.0 | MIT |
@@ -814,6 +712,7 @@
 | npm-run-path | 4.0.1 | MIT |
 | npm-run-path | 6.0.0 | MIT |
 | nth-check | 2.1.1 | BSD-2-Clause |
+| nth-check | 3.0.1 | BSD-2-Clause |
 | object-assign | 4.1.1 | MIT |
 | object-treeify | 1.1.33 | MIT |
 | obug | 3.0.0 | MIT |
@@ -824,14 +723,11 @@
 | oniguruma-to-es | 4.3.5 | MIT |
 | oniguruma-to-es | 4.3.6 | MIT |
 | open | 11.0.4 | MIT |
-| openai | 6.26.0 | Apache-2.0 |
 | openai | 7.59.0 | Apache-2.0 |
 | ora | 8.2.0 | MIT |
 | outvariant | 1.4.3 | MIT |
 | ow | 0.28.2 | MIT |
 | p-retry | 4.6.2 | MIT |
-| pac-proxy-agent | 7.2.0 | MIT |
-| pac-resolver | 7.0.1 | MIT |
 | package-manager-detector | 1.6.0 | MIT |
 | pagedjs | 0.4.3 | MIT |
 | pako | 1.0.11 | (MIT AND Zlib) |
@@ -846,7 +742,6 @@
 | patch-console | 2.0.0 | MIT |
 | path-browserify | 1.0.1 | MIT |
 | path-data-parser | 0.1.0 | MIT |
-| path-expression-matcher | 1.6.2 | MIT |
 | path-key | 3.1.1 | MIT |
 | path-key | 4.0.0 | MIT |
 | path-to-regexp | 6.3.0 | MIT |
@@ -869,9 +764,7 @@
 | prompts | 2.4.2 | MIT |
 | property-information | 7.1.0 | MIT |
 | protobufjs | 7.6.6 | BSD-3-Clause |
-| proxy-agent | 6.5.0 | MIT |
 | proxy-agent-negotiate | 1.1.0 | MIT |
-| proxy-from-env | 1.1.0 | MIT |
 | punycode | 2.3.1 | MIT |
 | pure-rand | 8.4.2 | MIT |
 | queue-microtask | 1.2.3 | MIT |
@@ -937,8 +830,6 @@
 | slugify | 1.6.8 | MIT |
 | smart-buffer | 4.2.0 | MIT |
 | socks | 2.8.11 | MIT |
-| socks | 2.8.7 | MIT |
-| socks-proxy-agent | 8.0.5 | MIT |
 | source-map | 0.6.1 | BSD-3-Clause |
 | source-map-js | 1.3.0 | BSD-3-Clause |
 | space-separated-tokens | 2.0.2 | MIT |
@@ -961,7 +852,6 @@
 | strip-bom | 3.0.0 | MIT |
 | strip-final-newline | 2.0.0 | MIT |
 | strip-final-newline | 4.0.0 | MIT |
-| strnum | 2.5.1 | MIT |
 | style-to-object | 2.0.2 | MIT |
 | stylis | 4.3.6 | MIT |
 | supports-color | 7.2.0 | MIT |
@@ -1051,7 +941,6 @@
 | ws | 8.23.1 | MIT |
 | wsl-utils | 1.0.1 | MIT |
 | xml-name-validator | 5.0.0 | Apache-2.0 |
-| xml-naming | 0.3.1 | MIT |
 | xmlchars | 2.2.0 | MIT |
 | y18n | 5.0.8 | ISC |
 | yallist | 3.1.1 | ISC |
