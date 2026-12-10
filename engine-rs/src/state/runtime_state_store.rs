@@ -204,6 +204,7 @@ pub async fn load_runtime_state_snapshot_at_chapter(
                 valid_until_chapter: f.valid_until_chapter.map(|v| v.max(0) as u32),
                 source_chapter: f.source_chapter.max(0) as u32,
                 source_fingerprint: None,
+                declared_by: f.declared_by.clone(),
             })
             .collect();
     let rows = crate::utils::story_markdown::parse_chapter_summaries_markdown(&summaries_md)
@@ -499,6 +500,7 @@ mod tests {
                 valid_until_chapter: Some(3),
                 source_chapter: 1,
                 source_fingerprint: None,
+                declared_by: None,
             },
             crate::models::runtime_state::CurrentStateFact {
                 subject: "protagonist".into(),
@@ -508,6 +510,7 @@ mod tests {
                 valid_until_chapter: None,
                 source_chapter: 4,
                 source_fingerprint: None,
+                declared_by: None,
             },
         ];
         save_runtime_state_snapshot(&store, "book", &snap)

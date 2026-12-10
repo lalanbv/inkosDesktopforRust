@@ -375,6 +375,7 @@ fn write_character_facts(db: &MemoryDb, chars: &[film::Character], rev: i64) {
                 valid_from_chapter: rev,
                 valid_until_chapter: None,
                 source_chapter: rev,
+                declared_by: None,
             });
         }
         if let Some(vp) = &c.voice_profile {
@@ -392,6 +393,7 @@ fn write_character_facts(db: &MemoryDb, chars: &[film::Character], rev: i64) {
                     valid_from_chapter: rev,
                     valid_until_chapter: None,
                     source_chapter: rev,
+                    declared_by: None,
                 });
             }
         }

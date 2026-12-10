@@ -216,7 +216,12 @@ export function parseCurrentStateFacts(
     // 列布局按表头第 5 列判定：六列=失效章节在 index 4、来源章节在 index 5；
     // 五列（上游 7e60e13f 原形态）无失效章列——index 4 是来源章节，失配的
     // 布局会把来源章误读成失效章（golden SPO5 向量当场咬出过）。
+    // R122 批一/1837 号：第 7 列「标记」——author 行带 declaredBy（md 重建
+    // 面保真：作者声明不因 JSON 损坏重建而回落结算事实）。
     const hasUntilColumn = isSpoValidUntilHeader(tableRows[spoHeaderIndex]?.[4] ?? "");
+    const hasMarkerColumn = (tableRows[spoHeaderIndex] ?? []).some(
+      (cell) => cell.trim() === "标记" || cell.trim() === "Marker",
+    );
 
     return tableRows
       .slice(spoHeaderIndex + 1)
@@ -229,6 +234,10 @@ export function parseCurrentStateFacts(
         const validFromChapter = parseInteger(row[3]) || stateChapter;
         const validUntilChapter = hasUntilColumn ? (parseInteger(row[4]) || null) : null;
         const sourceCell = parseInteger(row[hasUntilColumn ? 5 : 4]);
+        const declaredBy = hasMarkerColumn
+          && (row[hasUntilColumn ? 6 : 5] ?? "").trim().toLowerCase() === "author"
+          ? "author"
+          : undefined;
 
         return [{
           subject,
@@ -237,6 +246,7 @@ export function parseCurrentStateFacts(
           validFromChapter,
           validUntilChapter,
           sourceChapter: sourceCell || validFromChapter,
+          ...(declaredBy === undefined ? {} : { declaredBy }),
         }];
       });
   }

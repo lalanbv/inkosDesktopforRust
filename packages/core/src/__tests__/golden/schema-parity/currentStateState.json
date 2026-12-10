@@ -12,6 +12,13 @@
       "CurrentStateFact": {
         "description": "当前状态事实（SPO 三元组 + 章节有效性）。",
         "properties": {
+          "declaredBy": {
+            "description": "R122 批一/1837 号：作者声明来源标记——值域先只有「author」；缺省=\n结算事实。同主谓同章并存时作者声明优先（投影去重，state/projections）。",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "object": {
             "type": "string"
           },

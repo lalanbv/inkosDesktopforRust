@@ -30,6 +30,8 @@ fn fact_from_tuple(v: &Value) -> CurrentStateFact {
         valid_until_chapter: row[4].as_u64().map(|n| n as u32),
         source_chapter: row[3].as_u64().expect("validFrom") as u32,
         source_fingerprint: None,
+        // golden 向量不带作者声明（declaredBy 与该表正交）。
+        declared_by: None,
     }
 }
 

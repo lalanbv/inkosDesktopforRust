@@ -560,6 +560,16 @@ fn books_domain_router(
             "/api/v1/books/{id}/backup-restore",
             post(book_backup_routes::backup_restore).with_state(books.clone()),
         )
+        // R122 批一/1837 号：作者声明的时序事实（与 TS /books/:id/state/facts
+        // 与 /books/:id/state/declare 同契约）。
+        .route(
+            "/api/v1/books/{id}/state/facts",
+            get(books_state_routes::state_facts).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/state/declare",
+            post(books_state_routes::state_declare).with_state(books.clone()),
+        )
         .route(
             "/api/v1/backup/import",
             post(backup_routes::import)

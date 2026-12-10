@@ -110,9 +110,26 @@ export const CurrentStateFactSchema = z.object({
   // R104 批二/1807 号：精确档来源指纹——写入（结算应用）当时来源章正文的
   // contentFingerprint（sha256 前 16 hex）。存量行无此键=落回启发档。
   sourceFingerprint: z.string().min(1).optional(),
+  // R122 批一/1837 号：作者声明来源标记——值域先只有「作者」；缺省=结算
+  // 事实。同主谓同章并存时作者声明优先（投影去重，state-projections）。
+  declaredBy: z.enum(["author"]).optional(),
 }).strict();
 
 export type CurrentStateFact = z.infer<typeof CurrentStateFactSchema>;
+
+/** R122 批一：作者声明的动作闭集（与结算共用同一条事实运算路径）。 */
+export const AUTHOR_FACT_ACTIONS = ["declare", "replace", "expire"] as const;
+export type AuthorFactAction = (typeof AUTHOR_FACT_ACTIONS)[number];
+
+export const AuthorFactDeclarationSchema = z.object({
+  subject: z.string().min(1),
+  predicate: z.string().min(1),
+  object: z.string().min(1),
+  action: z.enum(AUTHOR_FACT_ACTIONS),
+  effectiveChapter: z.number().int().min(1),
+}).strict();
+
+export type AuthorFactDeclaration = z.infer<typeof AuthorFactDeclarationSchema>;
 
 /**
  * 事实在 `chapter` 是否有效：未失效或失效章等于当前章仍有效（`>=`）。
@@ -144,6 +161,101 @@ export function factsAt(
   return facts.filter(
     (fact) => fact.validFromChapter <= chapter && isFactActiveAt(fact, chapter),
   );
+}
+
+/**
+ * R122 批一/1837 号：作者声明三动作（增补/替换/失效）——与结算
+ * （state-reducer `applyFactOps`）共用同一条事实运算路径的事实语义：
+ * 失效写 `validUntilChapter`、新增关断同主谓的开放事实，排序约定一致。
+ *
+ * - `declare`（增补）：新事实自 `effectiveChapter` 起生效，带
+ *   `declaredBy:"author"`；允许未来章（第 10 章声明第 20 章起的事实，写
+ *   第 10 章时经 `factsAt` 的生效门自然不可见）。
+ * - `replace`（替换）：同主谓的**开放**事实（`validUntilChapter === null`）
+ *   一律关断到 `effectiveChapter - 1`，新事实自 `effectiveChapter` 起——
+ *   「到某章为止」以关断章的前一章为末次有效章（与结算 expire 的
+ *   `chapter - 1` 同语义）。
+ * - `expire`（失效）：同主谓的开放事实一律失效于 `effectiveChapter`
+ *   （含当日仍有效，`isFactActiveAt` 的 `>=` 语义——作者声明「到第 N 章
+ *   为止」即第 N 章仍成立、N+1 起不成立）。
+ *
+ * `sourceChapter` 记声明发生的当前章（`state.chapter`），非生效章。
+ * 纯函数：不改传入数组，返回新 `CurrentStateState`。
+ */
+export function applyAuthorFactDeclaration(
+  state: CurrentStateState,
+  declaration: AuthorFactDeclaration,
+): CurrentStateState {
+  const subject = declaration.subject.trim();
+  const predicate = declaration.predicate.trim();
+  const object = declaration.object.trim();
+  const effectiveChapter = declaration.effectiveChapter;
+  const nextFacts = state.facts.map((fact) => ({ ...fact }));
+  const isOpenSameSubjectPredicate = (fact: CurrentStateFact): boolean =>
+    fact.subject === subject
+    && fact.predicate === predicate
+    && fact.validUntilChapter === null;
+
+  if (declaration.action === "expire") {
+    for (const fact of nextFacts) {
+      if (isOpenSameSubjectPredicate(fact)) fact.validUntilChapter = effectiveChapter;
+    }
+  } else {
+    // declare / replace：关断同主谓开放事实到生效章的前一章，再追加作者事实。
+    if (declaration.action === "replace") {
+      for (const fact of nextFacts) {
+        if (isOpenSameSubjectPredicate(fact)) {
+          fact.validUntilChapter = Math.max(0, effectiveChapter - 1);
+        }
+      }
+    }
+    nextFacts.push({
+      subject,
+      predicate,
+      object,
+      validFromChapter: effectiveChapter,
+      validUntilChapter: null,
+      sourceChapter: state.chapter,
+      declaredBy: "author",
+    });
+  }
+
+  return {
+    chapter: state.chapter,
+    facts: nextFacts.sort((left, right) => (
+      left.predicate.localeCompare(right.predicate)
+      || left.object.localeCompare(right.object)
+    )),
+  };
+}
+
+/**
+ * R122 批一/1837 号：作者声明优先——同一主谓在 `chapter` 章并存活跃的作者
+ * 声明与模型推断时，只保留作者声明的最新一条（模型推断被压制）。非活跃
+ * 事实与无作者声明的组不受影响。消费点：`renderCurrentStateProjection`
+ * （真相 md 与 LLM 上下文装配共用）与状态读取面。
+ */
+export function authorPrecedenceFacts(
+  facts: readonly CurrentStateFact[],
+  chapter: number,
+): CurrentStateFact[] {
+  const active = facts.filter((fact) => isFactActiveAt(fact, chapter));
+  const groups = new Map<string, CurrentStateFact[]>();
+  for (const fact of active) {
+    const key = `${fact.subject}\u0000${fact.predicate}`;
+    const bucket = groups.get(key);
+    if (bucket === undefined) groups.set(key, [fact]);
+    else bucket.push(fact);
+  }
+  const suppressed = new Set<CurrentStateFact>();
+  for (const bucket of groups.values()) {
+    const authorFacts = bucket.filter((fact) => fact.declaredBy === "author");
+    if (authorFacts.length === 0) continue;
+    for (const fact of bucket) {
+      if (fact.declaredBy !== "author") suppressed.add(fact);
+    }
+  }
+  return active.filter((fact) => !suppressed.has(fact));
 }
 
 export const CurrentStateStateSchema = z.object({

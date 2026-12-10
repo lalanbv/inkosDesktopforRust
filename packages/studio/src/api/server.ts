@@ -312,6 +312,12 @@ import {
   writeDailyDbSnapshots,
 } from "./backup-snapshot.js";
 import { createBookBackup, listBookBackups, restoreBookBackup } from "./book-backup.js";
+import {
+  applyAuthorFactDeclaration,
+  AUTHOR_FACT_ACTIONS,
+  loadRuntimeStateSnapshot,
+  saveRuntimeStateSnapshot,
+} from "@actalk/inkos-core";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSafeBookId } from "./safety.js";
 import { analyzeStyleFingerprint } from "./style-fingerprint.js";
@@ -8897,6 +8903,102 @@ function yamlScalar(value: unknown): string {
       ...runtimeFiles,
     ];
   }
+
+  // ── R122 批一/1837 号：作者声明的时序事实（三动作与结算共用事实运算路径）──
+  // GET  /api/v1/books/:id/state/facts  事实清单（含 declaredBy 标记；UI 事实表消费）
+  // POST /api/v1/books/:id/state/declare
+  //      {subject,predicate,object,action:declare|replace|expire,effectiveChapter,revision}
+  //      revision=客户端所见 state.chapter（乐观并发）；不一致 409 STATE_REVISION_CONFLICT。
+  app.get("/api/v1/books/:id/state/facts", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const snapshot = await loadRuntimeStateSnapshot(state.bookDir(id));
+      return c.json({
+        ok: true,
+        chapter: snapshot.currentState.chapter,
+        facts: snapshot.currentState.facts,
+      });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
+    }
+  });
+
+  app.post("/api/v1/books/:id/state/declare", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req
+      .json<{
+        subject?: unknown;
+        predicate?: unknown;
+        object?: unknown;
+        action?: unknown;
+        effectiveChapter?: unknown;
+        revision?: unknown;
+      }>()
+      .catch(
+        () =>
+          ({}) as {
+            subject?: unknown;
+            predicate?: unknown;
+            object?: unknown;
+            action?: unknown;
+            effectiveChapter?: unknown;
+            revision?: unknown;
+          },
+      );
+    const strings = [body.subject, body.predicate, body.object];
+    if (strings.some((value) => typeof value !== "string" || value.trim().length === 0)) {
+      return c.json(
+        { error: "subject/predicate/object must be non-empty strings", code: "AUTHOR_FACT_INPUT" },
+        400,
+      );
+    }
+    if (
+      typeof body.action !== "string" ||
+      !(AUTHOR_FACT_ACTIONS as readonly string[]).includes(body.action)
+    ) {
+      return c.json(
+        { error: `action must be one of ${AUTHOR_FACT_ACTIONS.join("/")}`, code: "AUTHOR_FACT_ACTION" },
+        400,
+      );
+    }
+    if (typeof body.effectiveChapter !== "number" || !Number.isInteger(body.effectiveChapter) || body.effectiveChapter < 1) {
+      return c.json(
+        { error: "effectiveChapter must be a positive integer", code: "AUTHOR_FACT_CHAPTER" },
+        400,
+      );
+    }
+    if (typeof body.revision !== "number" || !Number.isInteger(body.revision) || body.revision < 0) {
+      return c.json(
+        { error: "revision must be a non-negative integer (the state chapter you saw)", code: "AUTHOR_FACT_REVISION" },
+        400,
+      );
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const snapshot = await loadRuntimeStateSnapshot(state.bookDir(id));
+      if (snapshot.currentState.chapter !== body.revision) {
+        return c.json(
+          {
+            error: `state revision mismatch (client ${String(body.revision)} vs current ${snapshot.currentState.chapter})`,
+            code: "STATE_REVISION_CONFLICT",
+          },
+          409,
+        );
+      }
+      const declaration = {
+        subject: (body.subject as string).trim(),
+        predicate: (body.predicate as string).trim(),
+        object: (body.object as string).trim(),
+        action: body.action as (typeof AUTHOR_FACT_ACTIONS)[number],
+        effectiveChapter: body.effectiveChapter,
+      };
+      const nextCurrent = applyAuthorFactDeclaration(snapshot.currentState, declaration);
+      await saveRuntimeStateSnapshot(state.bookDir(id), { ...snapshot, currentState: nextCurrent });
+      return c.json({ ok: true, chapter: nextCurrent.chapter, facts: nextCurrent.facts });
+    } finally {
+      await releaseLock();
+    }
+  });
 
   app.get("/api/v1/books/:id/truth", async (c) => {
     const id = c.req.param("id");

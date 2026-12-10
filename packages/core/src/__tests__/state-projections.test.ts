@@ -116,12 +116,12 @@ describe("state projections", () => {
       "",
       "> Current chapter: 12",
       "",
-      // R65 1b：六列（失效章节列，活跃事实空单元格）。
-      "| Subject | Predicate | Object | Valid from | Valid until | Source chapter |",
-      "| --- | --- | --- | --- | --- | --- |",
-      "| current_state | note_1 | Lin Yue still hides the broken oath token. | 12 |  | 12 |",
-      "| protagonist | Current Conflict | Guild pressure keeps pulling against the debt trail. | 12 |  | 12 |",
-      "| protagonist | Current Goal | Track the mentor debt through the river-port ledger. | 12 |  | 12 |",
+      // R65 1b：七列（失效章节列+标记列，活跃事实两列均空单元格；R122/1837 标记列）。
+      "| Subject | Predicate | Object | Valid from | Valid until | Source chapter | Marker |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| current_state | note_1 | Lin Yue still hides the broken oath token. | 12 |  | 12 |  |",
+      "| protagonist | Current Conflict | Guild pressure keeps pulling against the debt trail. | 12 |  | 12 |  |",
+      "| protagonist | Current Goal | Track the mentor debt through the river-port ledger. | 12 |  | 12 |  |",
       "",
     ].join("\n"));
   });

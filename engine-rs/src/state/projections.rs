@@ -296,13 +296,13 @@ pub fn render_current_state_projection(
     let (title, header, label_chapter) = if en {
         (
             "# Current State",
-            "| Subject | Predicate | Object | Valid from | Valid until | Source chapter |",
+            "| Subject | Predicate | Object | Valid from | Valid until | Source chapter | Marker |",
             "Current chapter",
         )
     } else {
         (
             "# 当前状态",
-            "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |",
+            "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 | 标记 |",
             "当前章节",
         )
     };
@@ -314,6 +314,44 @@ pub fn render_current_state_projection(
         // 语义；判定单源 `CurrentStateFact::is_active_at`，1699 号）。
         .filter(|f| include_expired || f.is_active_at(state.chapter))
         .collect();
+    // R122 批一/1837 号：作者声明优先——活跃视图下同主谓并存的模型推断被作
+    // 者声明压制（作者正典优先于模型推断）。include_expired（存档全量渲染）
+    // 不压制：历史行是既成事实。
+    //
+    // 0GC 形态（1775 号纪律）：先按主谓排序使分组连续，再原地分组压制
+    // （swap-partition），最后恢复渲染排序——零分配（clone/HashMap 面全免，
+    // bench 预算 10 不变）。
+    if !include_expired {
+        facts.sort_by(|a, b| {
+            a.subject
+                .cmp(&b.subject)
+                .then_with(|| a.predicate.cmp(&b.predicate))
+        });
+        let mut write = 0usize;
+        let mut start = 0usize;
+        while start < facts.len() {
+            let mut end = start + 1;
+            while end < facts.len()
+                && facts[start].subject == facts[end].subject
+                && facts[start].predicate == facts[end].predicate
+            {
+                end += 1;
+            }
+            let has_author = facts[start..end]
+                .iter()
+                .any(|f| f.declared_by.as_deref() == Some("author"));
+            for read in start..end {
+                let fact = facts[read];
+                if has_author && fact.declared_by.as_deref() != Some("author") {
+                    continue;
+                }
+                facts.swap(write, read);
+                write += 1;
+            }
+            start = end;
+        }
+        facts.truncate(write);
+    }
     facts.sort_by(|a, b| {
         a.subject
             .cmp(&b.subject)
@@ -329,7 +367,7 @@ pub fn render_current_state_projection(
     let _ = write!(out, ": {}", state.chapter);
     out.push_str("\n\n");
     out.push_str(header);
-    out.push_str("\n| --- | --- | --- | --- | --- | --- |");
+    out.push_str("\n| --- | --- | --- | --- | --- | --- | --- |");
     for fact in facts {
         // 失效章节列：活跃事实空单元格（未失效），失效行实值（消费点②）。
         out.push_str("\n| ");
@@ -346,6 +384,11 @@ pub fn render_current_state_projection(
         }
         out.push_str(" | ");
         let _ = write!(out, "{}", fact.source_chapter);
+        out.push_str(" | ");
+        // R122 批一/1837 号：作者声明标记列（md 重建面保真）。
+        if fact.declared_by.as_deref() == Some("author") {
+            out.push_str("author");
+        }
         out.push_str(" |");
     }
     out.push('\n');
@@ -468,6 +511,7 @@ mod tests {
                     valid_until_chapter: None,
                     source_chapter: 1,
                     source_fingerprint: None,
+                    declared_by: None,
                 },
                 CurrentStateFact {
                     subject: "apple".into(),
@@ -477,6 +521,7 @@ mod tests {
                     valid_until_chapter: None,
                     source_chapter: 1,
                     source_fingerprint: None,
+                    declared_by: None,
                 },
                 CurrentStateFact {
                     subject: "Zebra".into(),
@@ -486,6 +531,7 @@ mod tests {
                     valid_until_chapter: None,
                     source_chapter: 1,
                     source_fingerprint: None,
+                    declared_by: None,
                 },
             ],
         };
@@ -513,6 +559,7 @@ mod tests {
                     valid_until_chapter: Some(5), // 已失效（5 < 7）
                     source_chapter: 1,
                     source_fingerprint: None,
+                    declared_by: None,
                 },
                 CurrentStateFact {
                     subject: "protagonist".into(),
@@ -522,6 +569,7 @@ mod tests {
                     valid_until_chapter: None,
                     source_chapter: 6,
                     source_fingerprint: None,
+                    declared_by: None,
                 },
             ],
         };
@@ -548,6 +596,7 @@ mod tests {
                 valid_until_chapter: Some(5),
                 source_chapter: 1,
                 source_fingerprint: None,
+                declared_by: None,
             }],
         };
         let bd = render_current_state_projection(&boundary, WritingLanguage::Zh, false);

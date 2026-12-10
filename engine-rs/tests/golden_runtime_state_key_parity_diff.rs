@@ -139,6 +139,7 @@ fn serde_current_state_fact_keeps_null_until_key() {
         valid_until_chapter: None,
         source_chapter: 1,
         source_fingerprint: None,
+        declared_by: None,
     };
     let serialized = serde_json::to_value(&fact).expect("fact serializes");
     let expected = str_list(&golden, &["files", "currentStateFact", "rust", "always"]);

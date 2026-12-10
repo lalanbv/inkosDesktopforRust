@@ -602,6 +602,11 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
         };
         let has_until_column =
             is_spo_valid_until_header(table_rows[header_index].get(4).map(|s| s.as_str()));
+        // R122 批一/1837 号：第 7 列「标记」——author 行带 declared_by（md 重建
+        // 面保真：作者声明不因 JSON 损坏重建而回落结算事实）。
+        let has_marker_column = table_rows[header_index]
+            .iter()
+            .any(|cell| cell.trim() == "标记" || cell.trim() == "Marker");
 
         return table_rows
             .iter()
@@ -629,6 +634,14 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
                     row.get(if has_until_column { 5 } else { 4 })
                         .map(|s| s.as_str()),
                 );
+                let declared_by = if has_marker_column {
+                    let index = if has_until_column { 6 } else { 5 };
+                    row.get(index)
+                        .map(|s| s.trim().eq_ignore_ascii_case("author"))
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
                 Some(NewFact {
                     subject: subject.to_string(),
                     predicate: predicate.to_string(),
@@ -643,6 +656,11 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
                         source_cell
                     } else {
                         valid_from_chapter
+                    },
+                    declared_by: if declared_by {
+                        Some("author".into())
+                    } else {
+                        None
                     },
                 })
             })
@@ -680,6 +698,7 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
                     valid_from_chapter: state_chapter,
                     valid_until_chapter: None,
                     source_chapter: state_chapter,
+                    declared_by: None,
                 })
             })
             .collect();
@@ -709,6 +728,7 @@ pub fn parse_current_state_facts(markdown: &str, fallback_chapter: i64) -> Vec<N
             valid_from_chapter: fallback_chapter,
             valid_until_chapter: None,
             source_chapter: fallback_chapter,
+            declared_by: None,
         })
         .collect()
 }

@@ -32,6 +32,8 @@ pub struct Fact {
     pub valid_from_chapter: i64,
     pub valid_until_chapter: Option<i64>,
     pub source_chapter: i64,
+    /// R122 批一/1837 号：作者声明标记（"author"）；缺省=结算事实。
+    pub declared_by: Option<String>,
 }
 
 /// 创建 fact 的输入（不含自增 `id`）。
@@ -45,6 +47,8 @@ pub struct NewFact {
     pub valid_from_chapter: i64,
     pub valid_until_chapter: Option<i64>,
     pub source_chapter: i64,
+    /// R122 批一/1837 号：作者声明标记（"author"）；缺省=结算事实。
+    pub declared_by: Option<String>,
 }
 
 impl NewFact {
@@ -143,7 +147,8 @@ const FACT_SELECT_COLUMNS: &str = "\
     object, \
     valid_from_chapter, \
     valid_until_chapter, \
-    source_chapter";
+    source_chapter, \
+    declared_by";
 
 /// 时间记忆数据库。
 pub struct MemoryDb {
@@ -258,6 +263,8 @@ impl MemoryDb {
         // 与 TS ensureColumn("hooks", "payoff_timing", ...) 对齐：新表已含该列，
         // ALTER 会失败（"duplicate column"），静默忽略——保证旧库迁移路径等价。
         self.ensure_column("hooks", "payoff_timing", "TEXT NOT NULL DEFAULT ''")?;
+        // R122 批一/1837 号：作者声明标记列（等价 TS ensureColumn）。
+        self.ensure_column("facts", "declared_by", "TEXT")?;
         Ok(())
     }
 
@@ -287,8 +294,8 @@ impl MemoryDb {
     /// 新增 fact，返回自增 id。对齐 TS `addFact`。
     pub fn add_fact(&self, fact: &NewFact) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO facts (subject, predicate, object, valid_from_chapter, valid_until_chapter, source_chapter)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO facts (subject, predicate, object, valid_from_chapter, valid_until_chapter, source_chapter, declared_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 fact.subject,
                 fact.predicate,
@@ -296,6 +303,7 @@ impl MemoryDb {
                 fact.valid_from_chapter,
                 fact.valid_until_chapter,
                 fact.source_chapter,
+                fact.declared_by,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -795,6 +803,7 @@ fn row_to_fact(row: &Row) -> rusqlite::Result<Fact> {
         valid_from_chapter: row.get("valid_from_chapter")?,
         valid_until_chapter: row.get("valid_until_chapter")?,
         source_chapter: row.get("source_chapter")?,
+        declared_by: row.get("declared_by")?,
     })
 }
 
@@ -986,6 +995,8 @@ mod tests {
                 "valid_until_chapter",
                 "source_chapter",
                 "created_at",
+                // R122 批一/1837 号：作者声明标记列（ensure_column 旧库迁移）。
+                "declared_by",
             ]
         );
     }
@@ -1034,6 +1045,7 @@ mod tests {
             valid_from_chapter: from,
             valid_until_chapter: None,
             source_chapter: source,
+            declared_by: None,
         }
     }
 

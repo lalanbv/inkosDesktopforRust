@@ -27,6 +27,7 @@ import { BookOutdraftSection } from "../components/BookOutdraftPanel";
 import { SeriesCanonPanel } from "../components/SeriesCanonPanel";
 import { ContextLensPanel } from "../components/ContextLensPanel";
 import { BookBackupSection } from "../components/BookBackupSection";
+import { StateFactsSection } from "../components/StateFactsSection";
 import { DeconstructPanel } from "../components/DeconstructPanel";
 import { DirectorPanel } from "../components/DirectorPanel";
 import type { Theme } from "../hooks/use-theme";
@@ -1050,6 +1051,9 @@ export function BookDetail({
 
       {/* R123 批一/1833 号：每书备份到用户目录（手动备份+轮换+恢复入口）。 */}
       <BookBackupSection bookId={bookId} />
+
+      {/* R122 批一/1837 号：作者声明的时序事实（事实表+五项声明表单）。 */}
+      <StateFactsSection bookId={bookId} />
 
       {/* R20/390 号：系列正典共享（跨书条目一次编写、逐书命中注入）。 */}
       <SeriesCanonPanel bookId={bookId} />

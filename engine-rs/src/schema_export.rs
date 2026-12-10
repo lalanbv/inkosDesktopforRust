@@ -365,7 +365,9 @@ fn probe_chapter_summaries_state() -> (ChapterSummariesState, ChapterSummariesSt
 }
 
 fn probe_current_state_fact() -> (CurrentStateFact, CurrentStateFact) {
-    let base = |until: Option<u32>, source_fingerprint: Option<String>| CurrentStateFact {
+    let base = |until: Option<u32>,
+                source_fingerprint: Option<String>,
+                declared_by: Option<String>| CurrentStateFact {
         subject: String::new(),
         predicate: String::new(),
         object: String::new(),
@@ -373,10 +375,15 @@ fn probe_current_state_fact() -> (CurrentStateFact, CurrentStateFact) {
         valid_until_chapter: until,
         source_chapter: 0,
         source_fingerprint,
+        declared_by,
     };
     (
-        base(None, None),
-        base(Some(0), Some("0123456789abcdef".into())),
+        base(None, None, None),
+        base(
+            Some(0),
+            Some("0123456789abcdef".into()),
+            Some("author".into()),
+        ),
     )
 }
 

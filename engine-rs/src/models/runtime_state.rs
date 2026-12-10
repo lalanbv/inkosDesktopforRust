@@ -284,6 +284,10 @@ pub struct CurrentStateFact {
     /// R104 批二/1807 号：精确档来源指纹（结算应用当时来源章指纹；存量无键兼容）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_fingerprint: Option<String>,
+    /// R122 批一/1837 号：作者声明来源标记——值域先只有「author」；缺省=
+    /// 结算事实。同主谓同章并存时作者声明优先（投影去重，state/projections）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_by: Option<String>,
 }
 
 impl CurrentStateFact {
@@ -311,6 +315,147 @@ pub fn facts_at(facts: &[CurrentStateFact], chapter: u32) -> Vec<&CurrentStateFa
     facts
         .iter()
         .filter(|fact| fact.valid_from_chapter <= chapter && fact.is_active_at(chapter))
+        .collect()
+}
+
+/// R122 批一/1837 号：作者声明动作闭集（TS `AUTHOR_FACT_ACTIONS` 镜像）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorFactAction {
+    Declare,
+    Replace,
+    Expire,
+}
+
+impl AuthorFactAction {
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "declare" => Some(Self::Declare),
+            "replace" => Some(Self::Replace),
+            "expire" => Some(Self::Expire),
+            _ => None,
+        }
+    }
+}
+
+/// R122 批一/1837 号：作者声明请求体（TS `AuthorFactDeclaration` 镜像；
+/// effectiveChapter 合法域 1..=u32::MAX 由端点层判 400）。
+#[derive(Debug, Clone)]
+pub struct AuthorFactDeclaration {
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    pub action: AuthorFactAction,
+    pub effective_chapter: u32,
+}
+
+/// 同主谓的开放事实（`valid_until_chapter` 未设）。
+fn is_open_same_subject_predicate(
+    fact: &CurrentStateFact,
+    declaration: &AuthorFactDeclaration,
+) -> bool {
+    fact.subject == declaration.subject
+        && fact.predicate == declaration.predicate
+        && fact.valid_until_chapter.is_none()
+}
+
+/// R122 批一/1837 号：作者声明三动作（增补/替换/失效）——与结算共用同一条
+/// 事实运算路径的事实语义（TS `applyAuthorFactDeclaration` 逐字对齐）：
+///
+/// - `Declare`：新事实（`declared_by=author`）自生效章起；允许未来章（生效
+///   门在 [`facts_at`]）。
+/// - `Replace`：同主谓的开放事实关断到生效章前一章，新事实自生效章起。
+/// - `Expire`：同主谓的开放事实失效于生效章（含当日有效，`>=` 语义）。
+///
+/// `source_chapter` 记声明发生的当前章（`state.chapter`）。纯函数。
+pub fn apply_author_fact_declaration(
+    state: &CurrentStateState,
+    declaration: &AuthorFactDeclaration,
+) -> CurrentStateState {
+    let mut next_facts: Vec<CurrentStateFact> = state.facts.iter().cloned().collect();
+    match declaration.action {
+        AuthorFactAction::Expire => {
+            for fact in &mut next_facts {
+                if is_open_same_subject_predicate(fact, declaration) {
+                    fact.valid_until_chapter = Some(declaration.effective_chapter);
+                }
+            }
+        }
+        AuthorFactAction::Declare | AuthorFactAction::Replace => {
+            if declaration.action == AuthorFactAction::Replace {
+                for fact in &mut next_facts {
+                    if is_open_same_subject_predicate(fact, declaration) {
+                        fact.valid_until_chapter =
+                            Some(declaration.effective_chapter.saturating_sub(1));
+                    }
+                }
+            }
+            next_facts.push(CurrentStateFact {
+                subject: declaration.subject.clone(),
+                predicate: declaration.predicate.clone(),
+                object: declaration.object.clone(),
+                valid_from_chapter: declaration.effective_chapter,
+                valid_until_chapter: None,
+                source_chapter: state.chapter,
+                source_fingerprint: None,
+                declared_by: Some("author".into()),
+            });
+        }
+    }
+    next_facts.sort_by(|left, right| {
+        left.predicate
+            .cmp(&right.predicate)
+            .then_with(|| left.object.cmp(&right.object))
+    });
+    CurrentStateState {
+        chapter: state.chapter,
+        facts: next_facts,
+    }
+}
+
+/// R122 批一/1837 号：作者声明优先——返回保留的下标集：`chapter` 章活跃的
+/// 事实按主谓分组，组内存在作者声明时压制模型推断（作者正典优先）。TS
+/// `authorPrecedenceFacts` 同语义（值形态为薄包装）。
+pub fn author_precedence_indices(facts: &[CurrentStateFact], chapter: u32) -> Vec<usize> {
+    let active: Vec<usize> = facts
+        .iter()
+        .enumerate()
+        .filter(|(_, fact)| fact.is_active_at(chapter))
+        .map(|(index, _)| index)
+        .collect();
+    let mut groups: std::collections::HashMap<(String, String), Vec<usize>> =
+        std::collections::HashMap::new();
+    for &index in &active {
+        let fact = &facts[index];
+        groups
+            .entry((fact.subject.clone(), fact.predicate.clone()))
+            .or_default()
+            .push(index);
+    }
+    let mut suppressed: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for indices in groups.values() {
+        let has_author = indices
+            .iter()
+            .any(|&index| facts[index].declared_by.as_deref() == Some("author"));
+        if !has_author {
+            continue;
+        }
+        for &index in indices {
+            if facts[index].declared_by.as_deref() != Some("author") {
+                suppressed.insert(index);
+            }
+        }
+    }
+    active
+        .into_iter()
+        .filter(|index| !suppressed.contains(index))
+        .collect()
+}
+
+/// [`author_precedence_indices`] 的值形态（TS `authorPrecedenceFacts` 镜像）。
+pub fn author_precedence_facts(facts: &[CurrentStateFact], chapter: u32) -> Vec<CurrentStateFact> {
+    author_precedence_indices(facts, chapter)
+        .into_iter()
+        .map(|index| facts[index].clone())
         .collect()
 }
 

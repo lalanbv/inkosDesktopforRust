@@ -33,6 +33,8 @@ fn state_from_value(state: &Value) -> CurrentStateState {
                 valid_until_chapter: fact["validUntilChapter"].as_u64().map(|n| n as u32),
                 source_chapter: fact["sourceChapter"].as_u64().expect("source") as u32,
                 source_fingerprint: None,
+                // R122 批一/1837 号：golden 事实向量不带作者声明。
+                declared_by: None,
             },
         )
         .collect();

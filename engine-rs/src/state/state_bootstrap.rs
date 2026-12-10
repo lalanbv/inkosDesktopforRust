@@ -769,6 +769,9 @@ pub fn parse_current_state_state_markdown(
                 source_chapter: fact.source_chapter.max(0) as u32,
                 // md 重建面无指纹列（1807：存量/手改行落回启发档）。
                 source_fingerprint: None,
+                // R122 批一/1837 号：md 重建面无作者声明列——声明走端点，
+                // 重建的历史行落回结算事实（declared_by 缺省）。
+                declared_by: None,
             })
             .collect();
         return CurrentStateState {
@@ -816,6 +819,7 @@ pub fn parse_current_state_state_markdown(
                     valid_until_chapter: None,
                     source_chapter: state_chapter,
                     source_fingerprint: None,
+                    declared_by: None,
                 })
             })
             .collect();
@@ -852,6 +856,7 @@ pub fn parse_current_state_state_markdown(
             valid_until_chapter: None,
             source_chapter: chapter,
             source_fingerprint: None,
+            declared_by: None,
         })
         .collect();
     CurrentStateState { chapter, facts }

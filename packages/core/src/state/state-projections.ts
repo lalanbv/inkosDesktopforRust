@@ -1,4 +1,5 @@
 import {
+  authorPrecedenceFacts,
   isFactActiveAt,
   type ChapterSummariesState,
   type CurrentStateState,
@@ -132,15 +133,23 @@ export function renderCurrentStateProjection(
   const chapterLabel = language === "en" ? "Current chapter" : "当前章节";
   const headers = language === "en"
     ? [
-        "| Subject | Predicate | Object | Valid from | Valid until | Source chapter |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Subject | Predicate | Object | Valid from | Valid until | Source chapter | Marker |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
       ]
     : [
-        "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| 主体 | 关系 / 属性 | 当前事实 | 生效章节 | 失效章节 | 来源章节 | 标记 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
       ];
-  const facts = state.facts
-    .filter((fact) => options?.includeExpired === true || isFactActiveAt(fact, state.chapter))
+  // R122 批一/1837 号：作者声明优先——活跃视图下同主谓并存的模型推断被作
+  // 者声明压制（作者正典优先于模型推断）。includeExpired（存档全量渲染）
+  // 不压制：历史行是既成事实，作者优先只作用于「当前有效」面。
+  const activeFacts = state.facts.filter(
+    (fact) => options?.includeExpired === true || isFactActiveAt(fact, state.chapter),
+  );
+  const facts = (options?.includeExpired === true
+    ? activeFacts
+    : authorPrecedenceFacts(activeFacts, state.chapter)
+  )
     .sort((left, right) => (
       compareByCodePoint(left.subject, right.subject)
       || compareByCodePoint(left.predicate, right.predicate)
@@ -154,6 +163,9 @@ export function renderCurrentStateProjection(
       // 失效章节：活跃事实空单元格（未失效），失效行实值（R65 1b 消费点②）。
       fact.validUntilChapter ?? "",
       fact.sourceChapter,
+      // R122 批一/1837 号：作者声明标记（md 重建面保真——JSON 损坏走 bootstrap
+      // 重建时作者声明不回落结算事实）。结算行为空单元格。
+      fact.declaredBy === "author" ? "author" : "",
     ].map(escapeTableCell).join(" | ")} |`);
 
   return [

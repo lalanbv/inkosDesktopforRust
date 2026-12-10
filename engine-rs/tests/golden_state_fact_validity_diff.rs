@@ -30,6 +30,8 @@ fn fact_from_json(v: &Value) -> CurrentStateFact {
         source_chapter: v["sourceChapter"].as_u64().expect("source") as u32,
         // golden 向量不带指纹（1807 精确档与该表正交）。
         source_fingerprint: None,
+        // 向量不带作者声明（declaredBy 与该表正交）。
+        declared_by: None,
     }
 }
 
@@ -58,6 +60,7 @@ fn is_active_at_matches_shared_boundary_table() {
             valid_until_chapter: vector["validUntil"].as_u64().map(|n| n as u32),
             source_chapter: 0,
             source_fingerprint: None,
+            declared_by: None,
         };
         let chapter = vector["queryChapter"].as_u64().unwrap() as u32;
         assert_eq!(

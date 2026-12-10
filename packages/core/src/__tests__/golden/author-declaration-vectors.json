@@ -1,0 +1,230 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "name": "declare-未来章生效",
+      "chapter": 10,
+      "facts": [
+        {
+          "subject": "林昭",
+          "predicate": "佩剑",
+          "object": "青霜剑",
+          "validFromChapter": 1,
+          "validUntilChapter": null,
+          "sourceChapter": 1
+        }
+      ],
+      "declaration": {
+        "subject": "林昭",
+        "predicate": "师承",
+        "object": "玄机子",
+        "action": "declare",
+        "effectiveChapter": 20
+      },
+      "expectedFacts": [
+        {
+          "subject": "林昭",
+          "predicate": "佩剑",
+          "object": "青霜剑",
+          "validFromChapter": 1,
+          "validUntilChapter": null,
+          "sourceChapter": 1
+        },
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 20,
+          "validUntilChapter": null,
+          "sourceChapter": 10,
+          "declaredBy": "author"
+        }
+      ],
+      "expectAt10": [
+        "林昭|佩剑|青霜剑"
+      ],
+      "expectAt20": [
+        "林昭|佩剑|青霜剑",
+        "林昭|师承|玄机子"
+      ]
+    },
+    {
+      "name": "replace-关断开放事实到前一章",
+      "chapter": 25,
+      "facts": [
+        {
+          "subject": "林昭",
+          "predicate": "佩剑",
+          "object": "青霜剑",
+          "validFromChapter": 1,
+          "validUntilChapter": null,
+          "sourceChapter": 1
+        }
+      ],
+      "declaration": {
+        "subject": "林昭",
+        "predicate": "佩剑",
+        "object": "赤霄剑",
+        "action": "replace",
+        "effectiveChapter": 26
+      },
+      "expectedFacts": [
+        {
+          "subject": "林昭",
+          "predicate": "佩剑",
+          "object": "赤霄剑",
+          "validFromChapter": 26,
+          "validUntilChapter": null,
+          "sourceChapter": 25,
+          "declaredBy": "author"
+        },
+        {
+          "subject": "林昭",
+          "predicate": "佩剑",
+          "object": "青霜剑",
+          "validFromChapter": 1,
+          "validUntilChapter": 25,
+          "sourceChapter": 1
+        }
+      ]
+    },
+    {
+      "name": "expire-含当日有效",
+      "chapter": 30,
+      "facts": [
+        {
+          "subject": "沈青梧",
+          "predicate": "身份",
+          "object": "影卫首领",
+          "validFromChapter": 3,
+          "validUntilChapter": null,
+          "sourceChapter": 3
+        }
+      ],
+      "declaration": {
+        "subject": "沈青梧",
+        "predicate": "身份",
+        "object": "影卫首领",
+        "action": "expire",
+        "effectiveChapter": 31
+      },
+      "expectedFacts": [
+        {
+          "subject": "沈青梧",
+          "predicate": "身份",
+          "object": "影卫首领",
+          "validFromChapter": 3,
+          "validUntilChapter": 31,
+          "sourceChapter": 3
+        }
+      ],
+      "expectAt31": [
+        "沈青梧|身份|影卫首领"
+      ],
+      "expectAt32": []
+    },
+    {
+      "name": "replace-连带关断作者旧声明",
+      "chapter": 40,
+      "facts": [
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 20,
+          "validUntilChapter": null,
+          "sourceChapter": 10,
+          "declaredBy": "author"
+        },
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 2,
+          "validUntilChapter": null,
+          "sourceChapter": 2
+        }
+      ],
+      "declaration": {
+        "subject": "林昭",
+        "predicate": "师承",
+        "object": "枯山大师",
+        "action": "replace",
+        "effectiveChapter": 41
+      },
+      "expectedFacts": [
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "枯山大师",
+          "validFromChapter": 41,
+          "validUntilChapter": null,
+          "sourceChapter": 40,
+          "declaredBy": "author"
+        },
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 2,
+          "validUntilChapter": 40,
+          "sourceChapter": 2
+        },
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 20,
+          "validUntilChapter": 40,
+          "sourceChapter": 10,
+          "declaredBy": "author"
+        }
+      ]
+    }
+  ],
+  "precedence": [
+    {
+      "name": "同主谓同章并存-作者压制模型",
+      "chapter": 20,
+      "facts": [
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 20,
+          "validUntilChapter": null,
+          "sourceChapter": 10,
+          "declaredBy": "author"
+        },
+        {
+          "subject": "林昭",
+          "predicate": "师承",
+          "object": "玄机子",
+          "validFromChapter": 20,
+          "validUntilChapter": null,
+          "sourceChapter": 20
+        }
+      ],
+      "expected": [
+        "林昭|师承|玄机子|author"
+      ]
+    },
+    {
+      "name": "无作者声明-模型推断不受影响",
+      "chapter": 5,
+      "facts": [
+        {
+          "subject": "林昭",
+          "predicate": "佩剑",
+          "object": "青霜剑",
+          "validFromChapter": 1,
+          "validUntilChapter": null,
+          "sourceChapter": 1
+        }
+      ],
+      "expected": [
+        "林昭|佩剑|青霜剑|none"
+      ]
+    }
+  ]
+}

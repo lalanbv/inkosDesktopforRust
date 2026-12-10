@@ -218,6 +218,7 @@ pub async fn retrieve_memory_selection(params: &RetrieveMemoryParams<'_>) -> Mem
                     valid_from_chapter: i64::from(fact.valid_from_chapter),
                     valid_until_chapter: fact.valid_until_chapter.map(i64::from),
                     source_chapter: i64::from(fact.source_chapter),
+                    declared_by: fact.declared_by.clone(),
                 })
                 .collect()
         })

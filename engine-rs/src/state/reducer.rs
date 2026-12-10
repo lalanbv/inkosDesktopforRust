@@ -461,6 +461,7 @@ fn apply_current_state_patch(
             valid_until_chapter: None,
             source_chapter: delta.chapter,
             source_fingerprint: source_fingerprint.map(str::to_string),
+            declared_by: None,
         });
     }
 
@@ -1016,6 +1017,7 @@ mod tests {
             valid_until_chapter: None,
             source_chapter: 3,
             source_fingerprint: None,
+            declared_by: None,
         });
         let delta = RuntimeStateDelta {
             chapter: 6,
@@ -1057,6 +1059,7 @@ mod tests {
                 valid_until_chapter: None,
                 source_chapter: 3,
                 source_fingerprint: None,
+                declared_by: None,
             });
             snap
         };

@@ -62,6 +62,7 @@ use crate::llm::provider::{LLMMessage, LLMRole};
 use crate::models::book::BookConfig;
 use crate::models::book::{BookStatus, ChapterReviewModeVal};
 use crate::models::chapter::ChapterMeta;
+use crate::models::runtime_state::{AuthorFactAction, AuthorFactDeclaration};
 use crate::server::books_routes::BooksRuntime;
 use crate::state::chapter_delete::{delete_latest_chapter, DeleteRequest};
 use crate::state::chapter_workspace::{
@@ -69,6 +70,7 @@ use crate::state::chapter_workspace::{
     read_chapter_version, save_chapter_user_brief, versions_dir, ChapterVersion,
     ChapterVersionSource,
 };
+use crate::state::reducer::RuntimeStateSnapshot;
 use crate::state::store::{join_path, FsStateStore, StateStore};
 use crate::state::trash::{prune_trash_batch_name, reserve_dir};
 use crate::state::version_prune::{
@@ -8327,4 +8329,169 @@ pub async fn get_context_lens(
         )
             .into_response(),
     }
+}
+
+// ── R122 批一/1837 号：作者声明的时序事实（三动作与结算共用事实运算路径）──
+// GET  /api/v1/books/{id}/state/facts    事实清单（含 declaredBy 标记）
+// POST /api/v1/books/{id}/state/declare  {subject,predicate,object,action,
+//        effectiveChapter,revision}；revision=客户端所见 state.chapter，
+//        不一致 → 409 STATE_REVISION_CONFLICT（与 TS 路由同契约）。
+
+/// `GET /api/v1/books/{id}/state/facts`。
+pub async fn state_facts(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+) -> axum::response::Response {
+    let store = FsStateStore;
+    let book_dir = runtime
+        .state
+        .book_dir(&book_id)
+        .to_string_lossy()
+        .into_owned();
+    match crate::state::runtime_state_store::load_runtime_state_snapshot(&store, &book_dir).await {
+        Ok(snapshot) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "chapter": snapshot.current_state.chapter,
+                "facts": snapshot.current_state.facts,
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/v1/books/{id}/state/declare`。
+pub async fn state_declare(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> axum::response::Response {
+    let subject = body.get("subject").and_then(serde_json::Value::as_str);
+    let predicate = body.get("predicate").and_then(serde_json::Value::as_str);
+    let object = body.get("object").and_then(serde_json::Value::as_str);
+    let action_raw = body.get("action").and_then(serde_json::Value::as_str);
+    let effective_chapter = body
+        .get("effectiveChapter")
+        .and_then(serde_json::Value::as_u64);
+    let revision = body
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .map(|n| n as u32);
+    let (Some(subject), Some(predicate), Some(object)) = (subject, predicate, object) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "subject/predicate/object must be non-empty strings",
+                "code": "AUTHOR_FACT_INPUT",
+            })),
+        )
+            .into_response();
+    };
+    let Some(action) = action_raw.and_then(AuthorFactAction::from_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "action must be one of declare/replace/expire",
+                "code": "AUTHOR_FACT_ACTION",
+            })),
+        )
+            .into_response();
+    };
+    let Some(effective_chapter) = effective_chapter.filter(|n| *n >= 1 && *n <= u32::MAX as u64)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "effectiveChapter must be a positive integer",
+                "code": "AUTHOR_FACT_CHAPTER",
+            })),
+        )
+            .into_response();
+    };
+    let effective_chapter = effective_chapter as u32;
+    let Some(revision) = revision else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "revision must be a non-negative integer (the state chapter you saw)",
+                "code": "AUTHOR_FACT_REVISION",
+            })),
+        )
+            .into_response();
+    };
+    let declaration = AuthorFactDeclaration {
+        subject: subject.trim().to_string(),
+        predicate: predicate.trim().to_string(),
+        object: object.trim().to_string(),
+        action,
+        effective_chapter,
+    };
+    let store = FsStateStore;
+    let book_dir = runtime
+        .state
+        .book_dir(&book_id)
+        .to_string_lossy()
+        .into_owned();
+    let snapshot =
+        match crate::state::runtime_state_store::load_runtime_state_snapshot(&store, &book_dir)
+            .await
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": error.to_string() })),
+                )
+                    .into_response()
+            }
+        };
+    if snapshot.current_state.chapter != revision {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!(
+                    "state revision mismatch (client {revision} vs current {})",
+                    snapshot.current_state.chapter
+                ),
+                "code": "STATE_REVISION_CONFLICT",
+            })),
+        )
+            .into_response();
+    }
+    let next_current = crate::models::runtime_state::apply_author_fact_declaration(
+        &snapshot.current_state,
+        &declaration,
+    );
+    let next_snapshot = RuntimeStateSnapshot {
+        current_state: next_current.clone(),
+        ..snapshot
+    };
+    if let Err(error) = crate::state::runtime_state_store::save_runtime_state_snapshot(
+        &store,
+        &book_dir,
+        &next_snapshot,
+    )
+    .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "chapter": next_current.chapter,
+            "facts": next_current.facts,
+        })),
+    )
+        .into_response()
 }

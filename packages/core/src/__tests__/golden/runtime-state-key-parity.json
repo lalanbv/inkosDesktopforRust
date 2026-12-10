@@ -181,6 +181,7 @@
           "sourceChapter"
         ],
         "conditional": [
+          "declaredBy",
           "sourceFingerprint"
         ],
         "never": []
@@ -195,6 +196,7 @@
           "sourceChapter"
         ],
         "optional": [
+          "declaredBy",
           "sourceFingerprint"
         ],
         "absent": []
