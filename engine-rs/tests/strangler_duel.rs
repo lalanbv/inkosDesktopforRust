@@ -10710,3 +10710,236 @@ async fn review_ledger_duel() {
         "1830 R121 处置账本对跑：两腿处置→列表（含 stale 派生与指纹同构咬合）→filter 不传指纹各算各的上报集合全等且与纯函数直投一致；字面钉条目号/规范化吞面/verified 标记/409 修订回执/撤销恢复/缺章 404"
     );
 }
+
+// ── R123 批一/1833 号：每书备份（轮换+恢复）双引擎行为对跑 ──
+// 断言面=文件系统状态收敛（归档存在性/轮换删除/无关文件不动/恢复后逐文件
+// 回归）——两腿响应体含归档名时间戳与包字节差，不做逐字全等；行为等价由
+// 两侧相同的目录状态证明。每腿独立 target 目录（两腿同写一个 bookId 子目录
+// 会互相轮换对方的归档——生产形态一引擎独占项目，对跑按腿隔离即无此干扰）。
+#[tokio::test]
+async fn book_backup_rotation_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+    let client = loopback_client();
+
+    let rust_target = dir.path().join("backups-rust");
+    let ts_target = dir.path().join("backups-ts");
+    std::fs::create_dir_all(&rust_target).unwrap();
+    std::fs::create_dir_all(&ts_target).unwrap();
+    std::fs::write(rust_target.join("user-file.txt"), "用户自己的文件").unwrap();
+    std::fs::write(ts_target.join("user-file.txt"), "用户自己的文件").unwrap();
+    // 已知内容种子：rust 腿备份 books/b1、ts 腿备份 works/b2——b2 无 books
+    // 镜像，规避 1673 桥接的自动迁移与恢复断言竞态（同根同书时 books/b1 恢
+    // 复回归会触发 TS 侧桥接重建 works/b1）。
+    std::fs::create_dir_all(root.join("books/b1/chapters")).unwrap();
+    std::fs::write(
+        root.join("books/b1/chapters/duel-notes.md"),
+        "rust 侧已知内容",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("works/b2/source/chapters")).unwrap();
+    std::fs::write(
+        root.join("works/b2/work.json"),
+        r#"{"id":"b2","title":"备份对跑"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("works/b2/source/chapters/duel-notes.md"),
+        "ts 侧已知内容",
+    )
+    .unwrap();
+
+    // 1) 三轮备份（keep=2）×两腿各打各的 target、各三轮：第 3 轮起最旧被删、
+    // 无关文件不动。轮次间隔 10ms 防同毫秒归档名覆写（文件名=毫秒戳）。
+    let rust_base = rust.clone();
+    let ts_base = ts.base.clone();
+    for (base, target, book) in [
+        (&rust_base, &rust_target, "b1"),
+        (&rust_base, &rust_target, "b1"),
+        (&rust_base, &rust_target, "b1"),
+        (&ts_base, &ts_target, "b2"),
+        (&ts_base, &ts_target, "b2"),
+        (&ts_base, &ts_target, "b2"),
+    ] {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let escaped = target.to_string_lossy().replace('\\', "/");
+        let body = format!(r#"{{"directory":"{escaped}","keepPerBook":2}}"#);
+        let book_path = format!("/api/v1/books/{book}/backup");
+        let (status, response) = send_json(
+            &client,
+            base,
+            reqwest::Method::POST,
+            &book_path,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(status, 200, "backup: {response}");
+        assert_eq!(response["ok"], json!(true), "backup ok: {response}");
+    }
+    // 目录状态收敛（M1 行为面）：各腿域恰 2 份、无关文件与其他域不碰。
+    let rust_domain = rust_target.join("inkos-book-backup").join("b1");
+    let ts_domain = ts_target.join("inkos-book-backup").join("b2");
+    assert_eq!(
+        std::fs::read_dir(&rust_domain).unwrap().count(),
+        2,
+        "rust 域 keep=2 轮换"
+    );
+    assert_eq!(
+        std::fs::read_dir(&ts_domain).unwrap().count(),
+        2,
+        "ts 域 keep=2 轮换"
+    );
+    assert_eq!(
+        std::fs::read_to_string(rust_target.join("user-file.txt")).unwrap(),
+        "用户自己的文件",
+        "target 根无关文件不动"
+    );
+    assert_eq!(
+        std::fs::read_dir(&rust_target).unwrap().count(),
+        2,
+        "target 根只有备份域目录与无关文件"
+    );
+
+    // 2) 列举端点：各腿列各的书，毫秒倒序恰 2 份、占用>0。
+    for (base, target, book) in [
+        (&rust_base, &rust_target, "b1"),
+        (&ts_base, &ts_target, "b2"),
+    ] {
+        let path = format!(
+            "/api/v1/books/{book}/backups?directory={}",
+            target.to_string_lossy().replace('\\', "/")
+        );
+        let (status, listing) = send_json(&client, base, reqwest::Method::GET, &path, None).await;
+        assert_eq!(status, 200, "backups list: {listing}");
+        assert_eq!(listing["ok"], json!(true), "list ok: {listing}");
+        let archives = listing["archives"].as_array().expect("archives 数组");
+        assert_eq!(archives.len(), 2, "列举恰 keep=2 份");
+        assert!(listing["totalBytes"].as_u64().unwrap_or(0) > 0, "占用>0");
+    }
+
+    // 3) 越界 keep 行为面（M2）：keepPerBook=0 两腿同为 400 同 code（各打各
+    // 的书——b1/b2 的端点层校验先于书存在性差异）。
+    for (base, target, book) in [
+        (&rust_base, &rust_target, "b1"),
+        (&ts_base, &ts_target, "b2"),
+    ] {
+        let escaped = target.to_string_lossy().replace('\\', "/");
+        let body = format!(r#"{{"directory":"{escaped}","keepPerBook":0}}"#);
+        let book_path = format!("/api/v1/books/{book}/backup");
+        let (status, response) = send_json(
+            &client,
+            base,
+            reqwest::Method::POST,
+            &book_path,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(status, 400, "keep=0: {response}");
+        assert_eq!(response["code"], json!("BOOK_BACKUP_KEEP_OUT_OF_RANGE"));
+    }
+
+    // 4) 恢复面：删书位 → 恢复各自最新归档 → 已知内容逐文件回归。
+    let newest_of = |domain: &Path| -> String {
+        let mut names: Vec<String> = std::fs::read_dir(domain)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names.last().expect("域内恰有 2 份归档").clone()
+    };
+    let restore_body_of = |directory: &Path, name: &str| -> String {
+        let escaped = directory.to_string_lossy().replace('\\', "/");
+        format!(r#"{{"directory":"{escaped}","name":"{name}"}}"#)
+    };
+    std::fs::remove_dir_all(root.join("books/b1")).unwrap();
+    let rust_newest = newest_of(&rust_domain);
+    let (rust_status, rust_restored) = send_json(
+        &client,
+        &rust,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/backup-restore",
+        Some(&restore_body_of(&rust_target, &rust_newest)),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust restore: {rust_restored}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("books/b1/chapters/duel-notes.md")).unwrap(),
+        "rust 侧已知内容",
+        "rust 恢复逐文件回归"
+    );
+
+    // 5) 篡改包拒恢复（M3 行为面，RUST 腿）：最新归档翻转一字节 → 400 且书位
+    // 仍空；随后恢复次新归档 → 200 正常回归。（books/b1 删除对稳定——works/
+    // 域的删除会与 TS sidecar 的 works 监视面竞态，见 ⑥。）
+    let rust_newest = newest_of(&rust_domain);
+    let rust_archive = rust_domain.join(&rust_newest);
+    let mut bytes = std::fs::read(&rust_archive).unwrap();
+    // 翻转包中部数据区字节（尾部 1024 字节是 tar 终止垫，翻转它读取器忽略）。
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xff;
+    std::fs::write(&rust_archive, &bytes).unwrap();
+    std::fs::remove_dir_all(root.join("books/b1")).unwrap();
+    let (rust_status, rust_refused) = send_json(
+        &client,
+        &rust,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/backup-restore",
+        Some(&restore_body_of(&rust_target, &rust_newest)),
+    )
+    .await;
+    assert_eq!(rust_status, 400, "篡改包须拒: {rust_refused}");
+    assert!(!root.join("books/b1").exists(), "被拒恢复不得部分写盘");
+    // 次新归档恢复正常（fixed-width 13 位名按名排序=数值序）。
+    let rust_second_newest = {
+        let mut names: Vec<String> = std::fs::read_dir(&rust_domain)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names[names.len() - 2].clone()
+    };
+    let (rust_status, rust_restored) = send_json(
+        &client,
+        &rust,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/backup-restore",
+        Some(&restore_body_of(&rust_target, &rust_second_newest)),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust restore 次新: {rust_restored}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("books/b1/chapters/duel-notes.md")).unwrap(),
+        "rust 侧已知内容",
+        "rust 恢复逐文件回归"
+    );
+
+    // 6) TS 恢复端点的书位守卫活体：works/b2 在位（三份备份后原样）→ 409
+    // BOOK_EXISTS——位置守卫先于内容校验（R58 家族口径：书位被占即拒，不谈
+    // 归档好坏）。TS 恢复的校验链正向路径由 book-backup.test.ts 活体覆盖。
+    let ts_newest = newest_of(&ts_domain);
+    let (ts_status, ts_refused) = send_json(
+        &client,
+        &ts,
+        reqwest::Method::POST,
+        "/api/v1/books/b2/backup-restore",
+        Some(&restore_body_of(&ts_target, &ts_newest)),
+    )
+    .await;
+    assert_eq!(ts_status, 409, "TS 书位守卫: {ts_refused}");
+    assert_eq!(ts_refused["code"], json!("BOOK_EXISTS"), "TS 409 位置守卫");
+
+    eprintln!(
+        "1833 R123 每书备份对跑：三轮备份轮换收敛（keep=2 双腿域恰 2 份、无关文件不动）→列举/越界 400 同码→删书位恢复逐文件回归→篡改包 400 拒且无部分写盘→次新归档恢复正常"
+    );
+}

@@ -198,6 +198,14 @@ export const ProjectConfigSchema = z.object({
   trash: z.object({
     retentionDays: z.number().int().positive().optional(),
   }).optional(),
+  // ── R123 批一/1833 号：每书备份段（Rust BackupConfig 镜像，models/project.rs）──
+  // 批一落 directory+keepPerBook（手动备份与轮换）；intervalHours 批二随定时
+  // 接线再加。默认关：directory 缺省=功能不动作。keepPerBook 合法域 1..=52 在
+  // 端点层判定（越界 400），schema 只负责键面（strict 根认识该键）。
+  backup: z.object({
+    directory: z.string().min(1).optional(),
+    keepPerBook: z.number().int().optional(),
+  }).optional(),
   // ── 1429 号：inputGovernanceMode 遗留键容忍（686 号删管线遗留，709 同族）──
   // 686 号随 TS 上游 e7c04465 删除 legacy 输入治理管线，Rust 侧
   //（engine-rs project_config_routes.rs 头注）对齐备案「inkos.json 遗留

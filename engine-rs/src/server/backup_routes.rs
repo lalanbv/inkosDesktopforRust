@@ -51,13 +51,13 @@ const BACKUP_ROOT_ENTRIES: [&str; 10] = [
     "radar",
     "worlds",
 ];
-const PACKAGE_ROOT_NAME: &str = "inkos-backup";
-const MANIFEST_NAME: &str = "backup-manifest.json";
+pub(crate) const PACKAGE_ROOT_NAME: &str = "inkos-backup";
+pub(crate) const MANIFEST_NAME: &str = "backup-manifest.json";
 const TAR_MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
-struct ArchiveEntry {
-    name: String,
-    bytes: Vec<u8>,
+pub(crate) struct ArchiveEntry {
+    pub(crate) name: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 fn is_existing(path: &Path) -> bool {
@@ -98,7 +98,7 @@ fn is_manifest_entry(name: &str) -> bool {
 /// 保的是在用的数据；回收站是待清理的东西（R60 保留期），带进包里只会让包变大、
 /// 还原时把已废内容一并带回来。项目根顶层的书级回收站 `.trash/` 不在白名单里，
 /// 本就不进包。TS 腿 `cp` 的 filter 同一条规则。
-fn copy_recursive(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_recursive(source: &Path, target: &Path) -> std::io::Result<()> {
     let meta = std::fs::metadata(source)?;
     if meta.is_dir() {
         std::fs::create_dir_all(target)?;
@@ -121,7 +121,11 @@ fn copy_recursive(source: &Path, target: &Path) -> std::io::Result<()> {
 
 /// staging 相对文件清单（跳 .DS_Store；排序与 TS localeCompare 对齐为字节序，
 /// 对 ASCII 路径等价——项目路径规范为 snake_case/中文无重音差异）。
-fn list_archive_files(dir: &Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+pub(crate) fn list_archive_files(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<String>,
+) -> std::io::Result<()> {
     let mut children: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     children.sort_by_key(|child| child.file_name());
     for child in children {
@@ -431,7 +435,11 @@ fn current_millis() -> u128 {
         .unwrap_or(0)
 }
 
-fn run_import(root: &Path, body: &[u8], confirm: bool) -> Result<serde_json::Value, String> {
+pub(crate) fn run_import(
+    root: &Path,
+    body: &[u8],
+    confirm: bool,
+) -> Result<serde_json::Value, String> {
     run_import_with_clock(root, body, confirm, IntroducedMode::Ignore, current_millis)
 }
 
@@ -484,7 +492,7 @@ fn manifest_introduced_list(manifest: &serde_json::Value) -> IntroducedList {
 /// 跨平台一致；向量表 `backup-introduced-path-vectors.json` 双端断言同文件）。
 /// introduced 清单来自 manifest JSON 自由字符串，不经 tar 条目安全三则——
 /// 不安全路径若放行可删 root 外任意文件（unlink 对绝对/穿越名直达盘外）。
-fn is_safe_relative_path(path: &str) -> bool {
+pub(crate) fn is_safe_relative_path(path: &str) -> bool {
     if path.is_empty() || path.contains('\0') || path.contains('\\') || path.starts_with('/') {
         return false;
     }
@@ -979,7 +987,7 @@ pub async fn rollback(
 
 /// 解析（可能 gzip 的）tar 归档；安全三则内置（TS `tar-read.ts` 同语义）。
 /// 返回 `(文件条目, 被拒绝条目名)`——拒绝项非空时调用方整包 400。
-fn parse_archive(body: &[u8]) -> Result<(Vec<ArchiveEntry>, Vec<String>), String> {
+pub(crate) fn parse_archive(body: &[u8]) -> Result<(Vec<ArchiveEntry>, Vec<String>), String> {
     let mut entries = Vec::new();
     let mut rejected = Vec::new();
     let mut total: u64 = 0;
@@ -1051,7 +1059,7 @@ fn parse_archive(body: &[u8]) -> Result<(Vec<ArchiveEntry>, Vec<String>), String
 }
 
 /// ISO-8601 UTC 时间戳（manifest createdAt；避免为单一字段引入 chrono）。
-fn iso_now() -> String {
+pub(crate) fn iso_now() -> String {
     let millis = current_millis();
     let secs = (millis / 1000) as u64;
     let ms = millis % 1000;

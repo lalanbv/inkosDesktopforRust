@@ -543,6 +543,7 @@ fn probe_llm_config() -> (LLMConfig, LLMConfig) {
 fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
     let base = |detection: Option<DetectionConfig>,
                 trash: Option<crate::models::project::TrashConfig>,
+                backup: Option<crate::models::project::BackupConfig>,
                 model_overrides: Option<
         std::collections::HashMap<String, crate::models::project::ModelOverrideValue>,
     >|
@@ -562,6 +563,7 @@ fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
                 revision_gate: crate::models::book::RevisionGateVal::Strict,
             },
             trash,
+            backup,
             research_search: crate::models::project::ResearchSearchConfig {
                 enabled: false,
                 provider: crate::models::project::ResearchProvider::Tavily,
@@ -588,7 +590,7 @@ fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
             },
         }
     };
-    let minimal = base(None, None, None);
+    let minimal = base(None, None, None, None);
     let maximal = base(
         Some(DetectionConfig {
             provider: crate::models::project::DetectionProvider::Custom,
@@ -601,6 +603,10 @@ fn probe_project_config() -> (ProjectConfig, ProjectConfig) {
             protected_names: Vec::new(),
         }),
         Some(crate::models::project::TrashConfig::default()),
+        Some(crate::models::project::BackupConfig {
+            directory: Some(String::new()),
+            keep_per_book: Some(2),
+        }),
         Some(std::collections::HashMap::from([(
             String::new(),
             crate::models::project::ModelOverrideValue::Str(String::new()),

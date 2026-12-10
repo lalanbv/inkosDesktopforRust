@@ -13,6 +13,7 @@ pub mod agent_production;
 pub mod agent_route;
 pub mod audit_route;
 pub mod backup_routes;
+pub mod book_backup_routes;
 pub mod book_create_routes;
 pub mod books_routes;
 pub mod books_state_routes;
@@ -543,6 +544,21 @@ fn books_domain_router(
         .route(
             "/api/v1/backup/export",
             get(backup_routes::export).with_state(books.clone()),
+        )
+        // R123 批一/1833 号：每书备份到用户目录（手动备份+轮换+恢复；与 TS
+        // /api/v1/books/:id/backup{,-restore} 与 /books/:id/backups 同契约，
+        // 受 route-parity 守卫约束）。
+        .route(
+            "/api/v1/books/{id}/backup",
+            post(book_backup_routes::backup).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/backups",
+            get(book_backup_routes::backups).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/backup-restore",
+            post(book_backup_routes::backup_restore).with_state(books.clone()),
         )
         .route(
             "/api/v1/backup/import",

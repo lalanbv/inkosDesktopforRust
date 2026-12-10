@@ -12,6 +12,7 @@
       "writing"
     ],
     "conditional": [
+      "backup",
       "detection",
       "modelOverrides",
       "trash"
@@ -57,6 +58,25 @@
         "required": [
           "model"
         ],
+        "type": "object"
+      },
+      "BackupConfig": {
+        "properties": {
+          "directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keepPerBook": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ChapterReviewModeVal": {
@@ -626,6 +646,16 @@
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+      "backup": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BackupConfig"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "daemon": {
         "$ref": "#/$defs/DaemonConfig",
         "default": {
@@ -723,11 +753,13 @@
   },
   "name": "projectConfig",
   "nullableKeys": [
+    "backup",
     "detection",
     "modelOverrides",
     "trash"
   ],
   "probeMaximalKeys": [
+    "backup",
     "daemon",
     "detection",
     "foundation",

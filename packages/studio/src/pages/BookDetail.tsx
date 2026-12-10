@@ -26,6 +26,7 @@ import { ExportPreviewCard } from "../components/ExportPreviewCard";
 import { BookOutdraftSection } from "../components/BookOutdraftPanel";
 import { SeriesCanonPanel } from "../components/SeriesCanonPanel";
 import { ContextLensPanel } from "../components/ContextLensPanel";
+import { BookBackupSection } from "../components/BookBackupSection";
 import { DeconstructPanel } from "../components/DeconstructPanel";
 import { DirectorPanel } from "../components/DirectorPanel";
 import type { Theme } from "../hooks/use-theme";
@@ -1046,6 +1047,9 @@ export function BookDetail({
 
       {/* R21/391 号：上下文透视（回放每章装配清单，纯读）。 */}
       <ContextLensPanel bookId={bookId} />
+
+      {/* R123 批一/1833 号：每书备份到用户目录（手动备份+轮换+恢复入口）。 */}
+      <BookBackupSection bookId={bookId} />
 
       {/* R20/390 号：系列正典共享（跨书条目一次编写、逐书命中注入）。 */}
       <SeriesCanonPanel bookId={bookId} />

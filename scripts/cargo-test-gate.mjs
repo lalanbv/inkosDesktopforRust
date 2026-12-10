@@ -34,15 +34,23 @@
 // cargo 早已打印完 `test result:` 门禁也不返回。现在：engine-rs 90 分钟 / src-tauri
 // 45 分钟预算 + 零输出看门狗（cargo 编译期不计）+ 子进程退出即返回 + 整树回收；
 // 挂死即止并按 124 退出，红报自带击杀前进程树与挂起进程堆栈采样。
+//
+// 1832 号（结论落盘台账）：每步结论**先落盘、后打印**。此前绿红结论只走
+// stdout/stderr 管道——宿主恰在结论出管道前回收整树时（2026-12-10 实录：
+// src-tauri 全绿 26 目标 ×622 passed、engine-rs duel 恰地板 45/2 之后一秒内整树
+// 被杀，结论未出管道，后台等待任务对空管等待十小时），落盘日志里只剩 cargo 原始
+// 输出，完全无从判断该轮绿红，只能逐行人工对账。台账只记录不判定：写失败不影响
+// 结论与退出码（与 output.log 同纪律，落盘是附带品不是判据）。
 
 import { execFileSync } from "node:child_process";
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
+  appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_TIMEOUT_MS, describeAbort, HANG_EXIT_CODE, pruneDirsByMtime, runBounded } from "./gate-runner.mjs";
+import { DEFAULT_TIMEOUT_MS, describeAbort, gateLogDir, HANG_EXIT_CODE, pruneDirsByMtime, runBounded } from "./gate-runner.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptDir, "..");
@@ -129,7 +137,7 @@ const selfCheckOnly = process.argv.includes("--self-check-only");
 // ↔ 第 k 条 `test result:`，并用 `passed + failed + ignored === N` 交叉验证
 // 对应没错位（1666 首版按节取数在真实日志上取到 0——合成夹具没复现拼接
 // 形态，真实日志才暴露；夹具此后按真实拼接形态构造）。
-const DUEL_EXECUTED_FLOOR = 45; // 1679+1681 两轮各 +1、1685 保留期清扫 +1、1688 结构撤销 +1、1703 敏感检查对跑 +1、1722 版本清理执行面对跑 +1、1726 并发上限配置面对跑 +1、1736 SSE 帧序号契约对跑 +1、1737 R94 关联号+诊断端点对跑 +1、1744 R96 出稿清单对跑 +1、1745 R84 AI 参与度报告对跑 +1、1753 R80 缓存命中入账对跑 +1、1764 R87 轮次回退对跑 +1（18→…→30→31；1766 勘误落库号）、1793 R110 重试预算对跑 +1（31→32）、1794 R115 章索引键面保真对跑 +1（32→33）、1796 R109 批二进度面+诊断对跑 +1（33→34）、1797 R109 批三中止原因对跑 +1（34→35）、1799 R103 批一批注 CRUD 对跑 +1（35→36）、1802 R103 批二统一修改候选对跑 +1（36→37）、1803 R103 批三回复+回收站对跑 +1（37→38）、1805 R104 批一影响清单对跑 +1（38→39）、1812 R118 书名候选+改名面对跑 +1（39→40）、1816 R117 助手页面上下文对跑 +1（40→41）、1819 R119 伏笔预计回收章号对跑 +1（41→42）、1826 R107 实体卡读面对跑 +1（42→43）、1828 R112 Context Lens 读端点对跑 +1（43→44）、1830 R121 处置账本对跑 +1（44→45）
+const DUEL_EXECUTED_FLOOR = 46; // 1679+1681 两轮各 +1、1685 保留期清扫 +1、1688 结构撤销 +1、1703 敏感检查对跑 +1、1722 版本清理执行面对跑 +1、1726 并发上限配置面对跑 +1、1736 SSE 帧序号契约对跑 +1、1737 R94 关联号+诊断端点对跑 +1、1744 R96 出稿清单对跑 +1、1745 R84 AI 参与度报告对跑 +1、1753 R80 缓存命中入账对跑 +1、1764 R87 轮次回退对跑 +1（18→…→30→31；1766 勘误落库号）、1793 R110 重试预算对跑 +1（31→32）、1794 R115 章索引键面保真对跑 +1（32→33）、1796 R109 批二进度面+诊断对跑 +1（33→34）、1797 R109 批三中止原因对跑 +1（34→35）、1799 R103 批一批注 CRUD 对跑 +1（35→36）、1802 R103 批二统一修改候选对跑 +1（36→37）、1803 R103 批三回复+回收站对跑 +1（37→38）、1805 R104 批一影响清单对跑 +1（38→39）、1812 R118 书名候选+改名面对跑 +1（39→40）、1816 R117 助手页面上下文对跑 +1（40→41）、1819 R119 伏笔预计回收章号对跑 +1（41→42）、1826 R107 实体卡读面对跑 +1（42→43）、1828 R112 Context Lens 读端点对跑 +1（43→44）、1830 R121 处置账本对跑 +1（44→45）、1833 R123 每书备份轮换+恢复对跑 +1（45→46）
 const DUEL_EXEMPT_CEILING = 2;
 const DUEL_LEDGER_ENV = "INKOS_DUEL_LEDGER";
 // 当前树形态的对跑总数 = 真跑地板 + 豁免上限。自检里「恰在两个水位上」的夹具
@@ -472,6 +480,32 @@ if (!cargoAvailable()) {
   process.exit(3);
 }
 
+// ── 1832 号：门禁结论台账（先落盘、后打印）──
+// 与运行器日志同目录（gateLogDir 每进程一份，首个调用者的 tag 定名）；只追加、
+// 不判定，写失败静默（结论仍照常走 console）。时间戳用本地钟点，与日志目录名
+// 的本地时间戳同一口径。
+function localTimestamp() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
+let verdictLedgerPath = null;
+
+function appendVerdict(line) {
+  try {
+    if (verdictLedgerPath === null) {
+      verdictLedgerPath = join(gateLogDir("cargo-test-gate"), "gate-verdict.log");
+    }
+    appendFileSync(verdictLedgerPath, `${localTimestamp()} ${line}\n`);
+  } catch {
+    // 落盘失败不阻断——结论仍走 console
+  }
+}
+
+/** 台账/红报共用的子进程退出形态一句话（status 为 null = 被信号杀死）。 */
+const describeExit = (run) => `exit=${run.status ?? "null"}${run.signal ? `/${run.signal}` : ""}${run.aborted ? `，中止 ${run.abortReason}` : ""}`;
+
 // ── 前置哨兵：Rust 供应链漏洞审计（570 号）──
 // audit:rust（RustSec，engine-rs+src-tauri 双 Cargo.lock）先于全目标测试：
 // Cargo.lock 变更在测试跑完之前即被拦截。此前 audit:rust 是孤立脚本——
@@ -491,6 +525,7 @@ const SCHEMA_EXPORT_TIMEOUT_MS = 20 * 60_000;
     echo: true,
     timeoutMs: AUDIT_TIMEOUT_MS,
   });
+  appendVerdict(`audit-rust（双 Cargo.lock）${audit.aborted || audit.status !== 0 ? `拦截——${describeExit(audit)}` : "全绿"}；日志 ${audit.logDir}`);
   if (audit.aborted || audit.status !== 0) {
     console.error(
       `✗ Rust 供应链审计未通过（exit ${audit.status ?? 1}${audit.aborted ? `，中止原因 ${audit.abortReason}` : ""}）——先清漏洞再进测试门禁`,
@@ -506,6 +541,7 @@ let abortedCrate = "";
 for (const crate of crates) {
   const dir = join(repoRoot, crate);
   if (!existsSync(join(dir, "Cargo.toml"))) {
+    appendVerdict(`${crate}: 无 Cargo.toml——目录名写错？`);
     console.error(`✗ ${crate}: 无 Cargo.toml（目录名写错？）`);
     failed = true;
     continue;
@@ -533,6 +569,7 @@ for (const crate of crates) {
   if (run.aborted) {
     // 红报（击杀前进程树 / 日志尾部 / 堆栈采样路径）由运行器打印；挂死的 crate 之后
     // 不再跑下一把（机器状态已不可信）。
+    appendVerdict(`${crate} 测试中止——${describeExit(run)}，后续目标未跑；日志 ${logDir}`);
     console.error(`✗ ${crate}: 测试门禁中止（${run.abortReason}）；日志目录 ${logDir}`);
     failed = true;
     abortedReason = run.abortReason;
@@ -554,6 +591,12 @@ for (const crate of crates) {
     0,
   );
 
+  const crateGreen = run.status === 0 && failedLines.length === 0 && oks > 0;
+  appendVerdict(
+    `${crate} 测试 ${describeExit(run)}——${oks}/${resultLines.length} 目标含 result 行、累计 ${passedTotal} passed`
+    + `${failedLines.length > 0 ? `、FAILED ${failedLines.length}` : ""} → ${crateGreen ? "全绿" : "拦截"}；日志 ${logDir}`,
+  );
+
   if (run.status !== 0 || failedLines.length > 0 || oks === 0) {
     const lines = output.split("\n");
     const picked = lines.filter(
@@ -573,10 +616,12 @@ for (const crate of crates) {
     const verdict = duelVerdict(parsed);
     const roster = parsed.exempted.length ? `：${parsed.exempted.join(", ")}` : "";
     if (!verdict.ok) {
+      appendVerdict(`${crate} duel 拦截——${verdict.reason}；台账 ${duelLedgerFile}`);
       console.error(`✗ ${crate}: ${verdict.reason}；台账 ${duelLedgerFile}；豁免清单${roster || "：(无)"}`);
       failed = true;
       continue;
     }
+    appendVerdict(`${crate} duel 真跑 ${parsed.executed} / 豁免 ${parsed.exempted.length}（地板 ${DUEL_EXECUTED_FLOOR} / 上限 ${DUEL_EXEMPT_CEILING}）全绿`);
     console.log(`  duel 真跑 ${parsed.executed} / 豁免 ${parsed.exempted.length}（地板 ${DUEL_EXECUTED_FLOOR} / 上限 ${DUEL_EXEMPT_CEILING}）${roster}`);
 
     // 1770 号：R68 schema-export 新鲜度守卫常驻入主门禁（增量 ~0.1s；
@@ -588,6 +633,7 @@ for (const crate of crates) {
       { cwd: dir, env, logDir, splitStreams: true, timeoutMs: SCHEMA_EXPORT_TIMEOUT_MS },
     );
     if (schemaRun.aborted) {
+      appendVerdict(`${crate} schema-export 中止——${describeExit(schemaRun)}`);
       console.error(`✗ ${crate}: schema-export 新鲜度守卫中止（${schemaRun.abortReason}）；日志目录 ${logDir}`);
       failed = true;
       abortedReason = schemaRun.abortReason;
@@ -597,6 +643,7 @@ for (const crate of crates) {
     const schemaOutput = `${schemaRun.stdout ?? ""}\n${schemaRun.stderr ?? ""}`;
     const schemaVerdict = checkSchemaExportResult(schemaRun.status, schemaOutput);
     if (!schemaVerdict.ok) {
+      appendVerdict(`${crate} schema-export 拦截——${schemaVerdict.reason}`);
       const schemaLines = schemaOutput.split("\n");
       const schemaPicked = schemaLines.filter((l) => /panicked|FAILED|assertion|error/.test(l));
       console.error(schemaPicked.slice(0, 30).join("\n") || schemaLines.slice(-30).join("\n"));
@@ -604,6 +651,7 @@ for (const crate of crates) {
       failed = true;
       continue;
     }
+    appendVerdict(`${crate} schema-export 全绿（${schemaVerdict.passed} passed，≥ 地板 ${SCHEMA_EXPORT_MIN_PASSED}）`);
     console.log(`  schema-export 新鲜度全绿（${schemaVerdict.passed} passed，≥ 地板 ${SCHEMA_EXPORT_MIN_PASSED}）`);
   }
 
@@ -621,5 +669,13 @@ for (const crate of crates) {
 
 if (abortedReason !== null) {
   console.error(`✗ ${abortedCrate} 的子进程${describeAbort(abortedReason)}（${abortedReason}），后续目标未跑，按 ${HANG_EXIT_CODE} 退出`);
+}
+appendVerdict(
+  `final rc=${abortedReason !== null ? HANG_EXIT_CODE : failed ? 1 : 0}`
+  + `${abortedReason !== null ? `（${abortedCrate} ${abortedReason}，后续目标未跑）` : failed ? "（存在拦截项，逐步见上）" : "（audit 与全部 crate 全绿）"}`
+  + `${verdictLedgerPath === null ? "" : `；台账 ${verdictLedgerPath}`}`,
+);
+if (verdictLedgerPath !== null) {
+  console.log(`\n门禁结论台账（每步绿红先落盘后打印，宿主回收整树后盘上仍有完整结论链）：${verdictLedgerPath}`);
 }
 process.exit(abortedReason !== null ? HANG_EXIT_CODE : failed ? 1 : 0);

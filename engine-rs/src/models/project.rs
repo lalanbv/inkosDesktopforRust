@@ -470,6 +470,8 @@ pub struct ProjectConfig {
     pub writing: WritingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<TrashConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupConfig>,
     pub research_search: ResearchSearchConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_overrides: Option<HashMap<String, ModelOverrideValue>>,
@@ -503,6 +505,21 @@ fn default_writing() -> WritingConfig {
 pub struct TrashConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_days: Option<u64>,
+}
+
+// ── 每书备份段（R123 批一/1833 号；TS models/project.ts backup 镜像）──
+// 批一落 directory+keepPer_book（手动备份与轮换）；interval_hours 批二随定时
+// 接线再加。默认关：directory 缺省=功能不动作。keep_per_book 合法域 1..=52
+// 在端点层判定（越界 400）。skip_serializing_if：没配过的项目序列化形态
+// 保持原样（键面夹具不动）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema-export", derive(schemars::JsonSchema))]
+pub struct BackupConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_per_book: Option<u64>,
 }
 
 #[cfg(test)]

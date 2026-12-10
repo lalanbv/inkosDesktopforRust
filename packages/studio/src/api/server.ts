@@ -311,6 +311,7 @@ import {
   snapshotStagingDatabases,
   writeDailyDbSnapshots,
 } from "./backup-snapshot.js";
+import { createBookBackup, listBookBackups, restoreBookBackup } from "./book-backup.js";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSafeBookId } from "./safety.js";
 import { analyzeStyleFingerprint } from "./style-fingerprint.js";
@@ -8530,6 +8531,53 @@ function yamlScalar(value: unknown): string {
   // Rust backup_routes.rs 为 443 号逐字移植——本嫁接后双端线格式对齐。
   // staging 聚合 books/ + inkos.json + .inkos/（secrets 默认排除）+ prompt/ +
   // manifest → inkos-backup/ 前缀 tar.gz；sessions/ 默认排除（scope 仅记录）。
+
+  // ── R123 批一/1833 号：每书备份到用户目录（手动备份+轮换+恢复；批二=定时与启动补做）──
+  // POST /api/v1/books/:id/backup         {directory, keepPerBook} → 归档+轮换
+  // GET  /api/v1/books/:id/backups?directory= → 归档清单与占用
+  // POST /api/v1/books/:id/backup-restore {directory, name} → 校验后恢复（书位须空，409）
+  app.post("/api/v1/books/:id/backup", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req
+      .json<{ directory?: unknown; keepPerBook?: unknown }>()
+      .catch(() => ({}) as { directory?: unknown; keepPerBook?: unknown });
+    const outcome = await createBookBackup(
+      root,
+      id,
+      typeof body.directory === "string" ? body.directory : "",
+      typeof body.keepPerBook === "number" ? body.keepPerBook : Number.NaN,
+    );
+    if ("ok" in outcome) return c.json(outcome);
+    return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
+  });
+
+  app.get("/api/v1/books/:id/backups", async (c) => {
+    const id = c.req.param("id");
+    const outcome = await listBookBackups(root, id, c.req.query("directory") ?? "");
+    if ("ok" in outcome) return c.json(outcome);
+    return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
+  });
+
+  app.post("/api/v1/books/:id/backup-restore", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req
+      .json<{ directory?: unknown; name?: unknown }>()
+      .catch(() => ({}) as { directory?: unknown; name?: unknown });
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const outcome = await restoreBookBackup(
+        root,
+        id,
+        typeof body.directory === "string" ? body.directory : "",
+        typeof body.name === "string" ? body.name : "",
+      );
+      if ("ok" in outcome) return c.json(outcome);
+      return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
+    } finally {
+      await releaseLock();
+    }
+  });
+
 
   // 938/939 号：备份域对照引擎数据目录全集补缺（works/translations/
   // genres/skills/radar/worlds——缺失即对应用户数据不进备份；import 为
