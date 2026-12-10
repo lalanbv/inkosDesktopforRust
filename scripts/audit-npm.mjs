@@ -116,6 +116,10 @@ const ACCEPTED = new Map([
   // identity 校验）；暴露面=单机桌面无远程攻击者可控的单签名假设入口。
   // anthropic SDK 换库时移除本条即恢复拦截。
   ["@stablelib/ed25519", { ids: ["GHSA-x3ff-w252-2g7j"], reason: "moderate；无补丁线（stablelib 冻结，1.0.3 即终态）；earendil pi-ai→@anthropic-ai/sdk 传递链，签名 malleability 非密钥泄露且单机桌面无该假设攻击面", since: "1762" }],
+  // 备案（1831 让位改号轮）：css-what 三条 moderate（GHSA-2xp8-p559-r942 /
+  // GHSA-9j36-46c5-8qff / GHSA-4x64-245j-54h4，选择器解析可用性族）曾在白名单
+  // 登记定性——并行会话 1830 号（62cdd170）以 override 直达补丁线（css-select@<7
+  // 升 7.0.0→css-what 8.1.0）先行出清，白名单死条目随之摘除；条目移除即恢复拦截。
 ]);
 
 const args = process.argv.slice(2);

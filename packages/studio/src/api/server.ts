@@ -284,6 +284,20 @@ import {
   parseImpactNoticesFile,
   upsertImpactNotice,
 } from "@actalk/inkos-core";
+// R121 批一/1830 号：审校发现的处置账本（engine-rs review_ledger.rs 镜像）。
+import {
+  applyReviewDisposition,
+  chapterReviewContentHash,
+  filterFindingsByLedger,
+  normalizeFindingText,
+  parseReviewLedgerFile,
+  projectLedgerEntries,
+  REVIEW_DISPOSITION_STATUSES,
+  reviewLedgerRelativePath,
+  revokeReviewDisposition,
+  type LedgerFinding,
+  type ReviewLedgerFile,
+} from "@actalk/inkos-core";
 import { BUILTIN_PROMPT_PACKS, BUILTIN_PROMPTS } from "@actalk/inkos-core/prompts/builtin-prompts-data";
 import { access, appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, lstat, writeFile } from "node:fs/promises";
 import { buildTarArchive, listArchiveFiles } from "../lib/tar-write.js";
@@ -4210,6 +4224,188 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return llmConfigResponse(c, e) ?? c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
     } finally {
       await releaseLock();
+    }
+  });
+
+  // ── R121 批一/1830 号：审校发现的处置账本（story/runtime/review-ledger.json）──
+  // GET    /books/:id/review-ledger                 列表（宽松读 + stale 读面派生）
+  // POST   /books/:id/review-ledger/dispositions    处置（修订号冲突 409）
+  // POST   /books/:id/review-ledger/revoke          撤销（修订号冲突 409）
+  // POST   /books/:id/review-ledger/filter          复跑过滤投影（审查管线与对跑共用）
+  const readReviewLedgerFile = async (bookId: string): Promise<ReviewLedgerFile> => {
+    const path = join(state.bookDir(bookId), reviewLedgerRelativePath());
+    const text = await readFile(path, "utf-8").catch(() => "");
+    return parseReviewLedgerFile(text);
+  };
+
+  const writeReviewLedgerFile = async (bookId: string, file: ReviewLedgerFile): Promise<void> => {
+    const path = join(state.bookDir(bookId), reviewLedgerRelativePath());
+    await mkdir(dirname(path), { recursive: true });
+    await writeTextAtomic(path, `${JSON.stringify(file, null, 2)}\n`);
+  };
+
+  /** 章正文指纹；章文件缺失/读不到 → null（读面不臆测）。 */
+  const ledgerChapterContentHash = async (
+    bookId: string,
+    chapter: number,
+  ): Promise<string | null> => {
+    const chaptersDir = join(state.bookDir(bookId), "chapters");
+    const files = await readdir(chaptersDir).catch(() => [] as string[]);
+    const match = findChapterFileByNumber(files, chapter);
+    if (!match) return null;
+    const content = await readFile(join(chaptersDir, match), "utf-8").catch(() => null);
+    return content === null ? null : chapterReviewContentHash(content, chapter);
+  };
+
+  const reviewLedgerRevisionConflict = (file: ReviewLedgerFile, expected: number) =>
+    expected !== file.revision;
+
+  app.get("/api/v1/books/:id/review-ledger", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const file = await readReviewLedgerFile(id);
+      const hashByChapter = new Map<number, string>();
+      for (const entry of file.entries) {
+        if (hashByChapter.has(entry.chapter)) continue;
+        const hash = await ledgerChapterContentHash(id, entry.chapter);
+        if (hash !== null) hashByChapter.set(entry.chapter, hash);
+      }
+      return c.json({
+        ok: true,
+        version: file.version,
+        revision: file.revision,
+        entries: projectLedgerEntries(file.entries, hashByChapter),
+      });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
+    }
+  });
+
+  app.post("/api/v1/books/:id/review-ledger/dispositions", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    const chapter = body.chapter;
+    if (typeof chapter !== "number" || !Number.isInteger(chapter) || chapter < 1) {
+      return c.json({ error: "chapter must be a positive integer" }, 400);
+    }
+    const text = body.text;
+    if (typeof text !== "string" || normalizeFindingText(text).length === 0) {
+      return c.json({ error: "text must be a non-empty string" }, 400);
+    }
+    const status = body.status;
+    if (
+      typeof status !== "string" ||
+      !(REVIEW_DISPOSITION_STATUSES as readonly string[]).includes(status)
+    ) {
+      return c.json({ error: "status must be one of verified|author-intent|planned|ignored" }, 400);
+    }
+    const revision = body.revision;
+    if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
+      return c.json({ error: "revision must be a non-negative integer" }, 400);
+    }
+    const category = typeof body.category === "string" ? body.category : undefined;
+    const reason =
+      typeof body.reason === "string" && normalizeFindingText(body.reason).length > 0
+        ? body.reason
+        : undefined;
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const file = await readReviewLedgerFile(id);
+      if (reviewLedgerRevisionConflict(file, revision)) {
+        return c.json({ error: "review-ledger revision conflict", revision: file.revision }, 409);
+      }
+      const contentHash = await ledgerChapterContentHash(id, chapter);
+      if (contentHash === null) {
+        return c.json({ error: "chapter not found" }, 404);
+      }
+      const { file: next, entry } = applyReviewDisposition(file, {
+        chapter,
+        category,
+        text,
+        status: status as (typeof REVIEW_DISPOSITION_STATUSES)[number],
+        reason,
+        contentHash,
+        now: new Date().toISOString(),
+      });
+      await writeReviewLedgerFile(id, next);
+      return c.json({ ok: true, revision: next.revision, entry });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.post("/api/v1/books/:id/review-ledger/revoke", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    const entryId = body.id;
+    if (typeof entryId !== "string" || entryId.length === 0) {
+      return c.json({ error: "id must be a non-empty string" }, 400);
+    }
+    const revision = body.revision;
+    if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
+      return c.json({ error: "revision must be a non-negative integer" }, 400);
+    }
+    const releaseLock = await state.acquireBookLock(id);
+    try {
+      const file = await readReviewLedgerFile(id);
+      if (reviewLedgerRevisionConflict(file, revision)) {
+        return c.json({ error: "review-ledger revision conflict", revision: file.revision }, 409);
+      }
+      const { file: next, removed } = revokeReviewDisposition(file, { id: entryId });
+      if (removed) await writeReviewLedgerFile(id, next);
+      return c.json({ ok: true, revision: next.revision, removed });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
+    } finally {
+      await releaseLock();
+    }
+  });
+
+  app.post("/api/v1/books/:id/review-ledger/filter", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    const chapter = body.chapter;
+    if (typeof chapter !== "number" || !Number.isInteger(chapter) || chapter < 1) {
+      return c.json({ error: "chapter must be a positive integer" }, 400);
+    }
+    const rawFindings = body.findings;
+    if (!Array.isArray(rawFindings)) {
+      return c.json({ error: "findings must be an array" }, 400);
+    }
+    const findings: LedgerFinding[] = [];
+    for (const item of rawFindings) {
+      const record = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      const text = record.text;
+      if (typeof text !== "string" || normalizeFindingText(text).length === 0) {
+        return c.json({ error: "finding.text must be a non-empty string" }, 400);
+      }
+      findings.push({
+        text,
+        ...(typeof record.category === "string" ? { category: record.category } : {}),
+      });
+    }
+    try {
+      let contentHash = typeof body.contentHash === "string" && body.contentHash.length > 0
+        ? body.contentHash
+        : undefined;
+      if (contentHash === undefined) {
+        contentHash = (await ledgerChapterContentHash(id, chapter)) ?? undefined;
+        if (contentHash === undefined) {
+          return c.json({ error: "chapter not found" }, 404);
+        }
+      }
+      const file = await readReviewLedgerFile(id);
+      const result = filterFindingsByLedger(findings, file.entries, chapter, contentHash);
+      return c.json({
+        ok: true,
+        reported: result.reported,
+        swallowed: result.swallowed,
+        staleEntryIds: result.staleEntryIds,
+      });
+    } catch (e) {
+      return llmConfigResponse(c, e) ?? c.json({ error: String(e) }, 500);
     }
   });
 

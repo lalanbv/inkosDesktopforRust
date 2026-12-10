@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 // subpath 导入同 book-settings-draft（主入口拖 node:async_hooks 链进浏览器面）
 import type { BookStatus } from "@actalk/inkos-core/models/book";
 import { escapeForPrompt } from "@actalk/inkos-core/utils/title-candidates";
-import { formatAuditOutcome, summarizeAuditResult } from "../lib/audit-outcome";
+import { extractAuditFindings, formatAuditOutcome, summarizeAuditResult, type AuditFindingView } from "../lib/audit-outcome";
+import { ReviewFindingsPanel } from "../components/ReviewFindingsPanel";
 import { ChapterTrashPanel } from "../components/ChapterTrashPanel";
 import { VersionRetentionPanel } from "../components/VersionRetentionPanel";
 import { AiProvenancePanel } from "../components/AiProvenancePanel";
@@ -257,6 +258,8 @@ export function BookDetail({
   // 1162 号：审计按章在途守卫——同排 rewrite/revise/sync 全有按章数组守卫+
   // disabled+spinner，唯 audit 裸奔（955 双提交族补扫的本排最后一块）。
   const [auditingChapters, setAuditingChapters] = useState<ReadonlyArray<number>>([]);
+  // R121 批一/1830 号：最近一次审查的发现项（双形态归一）——章行下方处置面板数据源。
+  const [auditFindings, setAuditFindings] = useState<Record<number, ReadonlyArray<AuditFindingView>>>({});
   // R48a/1642 号：结构操作 revision 链式乐观并发——上一次结构操作响应的
   // revision（首次 undefined=跳过校验；409=集合并发变更，提示刷新重试）。
   const [structureRevision, setStructureRevision] = useState<string | undefined>(undefined);
@@ -836,6 +839,8 @@ export function BookDetail({
     try {
       // 961 号：双形态归一（Rust {passed,issues} / TS 2.0 {summary,observations}）。
       const auditResult = await fetchJson<unknown>(`/books/${bookId}/audit/${chapterNum}`, { method: "POST" });
+      // R121 批一/1830 号：发现项归一进章行处置面板（审查响应已是账本过滤后上报面）。
+      setAuditFindings((prev) => ({ ...prev, [chapterNum]: extractAuditFindings(auditResult) }));
       notify(formatAuditOutcome(summarizeAuditResult(auditResult)));
       refetch();
     } catch (e) {
@@ -1345,6 +1350,9 @@ export function BookDetail({
               {chapters.map((ch, index) => {
                 const staggerClass = `stagger-${Math.min(index + 1, 5)}`;
                 return (
+                // R121 批一/1830 号：根节点换 Fragment——审查发现处置面板以第二行
+                // （colSpan 全宽）挂在本章行下。
+                <>
                 <tr
                   key={ch.number}
                   draggable
@@ -1501,6 +1509,20 @@ export function BookDetail({
                     </div>
                   </td>
                 </tr>
+                {(auditFindings[ch.number]?.length ?? 0) > 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-6 pb-3">
+                      {/* R121 批一/1830 号：审查发现处置面板（每条四种处置+理由；
+                          账本折叠列表含「待确认」stale 徽标与撤销）。 */}
+                      <ReviewFindingsPanel
+                        bookId={bookId}
+                        chapter={ch.number}
+                        findings={auditFindings[ch.number] ?? []}
+                      />
+                    </td>
+                  </tr>
+                )}
+                </>
                 );
               })}
             </tbody>

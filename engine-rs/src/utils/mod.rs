@@ -82,6 +82,7 @@ pub mod pov_filter;
 pub mod promise_ledger;
 pub mod quality_trend;
 pub mod resume_advice;
+pub mod review_ledger;
 pub mod rule_experience_engine;
 pub mod run_log;
 pub mod runtime_writer;

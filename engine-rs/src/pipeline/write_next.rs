@@ -1368,6 +1368,34 @@ async fn write_next_chapter_locked(
         }
     }
 
+    // ── R121 批一/1830 号：审查问题先过处置账本再落盘/上报（重写同章场景——
+    // 处置指纹未变的抑制态问题不再上报；指纹已变全 stale 不过滤）。指标沉淀
+    // （R3 面在上方）记审查器原样产出；此处过滤后的 issues 进章索引与管线结果。──
+    {
+        let ledger_text = tokio::fs::read_to_string(
+            book_dir
+                .join("story")
+                .join("runtime")
+                .join(crate::utils::review_ledger::REVIEW_LEDGER_FILE_NAME),
+        )
+        .await
+        .unwrap_or_default();
+        let ledger = crate::utils::review_ledger::parse_review_ledger_file(&ledger_text);
+        if !ledger.entries.is_empty() {
+            let content_hash = crate::utils::review_ledger::chapter_review_content_hash(
+                &final_content,
+                chapter_number,
+            );
+            let (filtered, _) = crate::agents::continuity::filter_audit_result_by_ledger(
+                &audit_result,
+                &ledger.entries,
+                chapter_number,
+                &content_hash,
+            );
+            audit_result = filtered;
+        }
+    }
+
     // ── 5. 落盘 ──
     let status_enum = match chapter_status {
         "state-degraded" => crate::models::chapter::ChapterStatus::StateDegraded,

@@ -2468,6 +2468,376 @@ pub async fn post_impact_notices_acknowledge(
         .into_response()
 }
 
+// ── R121 批一/1830 号：审校发现的处置账本（story/runtime/review-ledger.json）──
+//
+// GET  /books/{id}/review-ledger                 列表（宽松读 + stale 读面派生）
+// POST /books/{id}/review-ledger/dispositions    处置（修订号冲突 409）
+// POST /books/{id}/review-ledger/revoke          撤销（修订号冲突 409）
+// POST /books/{id}/review-ledger/filter          复跑过滤投影（审查管线与对跑共用）
+//
+// TS 同契约（server.ts 同区）；错误文案两腿逐字同。
+
+async fn read_review_ledger_file(
+    book_dir: &std::path::Path,
+) -> crate::utils::review_ledger::ReviewLedgerFile {
+    match tokio::fs::read_to_string(
+        book_dir
+            .join("story")
+            .join("runtime")
+            .join(crate::utils::review_ledger::REVIEW_LEDGER_FILE_NAME),
+    )
+    .await
+    {
+        Ok(text) => crate::utils::review_ledger::parse_review_ledger_file(&text),
+        Err(_) => crate::utils::review_ledger::default_review_ledger_file(),
+    }
+}
+
+async fn write_review_ledger_file(
+    book_dir: &std::path::Path,
+    file: &crate::utils::review_ledger::ReviewLedgerFile,
+) -> Result<(), String> {
+    let path = book_dir
+        .join("story")
+        .join("runtime")
+        .join(crate::utils::review_ledger::REVIEW_LEDGER_FILE_NAME);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("Failed to create runtime directory: {error}"))?;
+    }
+    let mut serialized = serde_json::to_string_pretty(file)
+        .map_err(|error| format!("Failed to serialize review ledger: {error}"))?;
+    serialized.push('\n');
+    crate::utils::atomic_file_set::write_file_atomic(&path, &serialized)
+        .await
+        .map_err(|error| format!("Failed to write review ledger: {error}"))
+}
+
+/// 章正文指纹；章文件缺失/读不到 → None（读面不臆测）。对齐 TS
+/// ledgerChapterContentHash（findChapterFileByNumber 数值等值定位镜像）。
+async fn ledger_chapter_content_hash(book_dir: &std::path::Path, chapter: u32) -> Option<String> {
+    let chapters_dir = book_dir.join("chapters");
+    let file_name =
+        crate::state::chapter_filename::resolve_chapter_file(&chapters_dir, chapter).await?;
+    let content = tokio::fs::read_to_string(chapters_dir.join(file_name))
+        .await
+        .ok()?;
+    Some(crate::utils::review_ledger::chapter_review_content_hash(
+        &content, chapter,
+    ))
+}
+
+pub async fn get_review_ledger(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+) -> impl IntoResponse {
+    let book_dir = runtime.state.book_dir(&book_id);
+    let file = read_review_ledger_file(&book_dir).await;
+    let mut hash_by_chapter = std::collections::HashMap::new();
+    for entry in &file.entries {
+        if hash_by_chapter.contains_key(&entry.chapter) {
+            continue;
+        }
+        if let Some(hash) = ledger_chapter_content_hash(&book_dir, entry.chapter).await {
+            hash_by_chapter.insert(entry.chapter, hash);
+        }
+    }
+    let views =
+        crate::utils::review_ledger::project_ledger_entries(&file.entries, &hash_by_chapter);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "version": file.version,
+            "revision": file.revision,
+            "entries": serde_json::to_value(&views).unwrap_or_else(|_| json!([])),
+        })),
+    )
+}
+
+/// 请求体的处置校验面（错误文案两腿逐字同）。
+struct LedgerDispositionBody {
+    chapter: u32,
+    text: String,
+    status: crate::utils::review_ledger::ReviewDispositionStatus,
+    revision: u64,
+    category: Option<String>,
+    reason: Option<String>,
+}
+
+fn parse_ledger_disposition_body(
+    body: &Value,
+) -> Result<LedgerDispositionBody, (StatusCode, Json<Value>)> {
+    let chapter = match body.get("chapter").and_then(Value::as_i64) {
+        Some(value) if value >= 1 && value <= u32::MAX as i64 => value as u32,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "chapter must be a positive integer" })),
+            ));
+        }
+    };
+    let text = match body.get("text").and_then(Value::as_str) {
+        Some(value) if !crate::utils::review_ledger::normalize_finding_text(value).is_empty() => {
+            value.to_string()
+        }
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "text must be a non-empty string" })),
+            ));
+        }
+    };
+    let status = match body.get("status").and_then(Value::as_str) {
+        Some(value) => {
+            match serde_json::from_str::<crate::utils::review_ledger::ReviewDispositionStatus>(
+                &format!("\"{value}\""),
+            ) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": "status must be one of verified|author-intent|planned|ignored"
+                        })),
+                    ));
+                }
+            }
+        }
+        None => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "status must be one of verified|author-intent|planned|ignored"
+                })),
+            ));
+        }
+    };
+    let revision = match body.get("revision").and_then(Value::as_i64) {
+        Some(value) if value >= 0 => value as u64,
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "revision must be a non-negative integer" })),
+            ));
+        }
+    };
+    let category = match body.get("category") {
+        Some(Value::String(value)) => Some(value.clone()),
+        _ => None,
+    };
+    let reason = match body.get("reason") {
+        Some(Value::String(value))
+            if !crate::utils::review_ledger::normalize_finding_text(value).is_empty() =>
+        {
+            Some(value.clone())
+        }
+        _ => None,
+    };
+    Ok(LedgerDispositionBody {
+        chapter,
+        text,
+        status,
+        revision,
+        category,
+        reason,
+    })
+}
+
+fn review_ledger_conflict(current: u64) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": "review-ledger revision conflict",
+            "revision": current,
+        })),
+    )
+}
+
+pub async fn post_review_ledger_dispositions(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let input = match parse_ledger_disposition_body(&parsed) {
+        Ok(input) => input,
+        Err(response) => return response.into_response(),
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let content_hash = match ledger_chapter_content_hash(&book_dir, input.chapter).await {
+        Some(hash) => hash,
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "chapter not found" })),
+            )
+                .into_response();
+        }
+    };
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let file = read_review_ledger_file(&book_dir).await;
+    if input.revision != file.revision {
+        return review_ledger_conflict(file.revision).into_response();
+    }
+    let now = crate::utils::utc_time::utc_now_iso();
+    let (next, entry) = crate::utils::review_ledger::apply_review_disposition(
+        &file,
+        &crate::utils::review_ledger::ApplyDispositionInput {
+            chapter: input.chapter,
+            category: input.category.as_deref(),
+            text: &input.text,
+            status: input.status,
+            reason: input.reason.as_deref(),
+            content_hash: &content_hash,
+            now: &now,
+        },
+    );
+    if let Err(error) = write_review_ledger_file(&book_dir, &next).await {
+        return internal_error(error).into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "revision": next.revision,
+            "entry": serde_json::to_value(&entry).unwrap_or_else(|_| json!({})),
+        })),
+    )
+        .into_response()
+}
+
+pub async fn post_review_ledger_revoke(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let entry_id = match parsed.get("id").and_then(Value::as_str) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "id must be a non-empty string" })),
+            )
+                .into_response();
+        }
+    };
+    let revision = match parsed.get("revision").and_then(Value::as_i64) {
+        Some(value) if value >= 0 => value as u64,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "revision must be a non-negative integer" })),
+            )
+                .into_response();
+        }
+    };
+    let book_dir = runtime.state.book_dir(&book_id);
+    let lock = acquire_annotation_lock(&book_id).await;
+    let _guard = lock.lock().await;
+    let file = read_review_ledger_file(&book_dir).await;
+    if revision != file.revision {
+        return review_ledger_conflict(file.revision).into_response();
+    }
+    let (next, removed) = crate::utils::review_ledger::revoke_review_disposition(&file, &entry_id);
+    if removed {
+        if let Err(error) = write_review_ledger_file(&book_dir, &next).await {
+            return internal_error(error).into_response();
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "revision": next.revision, "removed": removed })),
+    )
+        .into_response()
+}
+
+pub async fn post_review_ledger_filter(
+    State(runtime): State<BooksRuntime>,
+    Path(book_id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let chapter = match parsed.get("chapter").and_then(Value::as_i64) {
+        Some(value) if value >= 1 && value <= u32::MAX as i64 => value as u32,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "chapter must be a positive integer" })),
+            )
+                .into_response();
+        }
+    };
+    let findings_raw = match parsed.get("findings").and_then(Value::as_array) {
+        Some(array) => array.clone(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "findings must be an array" })),
+            )
+                .into_response();
+        }
+    };
+    let mut findings: Vec<crate::utils::review_ledger::LedgerFinding> = Vec::new();
+    for item in &findings_raw {
+        let text = match item.get("text").and_then(Value::as_str) {
+            Some(value)
+                if !crate::utils::review_ledger::normalize_finding_text(value).is_empty() =>
+            {
+                value.to_string()
+            }
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "finding.text must be a non-empty string" })),
+                )
+                    .into_response();
+            }
+        };
+        findings.push(crate::utils::review_ledger::LedgerFinding {
+            category: item
+                .get("category")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            text,
+        });
+    }
+    let book_dir = runtime.state.book_dir(&book_id);
+    let content_hash = match parsed.get("contentHash").and_then(Value::as_str) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => match ledger_chapter_content_hash(&book_dir, chapter).await {
+            Some(hash) => hash,
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "chapter not found" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    let file = read_review_ledger_file(&book_dir).await;
+    let result = crate::utils::review_ledger::filter_findings_by_ledger(
+        &findings,
+        &file.entries,
+        chapter,
+        &content_hash,
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "reported": serde_json::to_value(&result.reported).unwrap_or_else(|_| json!([])),
+            "swallowed": serde_json::to_value(&result.swallowed).unwrap_or_else(|_| json!([])),
+            "staleEntryIds": result.stale_entry_ids,
+        })),
+    )
+        .into_response()
+}
+
 // ── R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳）────────
 //
 // POST  …/annotations/revise                            LLM 修改报告 → 回链校验 → 覆写候选边车（201）

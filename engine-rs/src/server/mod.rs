@@ -653,6 +653,23 @@ fn books_domain_router(
             "/api/v1/books/{id}/impact-notices/acknowledge",
             post(books_state_routes::post_impact_notices_acknowledge).with_state(books.clone()),
         )
+        // R121 批一/1830 号：审校发现的处置账本（列表/处置/撤销/复跑过滤；TS 同契约）。
+        .route(
+            "/api/v1/books/{id}/review-ledger",
+            get(books_state_routes::get_review_ledger).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/review-ledger/dispositions",
+            post(books_state_routes::post_review_ledger_dispositions).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/review-ledger/revoke",
+            post(books_state_routes::post_review_ledger_revoke).with_state(books.clone()),
+        )
+        .route(
+            "/api/v1/books/{id}/review-ledger/filter",
+            post(books_state_routes::post_review_ledger_filter).with_state(books.clone()),
+        )
         // R103 批二/1802 号：批注统一修改（候选留存 + 逐块采纳；TS 同契约）。
         .route(
             "/api/v1/books/{id}/chapters/{num}/annotations/revise",

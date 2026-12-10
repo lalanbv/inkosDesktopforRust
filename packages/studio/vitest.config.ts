@@ -34,6 +34,8 @@ export default defineConfig({
       "@actalk/inkos-core/utils/sanitize-error": resolve(__dirname, "../core/src/utils/sanitize-error.ts"),
       // R93/1734 号：state/stream-gap subpath（SSE 缺口计算纯函数，客户端连接层消费）
       "@actalk/inkos-core/state/stream-gap": resolve(__dirname, "../core/src/state/stream-gap.ts"),
+      // R121 批一/1830 号：utils/review-ledger-text subpath（处置账本键面纯文本函数，浏览器安全）
+      "@actalk/inkos-core/utils/review-ledger-text": resolve(__dirname, "../core/src/utils/review-ledger-text.ts"),
       // R96 批二/1741 号：state/export-draft-manifest subpath（整书出稿清单+TOC CSS）
       "@actalk/inkos-core/state/export-draft-manifest": resolve(__dirname, "../core/src/state/export-draft-manifest.ts"),
       // R96 批三/1743 号：state/footnotes subpath（脚注解析与出稿渲染）

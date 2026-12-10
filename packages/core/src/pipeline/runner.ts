@@ -7,6 +7,7 @@ import {readPinnedParentCanon} from "../harness/parent-canon.js";
 import {renderChapterDocument,chapterDocumentBody} from '../utils/chapter-document.js';
 import {changedSourceRegion} from '../utils/source-text.js';
 import {chapterReviewContentHash} from '../utils/chapter-review-hash.js';
+import {filterFindingsByLedger, parseReviewLedgerFile, reviewLedgerRelativePath} from '../utils/review-ledger.js';
 import {createBuiltInWorkProfileRegistry} from "../harness/builtin-profiles.js";
 import type { LLMClient, OnStreamProgress } from "../llm/provider.js";
 import { createLLMClient, withLLMModel } from "../llm/provider.js";
@@ -1173,7 +1174,25 @@ export class PipelineRunner {
       language,
       auditOptions: { contextPackage: governed.contextPackage, priorFindings },
     });
-    const result: AuditResult = evaluation;
+    // R121 批一/1830 号：复跑先过处置账本再上报（story/runtime/review-ledger.json）——
+    // 命中已处置项（author-intent/planned/ignored 且指纹未变）的不再上报；「已核实」
+    // 仍列出；指纹已变的处置标 stale（filter 结果 staleEntryIds）且不再自动套用。
+    // index/webhook/响应同用过滤后的 observations，一处接线全链生效。
+    const ledgerText = await readFile(join(bookDir, reviewLedgerRelativePath()), "utf-8").catch(() => "");
+    const ledgerFilter = filterFindingsByLedger(
+      evaluation.observations.map(observation => ({
+        ...(observation.category === undefined ? {} : { category: observation.category }),
+        text: observation.summary,
+      })),
+      parseReviewLedgerFile(ledgerText).entries,
+      targetChapter,
+      hash,
+    );
+    const reportedIndexes = new Set(ledgerFilter.reported.map(item => item.index));
+    const result: AuditResult = {
+      ...evaluation,
+      observations: evaluation.observations.filter((_, i) => reportedIndexes.has(i)),
+    };
 
     // Update index with audit result
     const updated = index.map((ch) =>

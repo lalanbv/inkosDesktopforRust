@@ -89,6 +89,10 @@
       "types": "./dist/utils/entity-highlight.d.ts",
       "import": "./dist/utils/entity-highlight.js"
     },
+    "./utils/review-ledger-text": {
+      "types": "./dist/utils/review-ledger-text.d.ts",
+      "import": "./dist/utils/review-ledger-text.js"
+    },
     "./utils/text-diff": {
       "types": "./dist/utils/text-diff.d.ts",
       "import": "./dist/utils/text-diff.js"

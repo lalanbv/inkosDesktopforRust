@@ -36,3 +36,52 @@ export function summarizeAuditResult(raw: unknown): AuditOutcome {
 export function formatAuditOutcome(outcome: AuditOutcome): string {
   return outcome.passed ? "Audit passed" : `Audit failed: ${outcome.issueCount} issues`;
 }
+
+/** 审查发现项逐条视图（双形态归一；处置菜单数据源，R121 批一/1830 号）。 */
+export interface AuditFindingView {
+  readonly category?: string;
+  readonly text: string;
+}
+
+function findingFrom(record: {
+  readonly category?: unknown;
+  readonly text?: unknown;
+}): AuditFindingView | null {
+  if (typeof record.text !== "string" || record.text.trim().length === 0) return null;
+  return {
+    ...(typeof record.category === "string" && record.category.length > 0
+      ? { category: record.category }
+      : {}),
+    text: record.text,
+  };
+}
+
+/**
+ * 双形态归一为问题清单：Rust `{issues:[{category,description}]}` 全量；TS 2.0
+ * `{observations:[…]}` 只取 assessment==="issue"（与 summarizeAuditResult 同口径）。
+ */
+export function extractAuditFindings(raw: unknown): AuditFindingView[] {
+  const result = (raw && typeof raw === "object" ? raw : {}) as {
+    readonly issues?: unknown;
+    readonly observations?: unknown;
+  };
+  if (Array.isArray(result.observations)) {
+    return result.observations.flatMap((observation) => {
+      const record = (observation && typeof observation === "object" ? observation : {}) as {
+        readonly assessment?: unknown;
+        readonly category?: unknown;
+        readonly summary?: unknown;
+      };
+      if (record.assessment !== "issue") return [];
+      return findingFrom({ category: record.category, text: record.summary }) ?? [];
+    });
+  }
+  if (!Array.isArray(result.issues)) return [];
+  return result.issues.flatMap((issue) => {
+    const record = (issue && typeof issue === "object" ? issue : {}) as {
+      readonly category?: unknown;
+      readonly description?: unknown;
+    };
+    return findingFrom({ category: record.category, text: record.description }) ?? [];
+  });
+}

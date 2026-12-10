@@ -1440,6 +1440,45 @@ fn build_system_prompt_base(
     }
 }
 
+/// 复跑过滤收口（R121 批一/1830 号）：审查结果先过处置账本再上报——
+/// AuditIssue 提取键（类别=issue.category、文本=issue.description）后按
+/// [`crate::utils::review_ledger::filter_findings_by_ledger`] 过滤；被吞问题
+/// 剔出 issues，剩余零问题且非 parse_failed 时 passed 重算为 true（被吞问题
+/// 不再是未决问题——否则管线会把章标成 audit-failed 而审查面板零问题）。
+pub fn filter_audit_result_by_ledger(
+    result: &AuditResult,
+    entries: &[crate::utils::review_ledger::ReviewLedgerEntry],
+    chapter: u32,
+    content_hash: &str,
+) -> (AuditResult, crate::utils::review_ledger::FilteredFindings) {
+    use crate::utils::review_ledger::{filter_findings_by_ledger, LedgerFinding};
+    let findings: Vec<LedgerFinding> = result
+        .issues
+        .iter()
+        .map(|issue| LedgerFinding {
+            category: Some(issue.category.clone()),
+            text: issue.description.clone(),
+        })
+        .collect();
+    let filtered = filter_findings_by_ledger(&findings, entries, chapter, content_hash);
+    let reported: std::collections::HashSet<usize> =
+        filtered.reported.iter().map(|item| item.index).collect();
+    let mut next = result.clone();
+    if reported.len() != result.issues.len() {
+        next.issues = result
+            .issues
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| reported.contains(index))
+            .map(|(_, issue)| issue.clone())
+            .collect();
+        if next.issues.is_empty() && next.parse_failed != Some(true) {
+            next.passed = true;
+        }
+    }
+    (next, filtered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

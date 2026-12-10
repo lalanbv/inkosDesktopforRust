@@ -174,7 +174,7 @@ pub(crate) async fn run_audit_flow(
     };
     let _ = auditor; // 主链经 ctx+chat 直调（FullCycleAuditor 供 write-next 环复用）
 
-    run_audit(
+    let result = run_audit(
         &ctx,
         &chat,
         &runtime.state.book_dir(book_id),
@@ -184,7 +184,29 @@ pub(crate) async fn run_audit_flow(
         &options,
     )
     .await
-    .map_err(|e| AuditFlowError::Audit(e.to_string()))
+    .map_err(|e| AuditFlowError::Audit(e.to_string()))?;
+    // R121 批一/1830 号：复跑先过处置账本再上报——命中已处置项（author-intent/
+    // planned/ignored 且指纹未变）的不再上报；指纹已变的处置不再自动套用（stale
+    // 由账本读面派生）。
+    let book_dir = runtime.state.book_dir(book_id);
+    let ledger_text = tokio::fs::read_to_string(
+        book_dir
+            .join("story")
+            .join("runtime")
+            .join(crate::utils::review_ledger::REVIEW_LEDGER_FILE_NAME),
+    )
+    .await
+    .unwrap_or_default();
+    let ledger = crate::utils::review_ledger::parse_review_ledger_file(&ledger_text);
+    let content_hash =
+        crate::utils::review_ledger::chapter_review_content_hash(&content, chapter_number);
+    let (filtered_result, _) = crate::agents::continuity::filter_audit_result_by_ledger(
+        &result,
+        &ledger.entries,
+        chapter_number,
+        &content_hash,
+    );
+    Ok(filtered_result)
 }
 
 #[cfg(test)]

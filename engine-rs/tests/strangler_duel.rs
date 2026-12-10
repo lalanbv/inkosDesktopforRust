@@ -10381,3 +10381,332 @@ async fn context_lens_duel() {
         "1828 R112 Context Lens 对跑：同一工件双树放置、两腿 /context-lens/2 响应逐项全等且与纯函数直投一致；字面钉 version=2、budget/keyword-miss 两条产生点、missing 空摘录、指纹透传、perTier 之和==totals"
     );
 }
+
+/// R121 批一/1830 号：审校发现处置账本对跑——「两腿对同一审查结果做同一处置
+/// 后复跑，上报集合全等」（v20 深化三 §3.1 对跑一条）。
+///
+/// 流程：处置（ignored）→处置（verified）→GET 列表全等（含 stale 派生；处置
+/// 指纹由两腿各自读各自树的章正文计算——列表全等即两腿章正文指纹同构的咬合
+/// 面）→filter 不传 contentHash（同上，两腿各算各的指纹）上报集合全等＋字面
+/// 断言拦两腿同错→旧修订号 409 错误体全等→撤销后恢复上报→缺章 404 全等。
+/// 端点响应与纯函数对盘直投对拍（filter 响应零波动键，normalize 同口径）。
+#[tokio::test]
+async fn review_ledger_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+    let client = loopback_client();
+    let dispositions = "/api/v1/books/b1/review-ledger/dispositions";
+
+    // 1) 处置一：ignored（键=ch1/timeline/时间线断裂；修订号 0→1）。
+    let body = r#"{"chapter":1,"category":"timeline","text":"时间线断裂","status":"ignored","revision":0}"#;
+    let (rust_status, rust_body, ts_status, ts_body) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        dispositions,
+        Some(body),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust dispositions: {rust_body}");
+    assert_eq!(ts_status, 200, "ts dispositions: {ts_body}");
+    assert_eq!(
+        rust_body, ts_body,
+        "处置响应不等价（entry 形态 / revision 须全等；时间键已 normalize 剥除）"
+    );
+    assert_eq!(rust_body["entry"]["id"], "a-000001", "首条目号 a-%06d");
+    assert_eq!(
+        rust_body["entry"]["normalizedText"], "时间线断裂",
+        "规范化文本入账"
+    );
+    assert_eq!(rust_body["revision"], 1, "处置 revision 递增");
+
+    // 2) 处置二：verified（a-000002；1→2）。
+    let body2 =
+        r#"{"chapter":1,"category":"quality","text":"视角漂移","status":"verified","revision":1}"#;
+    let (rust_status, rust_body2, ts_status, ts_body2) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        dispositions,
+        Some(body2),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust dispositions 2: {rust_body2}");
+    assert_eq!(ts_status, 200, "ts dispositions 2: {ts_body2}");
+    assert_eq!(rust_body2, ts_body2, "第二次处置响应不等价");
+    assert_eq!(rust_body2["entry"]["id"], "a-000002", "第二条目号递增");
+
+    // 3) GET 列表：两腿全等。contentHash 由两腿各自读各自树的章正文计算——
+    // 列表全等（含处置指纹与 stale 派生）即两腿章正文指纹同构的咬合面。
+    let ledger_path = "/api/v1/books/b1/review-ledger";
+    let (rust_status, ledger, ts_status, ts_ledger) =
+        duel_pair(&client, &rust, &ts, reqwest::Method::GET, ledger_path, None).await;
+    assert_eq!(rust_status, 200, "rust ledger: {ledger}");
+    assert_eq!(ts_status, 200, "ts ledger: {ts_ledger}");
+    assert_eq!(
+        ledger, ts_ledger,
+        "账本列表不等价（处置指纹 / stale 派生须全等——两腿章正文指纹须同构）"
+    );
+    assert_eq!(ledger["revision"], 2, "两次处置后 revision=2");
+    let entries = ledger["entries"].as_array().expect("entries 数组");
+    assert_eq!(entries.len(), 2, "两条处置");
+    assert_eq!(
+        entries[0]["stale"],
+        json!(false),
+        "处置指纹未变——stale 不标"
+    );
+    assert!(
+        entries[0]["contentHash"]
+            .as_str()
+            .expect("contentHash 串")
+            .starts_with("sha256:"),
+        "处置指纹由服务端章正文计算"
+    );
+
+    // 4) filter（不传 contentHash）：两腿各读各自树的章正文各算指纹，上报集合
+    // 全等——「同一审查结果（同一 findings）复跑集合全等」的本体断言。
+    let filter_body = r#"{"chapter":1,"findings":[
+        {"category":"timeline","text":"时间线断裂"},
+        {"category":"quality","text":"视角漂移"},
+        {"category":"pacing","text":"节奏拖沓"},
+        {"category":"timeline","text":"时间线断裂 "}]}"#;
+    let filter_path = "/api/v1/books/b1/review-ledger/filter";
+    let (rust_status, filtered, ts_status, ts_filtered) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        filter_path,
+        Some(filter_body),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust filter: {filtered}");
+    assert_eq!(ts_status, 200, "ts filter: {ts_filtered}");
+    assert_eq!(
+        filtered, ts_filtered,
+        "复跑上报集合不等价（吞/标记/stale 三面须全等）"
+    );
+    // 字面断言拦两腿同错：ignored（含尾随空白变体同键面）被吞、verified 仍列出
+    // 带标记、未命中照常上报。
+    let swallowed = filtered["swallowed"].as_array().expect("swallowed 数组");
+    assert_eq!(
+        swallowed,
+        &vec![
+            json!({"chapter": 1, "category": "timeline", "normalizedText": "时间线断裂"}),
+            json!({"chapter": 1, "category": "timeline", "normalizedText": "时间线断裂"})
+        ],
+        "抑制态处置吞掉原键面与尾随空白变体（各记一条）"
+    );
+    let reported = filtered["reported"].as_array().expect("reported 数组");
+    let by_index = |index: u64| reported.iter().find(|item| item["index"] == index);
+    let verified = by_index(1).expect("verified 面照常上报");
+    assert_eq!(
+        verified["disposition"], "verified",
+        "「已核实」仍列出且带标记"
+    );
+    let untouched = by_index(2).expect("未命中间照常上报");
+    assert!(
+        untouched.get("disposition").is_none() || untouched["disposition"].is_null(),
+        "未命中面无处置标记"
+    );
+    assert_eq!(reported.len(), 2, "findings 四条：吞二、报二");
+    assert_eq!(
+        filtered["staleEntryIds"],
+        json!([]),
+        "处置指纹未变——无 stale 面"
+    );
+
+    // 端点＝纯函数薄壳：与 Rust filter_findings_by_ledger 直投对拍（filter 响应
+    // 零波动键，normalize 同口径直投）。
+    {
+        let ledger_raw = std::fs::read_to_string(
+            root.join("books")
+                .join("b1")
+                .join("story")
+                .join("runtime")
+                .join(inkos_engine::utils::review_ledger::REVIEW_LEDGER_FILE_NAME),
+        )
+        .expect("处置账本已落盘 books 树");
+        let file = inkos_engine::utils::review_ledger::parse_review_ledger_file(&ledger_raw);
+        let findings_typed: Vec<inkos_engine::utils::review_ledger::LedgerFinding> =
+            serde_json::from_str(
+                &serde_json::to_string(
+                    &serde_json::from_str::<serde_json::Value>(filter_body)
+                        .expect("filter 请求合法")["findings"],
+                )
+                .expect("findings 序列化"),
+            )
+            .expect("findings 反序列化");
+        let chapter_file = root
+            .join("books")
+            .join("b1")
+            .join("chapters")
+            .join("0001_风起.md");
+        let content = std::fs::read_to_string(chapter_file).expect("夹具章正文");
+        let content_hash =
+            inkos_engine::utils::review_ledger::chapter_review_content_hash(&content, 1);
+        let direct_payload = serde_json::to_value(
+            inkos_engine::utils::review_ledger::filter_findings_by_ledger(
+                &findings_typed,
+                &file.entries,
+                1,
+                &content_hash,
+            ),
+        )
+        .expect("直投序列化");
+        // 端点响应 = {"ok":true, ...投影}；直投对拍补同款包裹后同口径 normalize。
+        let mut direct = direct_payload;
+        if let Value::Object(map) = &mut direct {
+            map.insert("ok".to_string(), json!(true));
+        }
+        normalize(&mut direct);
+        assert_eq!(
+            filtered, direct,
+            "filter 端点响应须与纯函数对盘直投全等（normalize 同口径）"
+        );
+    }
+
+    // 4.5)（改稿面挪至第 6.5 步——保住撤销步的鉴别力。）
+
+    // 5) 旧修订号处置 → 409 错误体两腿全等（并发冲突面）。
+    let stale_body = r#"{"chapter":1,"category":"timeline","text":"时间线断裂","status":"ignored","revision":0}"#;
+    let (rust_status, rust_conflict, ts_status, ts_conflict) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        dispositions,
+        Some(stale_body),
+    )
+    .await;
+    assert_eq!(rust_status, 409, "rust 409: {rust_conflict}");
+    assert_eq!(ts_status, 409, "ts 409: {ts_conflict}");
+    assert_eq!(
+        rust_conflict, ts_conflict,
+        "409 错误体不等价（error 文案 / 当前 revision 须逐字同）"
+    );
+    assert_eq!(rust_conflict["revision"], 2, "冲突回执携带当前修订号");
+
+    // 6) 撤销 a-000001（2→3）：原吞掉的键面恢复上报（处置可回退）。
+    let revoke_body = r#"{"id":"a-000001","revision":2}"#;
+    let (rust_status, revoked, ts_status, ts_revoked) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        "/api/v1/books/b1/review-ledger/revoke",
+        Some(revoke_body),
+    )
+    .await;
+    assert_eq!(rust_status, 200, "rust revoke: {revoked}");
+    assert_eq!(ts_status, 200, "ts revoke: {ts_revoked}");
+    assert_eq!(revoked, ts_revoked, "撤销响应不等价");
+    assert_eq!(revoked["revision"], 3, "撤销 revision 递增");
+    assert_eq!(revoked["removed"], json!(true), "撤销删除条目");
+    let (_, filtered_after, _, ts_filtered_after) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        filter_path,
+        Some(filter_body),
+    )
+    .await;
+    assert_eq!(filtered_after, ts_filtered_after, "撤销后复跑集合不等价");
+    let swallowed_after = filtered_after["swallowed"]
+        .as_array()
+        .expect("swallowed 数组");
+    assert!(
+        swallowed_after.is_empty(),
+        "撤销 a-000001 后两键面（原文/尾随空白变体）全部恢复上报：{swallowed_after:?}"
+    );
+    assert_eq!(
+        filtered_after["reported"]
+            .as_array()
+            .expect("reported 数组")
+            .len(),
+        4,
+        "撤销后四条 findings 全部照常上报（verified 面仍带标记）"
+    );
+
+    // 6.5) 改稿后复跑（施工图验收面「正文改动后旧处置标待确认，不自动套用」）：
+    // 两树同追加正文（两腿各算各的指纹同变）→存留处置（a-000002 verified）stale
+    // →verified 标记摘除、staleEntryIds 点名（处置不再自动套用）。
+    for tree in [
+        root.join("books").join("b1").join("chapters"),
+        root.join("works")
+            .join("b1")
+            .join("source")
+            .join("chapters"),
+    ] {
+        let chapter = tree.join("0001_风起.md");
+        let content = std::fs::read_to_string(&chapter).expect("夹具章正文在位");
+        std::fs::write(
+            &chapter,
+            format!("{content}\n\n改稿追加的一段，指纹随之变化。"),
+        )
+        .unwrap();
+    }
+    let (_, filtered_stale, _, ts_filtered_stale) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        filter_path,
+        Some(filter_body),
+    )
+    .await;
+    assert_eq!(
+        filtered_stale, ts_filtered_stale,
+        "改稿后复跑集合不等价（两腿指纹同变，stale 面须一致）"
+    );
+    assert_eq!(
+        filtered_stale["staleEntryIds"],
+        json!(["a-000002"]),
+        "改稿后存留处置标待确认（指纹已变）"
+    );
+    let reported_stale = filtered_stale["reported"]
+        .as_array()
+        .expect("reported 数组");
+    assert_eq!(reported_stale.len(), 4, "改稿后四条 findings 全部照常上报");
+    assert!(
+        reported_stale
+            .iter()
+            .all(|item| item.get("disposition").is_none() || item["disposition"].is_null()),
+        "改稿后处置不再自动套用——verified 标记一并摘除"
+    );
+
+    // 7) 缺章面：filter/处置打到不存在的章 → 404 错误体两腿全等。
+    let missing_body = r#"{"chapter":9,"findings":[{"text":"任意"}]}"#;
+    let (rust_status, rust_missing, ts_status, ts_missing) = duel_pair(
+        &client,
+        &rust,
+        &ts,
+        reqwest::Method::POST,
+        filter_path,
+        Some(missing_body),
+    )
+    .await;
+    assert_eq!(rust_status, 404, "rust missing: {rust_missing}");
+    assert_eq!(ts_status, 404, "ts missing: {ts_missing}");
+    assert_eq!(
+        rust_missing, ts_missing,
+        "缺章 404 错误体不等价（读面不臆测口径须同）"
+    );
+
+    eprintln!(
+        "1830 R121 处置账本对跑：两腿处置→列表（含 stale 派生与指纹同构咬合）→filter 不传指纹各算各的上报集合全等且与纯函数直投一致；字面钉条目号/规范化吞面/verified 标记/409 修订回执/撤销恢复/缺章 404"
+    );
+}

@@ -1,0 +1,879 @@
+{
+  "version": 1,
+  "normalize": [
+    {
+      "name": "collapse-inner-whitespace",
+      "text": "行内  多个   空白",
+      "expected": "行内 多个 空白"
+    },
+    {
+      "name": "ideographic-space",
+      "text": "全角　空格",
+      "expected": "全角 空格"
+    },
+    {
+      "name": "trim-edges",
+      "text": "  首尾  ",
+      "expected": "首尾"
+    },
+    {
+      "name": "bom-and-newlines",
+      "text": "​换\n行\t折叠",
+      "expected": "​换 行 折叠"
+    }
+  ],
+  "key": [
+    {
+      "name": "blank-category-becomes-uncategorized",
+      "input": {
+        "chapter": 3,
+        "category": "  ",
+        "text": "文本"
+      },
+      "expected": {
+        "chapter": 3,
+        "category": "uncategorized",
+        "normalizedText": "文本"
+      }
+    },
+    {
+      "name": "category-trimmed",
+      "input": {
+        "chapter": 1,
+        "category": " 人设矛盾 ",
+        "text": " 行为 不一致 "
+      },
+      "expected": {
+        "chapter": 1,
+        "category": "人设矛盾",
+        "normalizedText": "行为 不一致"
+      }
+    },
+    {
+      "name": "undefined-category",
+      "input": {
+        "chapter": 2,
+        "text": "缺类别"
+      },
+      "expected": {
+        "chapter": 2,
+        "category": "uncategorized",
+        "normalizedText": "缺类别"
+      }
+    }
+  ],
+  "parse": [
+    {
+      "name": "invalid-json",
+      "text": "not json",
+      "expected": {
+        "version": 1,
+        "revision": 0,
+        "entries": []
+      }
+    },
+    {
+      "name": "skips-bad-entries-keeps-good",
+      "text": "{\"version\":1,\"revision\":4,\"entries\":[{\"id\":\"a-000001\",\"chapter\":3,\"category\":\"timeline\",\"normalizedText\":\"时间线断裂\",\"status\":\"ignored\",\"contentHash\":\"sha256:aa\",\"createdAt\":\"2026-12-10T00:00:00.000Z\",\"updatedAt\":\"2026-12-10T00:00:00.000Z\"},{\"id\":\"\",\"chapter\":3,\"category\":\"timeline\",\"normalizedText\":\"时间线断裂\",\"status\":\"ignored\",\"contentHash\":\"sha256:aa\",\"createdAt\":\"2026-12-10T00:00:00.000Z\",\"updatedAt\":\"2026-12-10T00:00:00.000Z\"},{\"id\":\"a-000002\",\"chapter\":0,\"category\":\"timeline\",\"normalizedText\":\"时间线断裂\",\"status\":\"ignored\",\"contentHash\":\"sha256:aa\",\"createdAt\":\"2026-12-10T00:00:00.000Z\",\"updatedAt\":\"2026-12-10T00:00:00.000Z\"},{\"id\":\"a-000003\",\"chapter\":3,\"category\":\"timeline\",\"normalizedText\":\"时间线断裂\",\"status\":\"bogus\",\"contentHash\":\"sha256:aa\",\"createdAt\":\"2026-12-10T00:00:00.000Z\",\"updatedAt\":\"2026-12-10T00:00:00.000Z\"},{\"id\":\"a-000004\",\"chapter\":3,\"category\":\"timeline\",\"normalizedText\":\"\",\"status\":\"ignored\",\"contentHash\":\"sha256:aa\",\"createdAt\":\"2026-12-10T00:00:00.000Z\",\"updatedAt\":\"2026-12-10T00:00:00.000Z\"},{\"id\":\"a-000005\",\"chapter\":3,\"category\":\"timeline\",\"normalizedText\":\"时间线断裂\",\"status\":\"ignored\",\"contentHash\":\"sha256:aa\",\"createdAt\":\"2026-12-10T00:00:00.000Z\",\"updatedAt\":\"2026-12-10T00:00:00.000Z\",\"unknownKey\":true,\"reason\":\"作者说明\"}]}",
+      "expected": {
+        "version": 1,
+        "revision": 4,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "ignored",
+            "contentHash": "sha256:aa",
+            "createdAt": "2026-12-10T00:00:00.000Z",
+            "updatedAt": "2026-12-10T00:00:00.000Z"
+          },
+          {
+            "id": "a-000005",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "ignored",
+            "contentHash": "sha256:aa",
+            "createdAt": "2026-12-10T00:00:00.000Z",
+            "updatedAt": "2026-12-10T00:00:00.000Z",
+            "reason": "作者说明"
+          }
+        ]
+      }
+    }
+  ],
+  "apply": [
+    {
+      "name": "new-entry",
+      "file": {
+        "version": 1,
+        "revision": 0,
+        "entries": []
+      },
+      "input": {
+        "chapter": 3,
+        "category": "timeline",
+        "text": "时间线断裂",
+        "status": "ignored",
+        "contentHash": "sha256:old",
+        "now": "2026-12-10T09:30:00.000Z"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 1,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "ignored",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "upsert-same-key",
+      "file": {
+        "version": 1,
+        "revision": 1,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "ignored",
+            "contentHash": "sha256:old",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z"
+          }
+        ]
+      },
+      "input": {
+        "chapter": 3,
+        "category": "timeline",
+        "text": "时间线断裂 ",
+        "status": "author-intent",
+        "reason": "有意为之",
+        "contentHash": "sha256:new",
+        "now": "2026-12-10T09:30:00.000Z"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 2,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "author-intent",
+              "contentHash": "sha256:new",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z",
+              "reason": "有意为之"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "author-intent",
+          "contentHash": "sha256:new",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z",
+          "reason": "有意为之"
+        }
+      }
+    },
+    {
+      "name": "same-text-other-category",
+      "file": {
+        "version": 1,
+        "revision": 2,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "author-intent",
+            "contentHash": "sha256:new",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z",
+            "reason": "有意为之"
+          }
+        ]
+      },
+      "input": {
+        "chapter": 3,
+        "category": "pacing",
+        "text": "时间线断裂",
+        "status": "planned",
+        "contentHash": "sha256:old",
+        "now": "2026-12-10T09:30:00.000Z"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 3,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "author-intent",
+              "contentHash": "sha256:new",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z",
+              "reason": "有意为之"
+            },
+            {
+              "id": "a-000002",
+              "chapter": 3,
+              "category": "pacing",
+              "normalizedText": "时间线断裂",
+              "status": "planned",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000002",
+          "chapter": 3,
+          "category": "pacing",
+          "normalizedText": "时间线断裂",
+          "status": "planned",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "same-key-other-chapter",
+      "file": {
+        "version": 1,
+        "revision": 3,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "author-intent",
+            "contentHash": "sha256:new",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z",
+            "reason": "有意为之"
+          },
+          {
+            "id": "a-000002",
+            "chapter": 3,
+            "category": "pacing",
+            "normalizedText": "时间线断裂",
+            "status": "planned",
+            "contentHash": "sha256:old",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z"
+          }
+        ]
+      },
+      "input": {
+        "chapter": 5,
+        "category": "timeline",
+        "text": "时间线断裂",
+        "status": "ignored",
+        "contentHash": "sha256:old",
+        "now": "2026-12-10T09:30:00.000Z"
+      },
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 4,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "author-intent",
+              "contentHash": "sha256:new",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z",
+              "reason": "有意为之"
+            },
+            {
+              "id": "a-000002",
+              "chapter": 3,
+              "category": "pacing",
+              "normalizedText": "时间线断裂",
+              "status": "planned",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            },
+            {
+              "id": "a-000003",
+              "chapter": 5,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "ignored",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            }
+          ]
+        },
+        "entry": {
+          "id": "a-000003",
+          "chapter": 5,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z"
+        }
+      }
+    }
+  ],
+  "revoke": [
+    {
+      "name": "removes-existing",
+      "file": {
+        "version": 1,
+        "revision": 4,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "author-intent",
+            "contentHash": "sha256:new",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z",
+            "reason": "有意为之"
+          },
+          {
+            "id": "a-000002",
+            "chapter": 3,
+            "category": "pacing",
+            "normalizedText": "时间线断裂",
+            "status": "planned",
+            "contentHash": "sha256:old",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z"
+          },
+          {
+            "id": "a-000003",
+            "chapter": 5,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "ignored",
+            "contentHash": "sha256:old",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z"
+          }
+        ]
+      },
+      "id": "a-000001",
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 5,
+          "entries": [
+            {
+              "id": "a-000002",
+              "chapter": 3,
+              "category": "pacing",
+              "normalizedText": "时间线断裂",
+              "status": "planned",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            },
+            {
+              "id": "a-000003",
+              "chapter": 5,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "ignored",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            }
+          ]
+        },
+        "removed": true
+      }
+    },
+    {
+      "name": "missing-id-noop",
+      "file": {
+        "version": 1,
+        "revision": 4,
+        "entries": [
+          {
+            "id": "a-000001",
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "author-intent",
+            "contentHash": "sha256:new",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z",
+            "reason": "有意为之"
+          },
+          {
+            "id": "a-000002",
+            "chapter": 3,
+            "category": "pacing",
+            "normalizedText": "时间线断裂",
+            "status": "planned",
+            "contentHash": "sha256:old",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z"
+          },
+          {
+            "id": "a-000003",
+            "chapter": 5,
+            "category": "timeline",
+            "normalizedText": "时间线断裂",
+            "status": "ignored",
+            "contentHash": "sha256:old",
+            "createdAt": "2026-12-10T09:30:00.000Z",
+            "updatedAt": "2026-12-10T09:30:00.000Z"
+          }
+        ]
+      },
+      "id": "a-999999",
+      "expected": {
+        "file": {
+          "version": 1,
+          "revision": 4,
+          "entries": [
+            {
+              "id": "a-000001",
+              "chapter": 3,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "author-intent",
+              "contentHash": "sha256:new",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z",
+              "reason": "有意为之"
+            },
+            {
+              "id": "a-000002",
+              "chapter": 3,
+              "category": "pacing",
+              "normalizedText": "时间线断裂",
+              "status": "planned",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            },
+            {
+              "id": "a-000003",
+              "chapter": 5,
+              "category": "timeline",
+              "normalizedText": "时间线断裂",
+              "status": "ignored",
+              "contentHash": "sha256:old",
+              "createdAt": "2026-12-10T09:30:00.000Z",
+              "updatedAt": "2026-12-10T09:30:00.000Z"
+            }
+          ]
+        },
+        "removed": false
+      }
+    }
+  ],
+  "filter": [
+    {
+      "name": "mixed-surfaces",
+      "entries": [
+        {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000002",
+          "chapter": 3,
+          "category": "quality",
+          "normalizedText": "视角漂移",
+          "status": "verified",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000003",
+          "chapter": 3,
+          "category": "scope",
+          "normalizedText": "伏笔回收缺位",
+          "status": "candidate",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000004",
+          "chapter": 5,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000005",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "旧稿问题",
+          "status": "ignored",
+          "contentHash": "sha256:other",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000006",
+          "chapter": 3,
+          "category": "pacing",
+          "normalizedText": "时间线断裂",
+          "status": "candidate",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        }
+      ],
+      "chapter": 3,
+      "contentHash": "sha256:same",
+      "findings": [
+        {
+          "category": "timeline",
+          "text": "时间线断裂"
+        },
+        {
+          "category": "quality",
+          "text": "视角漂移"
+        },
+        {
+          "category": "scope",
+          "text": "伏笔回收缺位"
+        },
+        {
+          "category": "timeline",
+          "text": "旧稿问题"
+        },
+        {
+          "category": "timeline",
+          "text": "时间线断裂  "
+        },
+        {
+          "text": "无类别新问题"
+        },
+        {
+          "category": "pacing",
+          "text": "时间线断裂"
+        }
+      ],
+      "expected": {
+        "reported": [
+          {
+            "index": 1,
+            "disposition": "verified"
+          },
+          {
+            "index": 2
+          },
+          {
+            "index": 3
+          },
+          {
+            "index": 5
+          },
+          {
+            "index": 6
+          }
+        ],
+        "swallowed": [
+          {
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂"
+          },
+          {
+            "chapter": 3,
+            "category": "timeline",
+            "normalizedText": "时间线断裂"
+          }
+        ],
+        "staleEntryIds": [
+          "a-000005"
+        ]
+      }
+    },
+    {
+      "name": "anchor-chapter-five",
+      "entries": [
+        {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000002",
+          "chapter": 3,
+          "category": "quality",
+          "normalizedText": "视角漂移",
+          "status": "verified",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000003",
+          "chapter": 3,
+          "category": "scope",
+          "normalizedText": "伏笔回收缺位",
+          "status": "candidate",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000004",
+          "chapter": 5,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000005",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "旧稿问题",
+          "status": "ignored",
+          "contentHash": "sha256:other",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        },
+        {
+          "id": "a-000006",
+          "chapter": 3,
+          "category": "pacing",
+          "normalizedText": "时间线断裂",
+          "status": "candidate",
+          "contentHash": "sha256:same",
+          "createdAt": "2026-12-10T00:00:00.000Z",
+          "updatedAt": "2026-12-10T00:00:00.000Z"
+        }
+      ],
+      "chapter": 5,
+      "contentHash": "sha256:same",
+      "findings": [
+        {
+          "category": "timeline",
+          "text": "时间线断裂"
+        },
+        {
+          "category": "quality",
+          "text": "视角漂移"
+        },
+        {
+          "category": "scope",
+          "text": "伏笔回收缺位"
+        },
+        {
+          "category": "timeline",
+          "text": "旧稿问题"
+        },
+        {
+          "category": "timeline",
+          "text": "时间线断裂  "
+        },
+        {
+          "text": "无类别新问题"
+        },
+        {
+          "category": "pacing",
+          "text": "时间线断裂"
+        }
+      ],
+      "expected": {
+        "reported": [
+          {
+            "index": 1
+          },
+          {
+            "index": 2
+          },
+          {
+            "index": 3
+          },
+          {
+            "index": 5
+          },
+          {
+            "index": 6
+          }
+        ],
+        "swallowed": [
+          {
+            "chapter": 5,
+            "category": "timeline",
+            "normalizedText": "时间线断裂"
+          },
+          {
+            "chapter": 5,
+            "category": "timeline",
+            "normalizedText": "时间线断裂"
+          }
+        ],
+        "staleEntryIds": []
+      }
+    }
+  ],
+  "projection": [
+    {
+      "name": "changed-and-missing",
+      "entries": [
+        {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "author-intent",
+          "contentHash": "sha256:new",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z",
+          "reason": "有意为之"
+        },
+        {
+          "id": "a-000002",
+          "chapter": 3,
+          "category": "pacing",
+          "normalizedText": "时间线断裂",
+          "status": "planned",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z"
+        },
+        {
+          "id": "a-000003",
+          "chapter": 5,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z"
+        }
+      ],
+      "contentHashByChapter": [
+        [
+          3,
+          "sha256:changed"
+        ]
+      ],
+      "expected": [
+        {
+          "id": "a-000001",
+          "chapter": 3,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "author-intent",
+          "contentHash": "sha256:new",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z",
+          "reason": "有意为之",
+          "stale": true
+        },
+        {
+          "id": "a-000002",
+          "chapter": 3,
+          "category": "pacing",
+          "normalizedText": "时间线断裂",
+          "status": "planned",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z",
+          "stale": true
+        },
+        {
+          "id": "a-000003",
+          "chapter": 5,
+          "category": "timeline",
+          "normalizedText": "时间线断裂",
+          "status": "ignored",
+          "contentHash": "sha256:old",
+          "createdAt": "2026-12-10T09:30:00.000Z",
+          "updatedAt": "2026-12-10T09:30:00.000Z",
+          "stale": false
+        }
+      ]
+    }
+  ],
+  "contentHash": [
+    {
+      "name": "with-heading-shell",
+      "chapter": 3,
+      "content": "# 第3章 试炼\n\n正文第一段，铺垫完成。\n\n正文第二段，冲突升级。\n",
+      "expected": "sha256:c779ab33436651c438d21109bcc49ee33747076094679609aaf63d5f2541799b"
+    },
+    {
+      "name": "no-heading-shell",
+      "chapter": 7,
+      "content": "正文第三段，无标题壳直出。\n",
+      "expected": "sha256:31cf9f0501c12b2276a7cb808da300648a55bbdbf6dabaa68398e92240216b65"
+    },
+    {
+      "name": "differing-body-same-prefix",
+      "chapter": 3,
+      "content": "# 第3章 试炼\n\n正文第一段，铺垫完成。\n\n正文第二段，冲突升级。\n尾部追加一句。\n",
+      "expected": "sha256:bd53d17663843a3fc0c0323552a2e8b0156a07723094e0565b1f1cd62fb0bc14"
+    }
+  ]
+}

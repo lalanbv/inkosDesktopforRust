@@ -577,6 +577,37 @@ export {
   type ImpactNoticeFile,
   type ImpactReason,
 } from "./utils/impact-analysis.js";
+// ── R121 批一/1830 号：审校发现的处置账本（engine-rs review_ledger.rs 镜像）──
+export {
+  applyReviewDisposition,
+  defaultReviewLedgerFile,
+  filterFindingsByLedger,
+  findingLedgerKey,
+  normalizeFindingText,
+  nextLedgerEntryId,
+  parseReviewLedgerFile,
+  projectLedgerEntries,
+  REVIEW_DISPOSITION_STATUSES,
+  REVIEW_LEDGER_FILE_NAME,
+  reviewLedgerRelativePath,
+  REVIEW_LEDGER_STATUSES,
+  REVIEW_LEDGER_VERSION,
+  revokeReviewDisposition,
+  UNCATEGORIZED_FINDING_CATEGORY,
+  type ApplyDispositionInput,
+  type ApplyDispositionResult,
+  type FilteredFindings,
+  type FindingLedgerKey,
+  type LedgerFinding,
+  type ReportedFinding,
+  type ReviewDispositionStatus,
+  type ReviewLedgerEntry,
+  type ReviewLedgerEntryView,
+  type ReviewLedgerFile,
+  type ReviewLedgerStatus,
+  type RevokeDispositionResult,
+} from "./utils/review-ledger.js";
+export { chapterReviewContentHash } from "./utils/chapter-review-hash.js";
 export {
   SHORT_FICTION_DEFAULT_CHAPTERS,
   SHORT_FICTION_DEFAULT_COVER_SIZE,
