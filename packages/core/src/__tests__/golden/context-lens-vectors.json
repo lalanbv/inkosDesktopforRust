@@ -112,7 +112,7 @@
         "notes": []
       },
       "expected": {
-        "version": 1,
+        "version": 2,
         "chapter": 12,
         "entries": [
           {
@@ -123,7 +123,8 @@
             "protected": true,
             "tokens": 26,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 2,
@@ -133,7 +134,8 @@
             "protected": true,
             "tokens": 14,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 3,
@@ -143,7 +145,8 @@
             "protected": true,
             "tokens": 18,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 4,
@@ -156,7 +159,8 @@
             "rank": {
               "recency": 0.9,
               "frequency": 0.4
-            }
+            },
+            "sourceFingerprint": null
           },
           {
             "order": 5,
@@ -166,7 +170,8 @@
             "protected": false,
             "tokens": 30,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 6,
@@ -176,7 +181,8 @@
             "protected": false,
             "tokens": 26,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 7,
@@ -188,7 +194,8 @@
             "compiled": false,
             "rank": {
               "hookBonus": 0.25
-            }
+            },
+            "sourceFingerprint": null
           },
           {
             "order": 8,
@@ -198,7 +205,8 @@
             "protected": false,
             "tokens": 11,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 9,
@@ -208,7 +216,51 @@
             "protected": true,
             "tokens": 19,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
+          }
+        ],
+        "excluded": [],
+        "missing": [
+          {
+            "source": "story/outline/story_frame.md#卷一",
+            "reason": "empty-excerpt"
+          },
+          {
+            "source": "runtime/unknown-thing",
+            "reason": "empty-excerpt"
+          }
+        ],
+        "perTier": [
+          {
+            "tier": "book-fact",
+            "entries": 3,
+            "tokens": 59
+          },
+          {
+            "tier": "book-planning",
+            "entries": 1,
+            "tokens": 18
+          },
+          {
+            "tier": "book-memory",
+            "entries": 1,
+            "tokens": 21
+          },
+          {
+            "tier": "user-reference",
+            "entries": 2,
+            "tokens": 56
+          },
+          {
+            "tier": "style-asset",
+            "entries": 1,
+            "tokens": 16
+          },
+          {
+            "tier": "ephemeral",
+            "entries": 1,
+            "tokens": 11
           }
         ],
         "compression": null,
@@ -305,7 +357,7 @@
         }
       },
       "expected": {
-        "version": 1,
+        "version": 2,
         "chapter": 13,
         "entries": [
           {
@@ -316,7 +368,8 @@
             "protected": true,
             "tokens": 30,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 2,
@@ -326,7 +379,8 @@
             "protected": true,
             "tokens": 27,
             "compiled": false,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
           },
           {
             "order": 3,
@@ -336,7 +390,43 @@
             "protected": false,
             "tokens": 65,
             "compiled": true,
-            "rank": null
+            "rank": null,
+            "sourceFingerprint": null
+          }
+        ],
+        "excluded": [
+          {
+            "source": "story/chapter_summaries.md#c12",
+            "reason": "budget",
+            "detail": "compiled into runtime/compiled-compressible-context"
+          },
+          {
+            "source": "codex-series/wu_dong_qian_kun",
+            "reason": "budget",
+            "detail": "compiled into runtime/compiled-compressible-context"
+          },
+          {
+            "source": "rules/anti-ai.md",
+            "reason": "budget",
+            "detail": "compiled into runtime/compiled-compressible-context"
+          }
+        ],
+        "missing": [],
+        "perTier": [
+          {
+            "tier": "book-fact",
+            "entries": 1,
+            "tokens": 30
+          },
+          {
+            "tier": "book-planning",
+            "entries": 1,
+            "tokens": 27
+          },
+          {
+            "tier": "ephemeral",
+            "entries": 1,
+            "tokens": 65
           }
         ],
         "compression": {
@@ -400,9 +490,12 @@
         ]
       },
       "expected": {
-        "version": 1,
+        "version": 2,
         "chapter": 1,
         "entries": [],
+        "excluded": [],
+        "missing": [],
+        "perTier": [],
         "compression": null,
         "notes": [
           "cold-start-no-runtime"
@@ -412,6 +505,223 @@
           "protectedEntries": 0,
           "compiledEntries": 0,
           "tokens": 0
+        }
+      }
+    },
+    {
+      "name": "exclusion surfaces with fingerprints and missing excerpts",
+      "contextPackage": {
+        "chapter": 9,
+        "selectedContext": [
+          {
+            "source": "runtime/chapter_memo",
+            "reason": "Carry the planner's chapter memo into governed writing.",
+            "excerpt": "goal=推进主线 | 主角在镜界边缘遭遇伏击",
+            "protection": "protected",
+            "sourceFingerprint": "fp-chapter-08-body-3f2a91"
+          },
+          {
+            "source": "story/current_focus.md",
+            "reason": "Current task focus for this chapter.",
+            "protection": "protected"
+          },
+          {
+            "source": "story/chapter_summaries.md#3",
+            "reason": "Relevant episodic memory retrieved for the current chapter goal.",
+            "excerpt": "第 3 章：主角夺得玉符 | 镜界异象初现",
+            "protection": "compressible",
+            "sourceFingerprint": "fp-chapter-03-body-77c0d4"
+          }
+        ]
+      },
+      "trace": {
+        "chapter": 9,
+        "plannerInputs": [
+          "story/outline/volume_map.md"
+        ],
+        "composerInputs": [
+          "story/runtime/chapter-0009.intent.md"
+        ],
+        "selectedSources": [
+          "runtime/chapter_memo",
+          "story/current_focus.md",
+          "story/chapter_summaries.md#3"
+        ],
+        "contextTiers": {
+          "protectedSources": [
+            "runtime/chapter_memo",
+            "story/current_focus.md"
+          ],
+          "compressibleSources": [
+            "story/chapter_summaries.md#3"
+          ]
+        },
+        "tokenBudget": {
+          "protectedTokens": 1,
+          "compressibleTokens": 1,
+          "totalSelectedTokens": 2
+        },
+        "compression": {
+          "compiledSource": "runtime/compiled-compressible-context",
+          "protectedSources": [
+            "runtime/chapter_memo",
+            "story/current_focus.md"
+          ],
+          "compressedSources": [
+            "story/chapter_summaries.md#3",
+            "story/volume_summaries.md#卷一"
+          ],
+          "protectedTokens": 10,
+          "compressibleTokens": 40,
+          "budgetTokens": 50,
+          "sourceTokens": [
+            {
+              "source": "story/chapter_summaries.md#3",
+              "tokens": 24
+            },
+            {
+              "source": "story/volume_summaries.md#卷一",
+              "tokens": 16
+            }
+          ]
+        },
+        "retrieval": {
+          "engine": "sqlite-fts5-bm25",
+          "query": "玉符 镜界 伏击",
+          "selectionMode": "semantic",
+          "candidates": [
+            {
+              "id": "doc-1",
+              "kind": "summary",
+              "source": "story/chapter_summaries.md#3",
+              "score": 12.5
+            },
+            {
+              "id": "doc-2",
+              "kind": "hook",
+              "source": "story/pending_hooks.md#H02",
+              "score": 9.25
+            },
+            {
+              "id": "doc-3",
+              "kind": "summary",
+              "source": "story/chapter_summaries.md#5",
+              "score": -1000000
+            },
+            {
+              "id": "doc-4",
+              "kind": "volume",
+              "source": "story/volume_summaries.md#卷一",
+              "score": -1000000
+            }
+          ],
+          "semanticSelectedIds": [
+            "doc-1",
+            "doc-2"
+          ]
+        },
+        "notes": []
+      },
+      "expected": {
+        "version": 2,
+        "chapter": 9,
+        "entries": [
+          {
+            "order": 1,
+            "source": "runtime/chapter_memo",
+            "tier": "book-planning",
+            "tierPrecedence": 80,
+            "protected": true,
+            "tokens": 37,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": "fp-chapter-08-body-3f2a91"
+          },
+          {
+            "order": 2,
+            "source": "story/current_focus.md",
+            "tier": "book-planning",
+            "tierPrecedence": 80,
+            "protected": true,
+            "tokens": 15,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": null
+          },
+          {
+            "order": 3,
+            "source": "story/chapter_summaries.md#3",
+            "tier": "book-memory",
+            "tierPrecedence": 60,
+            "protected": false,
+            "tokens": 40,
+            "compiled": false,
+            "rank": null,
+            "sourceFingerprint": "fp-chapter-03-body-77c0d4"
+          }
+        ],
+        "excluded": [
+          {
+            "source": "story/chapter_summaries.md#3",
+            "reason": "budget",
+            "detail": "compiled into runtime/compiled-compressible-context"
+          },
+          {
+            "source": "story/volume_summaries.md#卷一",
+            "reason": "budget",
+            "detail": "compiled into runtime/compiled-compressible-context"
+          },
+          {
+            "source": "story/chapter_summaries.md#5",
+            "reason": "keyword-miss",
+            "detail": "semantic score -1000000"
+          },
+          {
+            "source": "story/volume_summaries.md#卷一",
+            "reason": "keyword-miss",
+            "detail": "semantic score -1000000"
+          }
+        ],
+        "missing": [
+          {
+            "source": "story/current_focus.md",
+            "reason": "empty-excerpt"
+          }
+        ],
+        "perTier": [
+          {
+            "tier": "book-planning",
+            "entries": 2,
+            "tokens": 52
+          },
+          {
+            "tier": "book-memory",
+            "entries": 1,
+            "tokens": 40
+          }
+        ],
+        "compression": {
+          "compiledSource": "runtime/compiled-compressible-context",
+          "budgetTokens": 50,
+          "protectedTokens": 10,
+          "compressibleTokens": 40,
+          "preCompressionSources": [
+            {
+              "source": "story/chapter_summaries.md#3",
+              "tokens": 24
+            },
+            {
+              "source": "story/volume_summaries.md#卷一",
+              "tokens": 16
+            }
+          ]
+        },
+        "notes": [],
+        "totals": {
+          "entries": 3,
+          "protectedEntries": 2,
+          "compiledEntries": 0,
+          "tokens": 92
         }
       }
     }

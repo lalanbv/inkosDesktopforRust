@@ -2801,12 +2801,14 @@ mod tests {
                     reason: "长期方向".to_string(),
                     excerpt: Some("主角成长".to_string()),
                     rank: None,
+                    source_fingerprint: None,
                 },
                 crate::models::input_governance::ContextSource {
                     source: "story/pending_hooks.md#H01".to_string(),
                     reason: "本章回收".to_string(),
                     excerpt: None,
                     rank: None,
+                    source_fingerprint: None,
                 },
             ],
         };
@@ -2842,6 +2844,7 @@ mod tests {
                 reason: "回收".to_string(),
                 excerpt: None,
                 rank: None,
+                source_fingerprint: None,
             }],
         };
         let rule_stack = RuleStack::default();

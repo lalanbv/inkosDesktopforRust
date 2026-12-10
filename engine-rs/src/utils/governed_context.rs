@@ -189,6 +189,7 @@ mod tests {
             reason: reason.to_string(),
             excerpt: excerpt.map(|s| s.to_string()),
             rank: None,
+            source_fingerprint: None,
         }
     }
 

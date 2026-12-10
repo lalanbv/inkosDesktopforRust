@@ -138,6 +138,8 @@ pub struct GovernedTraceParams<'a> {
     pub notes: &'a [String],
     pub prompt_packs: Option<&'a [String]>,
     pub compression: Option<crate::models::input_governance::TraceCompression>,
+    /// R112/1828 号：检索留痕透传（Lens keyword-miss 推导的数据源；缺省 None）。
+    pub retrieval: Option<crate::models::input_governance::TraceRetrieval>,
 }
 
 /// 构建治理追踪链：选定来源、保护/可压分层、token 预算。
@@ -190,6 +192,7 @@ pub fn build_governed_trace(params: &GovernedTraceParams<'_>) -> ChapterTrace {
             total_selected_tokens: protected_tokens + compressible_tokens,
         },
         compression: params.compression.clone(),
+        retrieval: params.retrieval.clone(),
         notes: params.notes.to_vec(),
     }
 }
@@ -302,12 +305,14 @@ mod tests {
                     reason: "memo".into(),
                     excerpt: Some("goal=推进主线".into()),
                     rank: None,
+                    source_fingerprint: None,
                 },
                 ContextSource {
                     source: "story/chapter_summaries.md#3".into(),
                     reason: "episodic".into(),
                     excerpt: Some("第3章摘要内容".into()),
                     rank: None,
+                    source_fingerprint: None,
                 },
             ],
         };
@@ -319,6 +324,7 @@ mod tests {
             notes: &["note-a".to_string()],
             prompt_packs: None,
             compression: None,
+            retrieval: None,
         });
         assert_eq!(
             trace.context_tiers.protected_sources,

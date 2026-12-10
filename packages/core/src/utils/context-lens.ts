@@ -1,9 +1,10 @@
-import type { ChapterTrace, ContextPackage } from "../models/input-governance.js";
+import type { ChapterTrace, ContextPackage, ContextSource } from "../models/input-governance.js";
 import { estimateTextTokens } from "../llm/provider.js";
 import { isProtectedContextSource } from "./context-assembly.js";
 import {
   contextSourceTier,
   contextSourceTierDescriptor,
+  type ContextSourceTierId,
 } from "./context-source-tier.js";
 
 /** 层内排序特征透传形状（对齐 Rust ContextSourceRank：缺省维度省略）。 */
@@ -30,20 +31,64 @@ export interface ContextLensRank {
  * 双端契约：`engine-rs/src/utils/context_lens.rs` 1:1 镜像；共享向量
  * `golden/context-lens-vectors.json`（TS：`golden-context-lens.test.ts`；
  * Rust 差分：`tests/golden_context_lens_diff.rs`）。
+ *
+ * R112/1828 号（v2）：条目内容指纹与缺失清单、未注入原因闭集、逐层构成——
+ *   - entries[].sourceFingerprint：条目上的内容指纹透传（ContextSource 可选键，
+ *     沿用 R104 批二键名；null = 未携带，即缺失清单口径）；
+ *   - excluded（未注入原因闭集，AW9 四类）：`budget`（超预算被编译替代，
+ *     产生点 trace.compression.compressedSources）、`keyword-miss`（检索候选
+ *     未被语义选择选中，产生点 trace.retrieval.candidates−semanticSelectedIds；
+ *     selectionMode=complete 或无语义选择时不推导=无口径不臆测）。
+ *     `group-closed` / `book-mismatch` 两类已登记、本仓装配暂无产生点（批二接线）；
+ *   - missing（缺失清单）：被选条目 excerpt 空缺 → `empty-excerpt`；
+ *   - perTier（逐层构成）：entries 按 tier 聚合的条数与 token（precedence 降序，
+ *     聊天徽标逐来源构成的数据面）。
  */
 
-export const CONTEXT_LENS_VERSION = 1;
+export const CONTEXT_LENS_VERSION = 2;
+
+export interface ContextLensRank {
+  readonly recency?: number;
+  readonly frequency?: number;
+  readonly hookBonus?: number;
+}
+
+/** 未注入原因闭集（AW9 四类；v2 先接线 budget 与 keyword-miss 两个产生点）。 */
+export type ContextLensExcludeReason =
+  | "budget"
+  | "keyword-miss"
+  | "group-closed"
+  | "book-mismatch";
+
+export interface ContextLensExcluded {
+  readonly source: string;
+  readonly reason: ContextLensExcludeReason;
+  readonly detail: string;
+}
+
+export interface ContextLensMissing {
+  readonly source: string;
+  readonly reason: "empty-excerpt";
+}
+
+export interface ContextLensPerTier {
+  readonly tier: ContextSourceTierId;
+  readonly entries: number;
+  readonly tokens: number;
+}
 
 export interface ContextLensEntry {
   /** 1 起装配序（context.json 数组序，即 G2 优先级契约的最终序）。 */
   readonly order: number;
   readonly source: string;
-  readonly tier: ReturnType<typeof contextSourceTier>;
+  readonly tier: ContextSourceTierId;
   readonly tierPrecedence: number;
   readonly protected: boolean;
   readonly tokens: number;
   readonly compiled: boolean;
   readonly rank: ContextLensRank | null;
+  /** 条目内容指纹（R112：沿用 R104 批二键名；null = 未携带）。 */
+  readonly sourceFingerprint: string | null;
 }
 
 export interface ContextLensCompression {
@@ -59,6 +104,9 @@ export interface ContextLens {
   readonly version: typeof CONTEXT_LENS_VERSION;
   readonly chapter: number;
   readonly entries: ReadonlyArray<ContextLensEntry>;
+  readonly excluded: ReadonlyArray<ContextLensExcluded>;
+  readonly missing: ReadonlyArray<ContextLensMissing>;
+  readonly perTier: ReadonlyArray<ContextLensPerTier>;
   readonly compression: ContextLensCompression | null;
   readonly notes: ReadonlyArray<string>;
   readonly totals: {
@@ -68,6 +116,77 @@ export interface ContextLens {
     readonly tokens: number;
   };
 }
+
+/** 未注入候选的排除判定（R112 闭集；产生点与顺序即契约）。 */
+function deriveExcluded(
+  trace: ChapterTrace,
+  selectedSources: ReadonlySet<string>,
+): ContextLensExcluded[] {
+  const excluded: ContextLensExcluded[] = [];
+  // budget：超预算被编译替代的原始可压缩来源（编译产物已在 entries 中）。
+  for (const source of trace.compression?.compressedSources ?? []) {
+    excluded.push({
+      source,
+      reason: "budget",
+      detail: `compiled into ${trace.compression?.compiledSource ?? "runtime/compiled-compressible-context"}`,
+    });
+  }
+  // keyword-miss：检索候选未被语义选择选中。仅在语义选择确实在跑（selectionMode
+  // =semantic 且选中集非空）时推导——complete 模式/无选择不臆测口径。
+  const retrieval = trace.retrieval;
+  if (retrieval?.selectionMode === "semantic" && retrieval.semanticSelectedIds.length > 0) {
+    const selectedIds = new Set(retrieval.semanticSelectedIds);
+    for (const candidate of retrieval.candidates) {
+      if (selectedSources.has(candidate.source) || selectedIds.has(candidate.id)) continue;
+      excluded.push({
+        source: candidate.source,
+        reason: "keyword-miss",
+        detail: `semantic score ${candidate.score}`,
+      });
+    }
+  }
+  return excluded;
+}
+
+/** 缺失清单：被选条目正文摘录空缺（R112 批一口径——只做 empty-excerpt）。 */
+function deriveMissing(entries: ReadonlyArray<ContextSource>): ContextLensMissing[] {
+  return entries
+    .filter((entry) => !entry.excerpt || entry.excerpt.trim().length === 0)
+    .map((entry) => ({ source: entry.source, reason: "empty-excerpt" as const }));
+}
+
+/** 逐层构成：entries 按 tier 聚合条数与 token（precedence 降序）。 */
+function derivePerTier(entries: ReadonlyArray<{
+  tier: ContextSourceTierId;
+  tokens: number;
+}>): ContextLensPerTier[] {
+  const order = [...CONTEXT_SOURCE_TIER_ORDER];
+  const byTier = new Map<ContextSourceTierId, { entries: number; tokens: number }>();
+  for (const entry of entries) {
+    const slot = byTier.get(entry.tier) ?? { entries: 0, tokens: 0 };
+    slot.entries += 1;
+    slot.tokens += entry.tokens;
+    byTier.set(entry.tier, slot);
+  }
+  return [...byTier.entries()]
+    .map(([tier, agg]) => ({ tier, entries: agg.entries, tokens: agg.tokens }))
+    .sort((left, right) => {
+      const leftIndex = order.indexOf(left.tier);
+      const rightIndex = order.indexOf(right.tier);
+      return (leftIndex === -1 ? order.length : leftIndex) - (rightIndex === -1 ? order.length : rightIndex);
+    });
+}
+
+/** tier 顺序表（precedence 降序的稳定推导——避免依赖 descriptor 的异常路径）。 */
+const CONTEXT_SOURCE_TIER_ORDER: readonly ContextSourceTierId[] = [
+  "book-fact",
+  "book-planning",
+  "book-memory",
+  "user-reference",
+  "deconstruction",
+  "style-asset",
+  "ephemeral",
+];
 
 /** 上下文装配透明投影：context.json（实况）× trace.json（留痕）→ 单一只读视图。 */
 export function buildContextLens(params: {
@@ -86,12 +205,19 @@ export function buildContextLens(params: {
       tokens: estimateContextLensSourceTokens(entry),
       compiled: compression?.compiledSource === entry.source,
       rank: (entry as { rank?: ContextLensRank | null }).rank ?? null,
+      sourceFingerprint: entry.sourceFingerprint ?? null,
     };
   });
+  const excluded = deriveExcluded(params.trace, new Set(entries.map((entry) => entry.source)));
+  const missing = deriveMissing(params.contextPackage.selectedContext);
+  const perTier = derivePerTier(entries);
   return {
     version: CONTEXT_LENS_VERSION,
     chapter: params.contextPackage.chapter,
     entries,
+    excluded,
+    missing,
+    perTier,
     compression: compression
       ? {
           compiledSource: compression.compiledSource,
@@ -112,6 +238,6 @@ export function buildContextLens(params: {
 }
 
 /** 与 context-assembly 装配留痕同口径（source+reason+excerpt，空段剔除）。 */
-function estimateContextLensSourceTokens(entry: ContextPackage["selectedContext"][number]): number {
+function estimateContextLensSourceTokens(entry: ContextSource): number {
   return estimateTextTokens([entry.source, entry.reason, entry.excerpt].filter(Boolean).join("\n"));
 }

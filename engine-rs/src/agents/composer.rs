@@ -188,7 +188,9 @@ pub async fn compose_governed_chapter(
     tokio::fs::create_dir_all(&runtime_dir).await?;
 
     let language = lang_from_str(input.book_language);
-    let mut selected_context = collect_selected_context(
+    // R112/1828 号：检索留痕随装配带出，经 GovernedTraceParams 进 trace（Lens
+    // keyword-miss 推导的数据源；语义选择未跑时为 None=无口径不推导）。
+    let (mut selected_context, retrieval_trace) = collect_selected_context(
         &story_dir,
         input.plan,
         language,
@@ -275,6 +277,24 @@ pub async fn compose_governed_chapter(
         notes: &notes,
         prompt_packs: None,
         compression: budgeted.compression,
+        retrieval: retrieval_trace.map(|trace| crate::models::input_governance::TraceRetrieval {
+            engine: trace.engine.to_string(),
+            query: trace.query,
+            selection_mode: "semantic".to_string(),
+            candidates: trace
+                .candidates
+                .into_iter()
+                .map(
+                    |candidate| crate::models::input_governance::TraceRetrievalCandidate {
+                        id: candidate.id,
+                        kind: candidate.kind,
+                        source: candidate.source,
+                        score: candidate.score,
+                    },
+                )
+                .collect(),
+            semantic_selected_ids: trace.semantic_selected_ids.unwrap_or_default(),
+        }),
     });
 
     let artifacts = write_governed_runtime_artifacts(
@@ -477,7 +497,7 @@ async fn apply_context_budget_if_needed(
         source: "runtime/compiled-compressible-context".to_string(),
         reason: "Semantic compilation of lower-priority context after protected context exceeded the input budget.".to_string(),
         excerpt: Some(compiled),
-        rank: None,
+        rank: None, source_fingerprint: None,
     });
 
     Ok(BudgetedPackage {
@@ -1042,7 +1062,10 @@ async fn collect_selected_context(
     language: WritingLanguage,
     outline_section_selector: Option<&dyn OutlineSectionSelector>,
     memory_semantic_selector: Option<&dyn crate::utils::memory_retrieval::MemorySemanticSelector>,
-) -> Vec<ContextSource> {
+) -> (
+    Vec<ContextSource>,
+    Option<crate::utils::memory_retrieval::MemoryRetrievalTrace>,
+) {
     let retrieval_hints = derive_retrieval_hints(plan);
     let memo_body_excerpt = plan.memo.body.trim();
     let chapter_memo_entry = if !memo_body_excerpt.is_empty() {
@@ -1063,6 +1086,7 @@ async fn collect_selected_context(
                 .join(" | "),
             ),
             rank: None,
+            source_fingerprint: None,
         }]
     } else {
         vec![ContextSource {
@@ -1070,6 +1094,7 @@ async fn collect_selected_context(
             reason: "Carry the planner's chapter memo into governed writing.".to_string(),
             excerpt: Some(format!("goal={}", plan.memo.goal)),
             rank: None,
+            source_fingerprint: None,
         }]
     };
 
@@ -1136,7 +1161,8 @@ async fn collect_selected_context(
     entries.extend(summary_entries);
     entries.extend(volume_summary_entries);
     entries.extend(hook_entries);
-    entries
+    // R112/1828 号：检索留痕随装配带出（Lens keyword-miss 推导的数据源）。
+    (entries, memory_selection.retrieval_trace)
 }
 
 fn derive_retrieval_hints(plan: &PlanChapterOutput) -> Vec<String> {
@@ -1183,6 +1209,7 @@ async fn build_recent_chapter_trail_entries(
                 .to_string(),
             excerpt: Some(recent_titles),
             rank: None,
+            source_fingerprint: None,
         });
     }
 
@@ -1215,6 +1242,7 @@ async fn build_recent_chapter_trail_entries(
                     .to_string(),
             excerpt: Some(mood_trail),
             rank: None,
+            source_fingerprint: None,
         });
     }
 
@@ -1223,7 +1251,7 @@ async fn build_recent_chapter_trail_entries(
             source: "story/chapters#recent_endings".to_string(),
             reason: "Show how recent chapters ended so the writer avoids structural repetition (e.g. 3 consecutive collapse endings).".to_string(),
             excerpt: Some(ending_trail),
-            rank: None,
+            rank: None, source_fingerprint: None,
         });
     }
 
@@ -1260,7 +1288,7 @@ async fn build_recent_chapter_trail_entries(
                         source: "story/chapters#opening_hint".to_string(),
                         reason: "Hard constraint: the opening must carry over the previous chapter ending.".to_string(),
                         excerpt: Some(hint),
-                        rank: None,
+                        rank: None, source_fingerprint: None,
                     });
                 }
             }
@@ -1467,6 +1495,7 @@ async fn build_hook_debt_entries(
                 },
                 excerpt: Some(excerpt),
                 rank: None,
+                source_fingerprint: None,
             })
         })
         .collect()
@@ -1500,6 +1529,7 @@ async fn maybe_context_source(
         reason: reason.to_string(),
         excerpt: Some(content.trim().to_string()),
         rank: None,
+        source_fingerprint: None,
     })
 }
 
@@ -1562,6 +1592,7 @@ async fn select_outline_section_entries(
             reason: reason.to_string(),
             excerpt: Some(content.trim().to_string()),
             rank: None,
+            source_fingerprint: None,
         }];
     }
 
@@ -1624,6 +1655,7 @@ async fn select_outline_section_entries(
                     reason: reason.to_string(),
                     excerpt: Some(section.raw.trim().to_string()),
                     rank: None,
+                    source_fingerprint: None,
                 })
                 .collect();
             if !llm_sections.is_empty() {
@@ -1643,6 +1675,7 @@ async fn select_outline_section_entries(
                 reason: reason.to_string(),
                 excerpt: Some(section.raw.trim().to_string()),
                 rank: None,
+                source_fingerprint: None,
             })
             .collect(),
     )
@@ -1851,6 +1884,7 @@ fn fact_entry(fact: &NewFact) -> ContextSource {
         reason: "Relevant current-state fact retrieved for the current chapter goal.".to_string(),
         excerpt: Some(format!("{} | {}", fact.predicate, fact.object)),
         rank: None,
+        source_fingerprint: None,
     }
 }
 
@@ -1883,6 +1917,7 @@ fn summary_entry(summary: &StoredSummary, current_chapter: u32) -> ContextSource
                 1.0
             }),
         }),
+        source_fingerprint: None,
     }
 }
 
@@ -1892,6 +1927,7 @@ fn volume_summary_entry(summary: &VolumeSummarySelection) -> ContextSource {
         reason: "Carry forward long-span arc memory compressed from earlier volumes.".to_string(),
         excerpt: Some(format!("{} | {}", summary.heading, summary.content)),
         rank: None,
+        source_fingerprint: None,
     }
 }
 
@@ -1921,6 +1957,7 @@ fn hook_entry(hook: &HookRecord) -> ContextSource {
             .join(" | "),
         ),
         rank: None,
+        source_fingerprint: None,
     }
 }
 
@@ -2071,6 +2108,7 @@ pub fn load_codex_entries(
                 reason: "Entity cards detected in this scene (canon facts).".to_string(),
                 excerpt: Some(block),
                 rank: None,
+                source_fingerprint: None,
             });
         }
     }
@@ -2105,7 +2143,7 @@ pub fn load_codex_entries(
                                 reason: "Series canon cards detected in this scene (cross-book canon facts)."
                                     .to_string(),
                                 excerpt: Some(series_block),
-                                rank: None,
+                                rank: None, source_fingerprint: None,
                             });
                         }
                     }
@@ -2157,6 +2195,7 @@ pub fn load_rule_experience_entries(
                 },
                 excerpt: Some(guidance),
                 rank: None,
+                source_fingerprint: None,
             });
         }
     }
@@ -2181,6 +2220,7 @@ pub fn load_rule_experience_entries(
                             reason: "Proven techniques learned from this book.".to_string(),
                             excerpt: Some(guidance),
                             rank: None,
+                            source_fingerprint: None,
                         });
                     }
                 }
@@ -2236,6 +2276,7 @@ pub fn load_style_binding_entry(
         reason: "Bound style profile (feature pool selection).".to_string(),
         excerpt: Some(guidance),
         rank: None,
+        source_fingerprint: None,
     })
 }
 
@@ -2417,12 +2458,14 @@ mod tests {
                     reason: "memo".into(),
                     excerpt: Some("goal=保护条目内容".into()),
                     rank: None,
+                    source_fingerprint: None,
                 },
                 ContextSource {
                     source: "story/chapter_summaries.md#1".into(),
                     reason: "episodic".into(),
                     excerpt: Some("长".repeat(4000)),
                     rank: None,
+                    source_fingerprint: None,
                 },
             ],
         }

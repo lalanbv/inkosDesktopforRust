@@ -605,6 +605,7 @@ mod tests {
                 reason: "本章回收".to_string(),
                 excerpt: None,
                 rank: None,
+                source_fingerprint: None,
             }],
         };
         let input = GovernedHookWorkingSetInput {
@@ -693,6 +694,7 @@ mod tests {
                 reason: "甲在场".to_string(),
                 excerpt: Some("甲 拔剑".to_string()),
                 rank: None,
+                source_fingerprint: None,
             }],
         };
         let input = GovernedMatrixWorkingSetInput {

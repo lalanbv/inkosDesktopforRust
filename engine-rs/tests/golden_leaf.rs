@@ -1741,6 +1741,7 @@ fn build_governed_trace_matches_ts() {
             notes: &notes,
             prompt_packs: None,
             compression: None,
+            retrieval: None,
         });
         assert_eq!(
             serde_json::to_value(&got).unwrap(),

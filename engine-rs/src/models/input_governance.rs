@@ -96,6 +96,9 @@ pub struct ContextSource {
     /// R6/367 号：层内排序特征（缺省=无特征，score 0 保持组装序）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<ContextSourceRank>,
+    /// R112/1828 号：条目内容指纹（沿用 R104 批二键名；缺省=未携带，Lens 缺失清单口径）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 /// R6/367 号：排序特征（0–1；缺省维度计 0）。
@@ -257,7 +260,7 @@ pub struct TraceSourceTokens {
 }
 
 /// 章节追踪。对齐 TS `ChapterTraceSchema`（pipeline 追踪产物）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "export-bindings", derive(TS))]
 #[cfg_attr(feature = "export-bindings", ts(export))]
 #[serde(rename_all = "camelCase", default)]
@@ -271,7 +274,37 @@ pub struct ChapterTrace {
     pub token_budget: TraceTokenBudget,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compression: Option<TraceCompression>,
+    /// R112/1828 号：补齐 TS `ChapterTraceSchema.retrieval` 的既有契约键（此前
+    /// Rust 侧缺字段，反序列化静默丢弃——Lens 的 keyword-miss 推导在 Rust 恒空）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retrieval: Option<TraceRetrieval>,
     pub notes: Vec<String>,
+}
+
+/// TS `ChapterTraceSchema.retrieval.candidates` 条目（strict 形状的 Rust 对齐）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct TraceRetrievalCandidate {
+    pub id: String,
+    pub kind: String,
+    pub source: String,
+    pub score: f64,
+}
+
+/// TS `ChapterTraceSchema.retrieval`（strict 形状的 Rust 对齐；engine 字面量
+/// `sqlite-fts5-bm25`、selectionMode `semantic|complete` 由序列化值面承载）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "export-bindings", derive(TS))]
+#[cfg_attr(feature = "export-bindings", ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct TraceRetrieval {
+    pub engine: String,
+    pub query: String,
+    pub selection_mode: String,
+    pub candidates: Vec<TraceRetrievalCandidate>,
+    pub semantic_selected_ids: Vec<String>,
 }
 
 impl Default for ChapterTrace {
@@ -285,6 +318,7 @@ impl Default for ChapterTrace {
             context_tiers: TraceContextTiers::default(),
             token_budget: TraceTokenBudget::default(),
             compression: None,
+            retrieval: None,
             notes: vec![],
         }
     }
@@ -303,6 +337,7 @@ mod tests {
                 reason: "伏笔".into(),
                 excerpt: Some("摘录".into()),
                 rank: None,
+                source_fingerprint: None,
             }],
         };
         let json = serde_json::to_value(&pkg).unwrap();

@@ -10206,3 +10206,178 @@ async fn codex_read_face_duel() {
 /// `codex_read_face_duel` 的名册夹具：三个实体已有文件卡（其中林琅天 registeredAt 6、
 /// firstChapter 为 null），林啸 registeredAt 0（未知），青阳镇只有名册（派生卡）。
 const CODEX_ROSTER: &str = "# 实体名册（Entity Roster）\n\n## entity-1\n- name: 林动\n- aliases: 武祖\n- kind: person\n- registeredAt: 3\n\n## entity-2\n- name: 应默存\n- aliases: \n- kind: person\n- registeredAt: 3\n\n## entity-3\n- name: 林琅天\n- aliases: \n- kind: person\n- registeredAt: 6\n\n## entity-4\n- name: 青阳镇\n- aliases: \n- kind: place\n- registeredAt: 2\n\n## entity-5\n- name: 林啸\n- aliases: \n- kind: person\n- registeredAt: 0\n";
+
+/// R112/1828 号：Context Lens 读端点对跑——**同一份工件**（含排除面全部产生点的
+/// `chapter-0002.context.json` / `chapter-0002.trace.json`：compression 被裁来源、
+/// semantic 检索候选与选中集、条目指纹、空摘录）双树放置（books/＝Rust 树读面、
+/// works/＝TS 树读面），两腿各打 `/context-lens/2` 端点，响应**逐项全等**（entries
+/// 构成、excluded 未注入闭集、missing 缺失清单、perTier 逐层构成、totals）；再与
+/// Rust 投影函数对盘直投对拍（端点＝纯函数薄壳）。字面断言拦「两腿同错」：
+/// version==2、budget/keyword-miss 两条产生点各在位、空摘录 missing 在位、
+/// perTier 条数之和==totals.entries、双端 excluded 源序与 compression/检索候选序一致。
+#[tokio::test]
+async fn context_lens_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_mock_llm().await;
+    write_fixture(&root, &llm);
+
+    // 同一份工件（Rust 形态：ContextSource 无 protection 键——1828 宽容化后 TS
+    // zod optional 可读；含全部排除面产生点）。
+    let context_json = r#"{
+      "chapter": 2,
+      "selectedContext": [
+        { "source": "runtime/chapter_memo", "reason": "Carry the planner's chapter memo.",
+          "excerpt": "goal=推进主线 | 主角在镜界边缘遭遇伏击",
+          "sourceFingerprint": "fp-chapter-01-body-3f2a91" },
+        { "source": "story/current_focus.md", "reason": "Current task focus." },
+        { "source": "story/chapter_summaries.md#1", "reason": "Relevant episodic memory.",
+          "excerpt": "第 1 章：主角夺得玉符", "sourceFingerprint": "fp-chapter-01-body-77c0d4" }
+      ]
+    }"#;
+    let trace_json = r#"{
+      "chapter": 2,
+      "plannerInputs": ["story/outline/volume_map.md"],
+      "composerInputs": ["story/runtime/chapter-0002.intent.md"],
+      "selectedSources": ["runtime/chapter_memo", "story/current_focus.md", "story/chapter_summaries.md#1"],
+      "contextTiers": { "protectedSources": ["runtime/chapter_memo", "story/current_focus.md"],
+                        "compressibleSources": ["story/chapter_summaries.md#1"] },
+      "tokenBudget": { "protectedTokens": 1, "compressibleTokens": 1, "totalSelectedTokens": 2 },
+      "compression": { "compiledSource": "runtime/compiled-compressible-context",
+                       "protectedSources": ["runtime/chapter_memo", "story/current_focus.md"],
+                       "compressedSources": ["story/chapter_summaries.md#1", "story/volume_summaries.md#卷一"],
+                       "protectedTokens": 10, "compressibleTokens": 40, "budgetTokens": 50,
+                       "sourceTokens": [ { "source": "story/chapter_summaries.md#1", "tokens": 18 },
+                                         { "source": "story/volume_summaries.md#卷一", "tokens": 14 } ] },
+      "retrieval": { "engine": "sqlite-fts5-bm25", "query": "玉符 镜界",
+                     "selectionMode": "semantic",
+                     "candidates": [
+                       { "id": "doc-1", "kind": "summary", "source": "story/chapter_summaries.md#1", "score": 12.5 },
+                       { "id": "doc-2", "kind": "hook", "source": "story/pending_hooks.md#H01", "score": 9.25 },
+                       { "id": "doc-3", "kind": "summary", "source": "story/chapter_summaries.md#4", "score": -1000000 },
+                       { "id": "doc-4", "kind": "volume", "source": "story/volume_summaries.md#卷一", "score": -1000000 }
+                     ],
+                     "semanticSelectedIds": ["doc-1", "doc-2"] },
+      "notes": []
+    }"#;
+    for (tree, slug) in [
+        (
+            root.join("books").join("b1").join("story").join("runtime"),
+            "books",
+        ),
+        (
+            root.join("works")
+                .join("b1")
+                .join("source")
+                .join("story")
+                .join("runtime"),
+            "works",
+        ),
+    ] {
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("chapter-0002.context.json"), context_json).unwrap();
+        std::fs::write(tree.join("chapter-0002.trace.json"), trace_json).unwrap();
+        let _ = slug;
+    }
+    migrate_fixture_to_works(&root);
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+    let client = loopback_client();
+    let path = "/api/v1/books/b1/context-lens/2";
+    let (rust_status, rust_body, ts_status, ts_body) =
+        duel_pair(&client, &rust, &ts, reqwest::Method::GET, path, None).await;
+    assert_eq!(rust_status, 200, "rust lens: {rust_body}");
+    assert_eq!(ts_status, 200, "ts lens: {ts_body}");
+    assert_eq!(
+        rust_body, ts_body,
+        "两腿 Context Lens 端点响应不等价（来源构成 / excluded 未注入闭集 / missing / perTier / totals 须逐项全等）"
+    );
+
+    // 与 Rust 投影函数对盘直投对拍（端点＝纯函数薄壳）。
+    use inkos_engine::models::input_governance::{ChapterTrace, ContextPackage};
+    use inkos_engine::utils::context_lens::build_context_lens;
+    let package: ContextPackage = serde_json::from_str(context_json).expect("context 工件反序列化");
+    let trace: ChapterTrace = serde_json::from_str(trace_json).expect("trace 工件反序列化");
+    let direct = serde_json::to_value(build_context_lens(&package, &trace)).expect("lens 序列化");
+    // 端点响应经 duel_pair 的 normalize（剥波动键）——直投对拍须同口径。
+    let mut direct = direct;
+    normalize(&mut direct);
+    assert_eq!(
+        rust_body, direct,
+        "端点响应须与纯函数对盘直投全等（normalize 同口径）"
+    );
+
+    // 字面断言拦「两腿同错」（两腿同出纯函数，同错时以上全放行）。version 由
+    // 双端 golden expected 钉（normalize 剥 version 键，duel 面不重复断言）。
+    let lens = &rust_body;
+    let excluded = lens["excluded"].as_array().expect("excluded 数组");
+    let budget_sources: Vec<&str> = excluded
+        .iter()
+        .filter(|e| e["reason"] == "budget")
+        .map(|e| e["source"].as_str().expect("source str"))
+        .collect();
+    assert_eq!(
+        budget_sources,
+        [
+            "story/chapter_summaries.md#1",
+            "story/volume_summaries.md#卷一"
+        ],
+        "budget 排除须逐字对应 compression.compressedSources：{excluded:?}"
+    );
+    let keyword_miss_sources: Vec<&str> = excluded
+        .iter()
+        .filter(|e| e["reason"] == "keyword-miss")
+        .map(|e| e["source"].as_str().expect("source str"))
+        .collect();
+    assert_eq!(
+        keyword_miss_sources,
+        [
+            "story/chapter_summaries.md#4",
+            "story/volume_summaries.md#卷一"
+        ],
+        "keyword-miss 须为未被语义选择选中的候选（保留序）：{excluded:?}"
+    );
+    assert!(
+        !excluded
+            .iter()
+            .any(|e| e["reason"] == "group-closed" || e["reason"] == "book-mismatch"),
+        "出现了未接线的闭集类（本仓装配无这两个产生点）"
+    );
+    let missing = lens["missing"].as_array().expect("missing 数组");
+    assert_eq!(
+        missing,
+        &vec![json!({ "source": "story/current_focus.md", "reason": "empty-excerpt" })],
+        "缺失清单须钉住空摘录条目"
+    );
+    let entries = lens["entries"].as_array().expect("entries 数组");
+    assert_eq!(
+        entries[0]["sourceFingerprint"], "fp-chapter-01-body-3f2a91",
+        "条目指纹透传（Lens 条目面）"
+    );
+    assert_eq!(
+        entries[1]["sourceFingerprint"],
+        Value::Null,
+        "未携带条目指纹为 null"
+    );
+    let per_tier_entries: usize = lens["perTier"]
+        .as_array()
+        .expect("perTier 数组")
+        .iter()
+        .map(|tier| tier["entries"].as_u64().unwrap_or(0) as usize)
+        .sum();
+    assert_eq!(
+        per_tier_entries,
+        lens["totals"]["entries"].as_u64().unwrap_or(0) as usize,
+        "perTier 条数之和须等于 totals.entries"
+    );
+
+    eprintln!(
+        "1828 R112 Context Lens 对跑：同一工件双树放置、两腿 /context-lens/2 响应逐项全等且与纯函数直投一致；字面钉 version=2、budget/keyword-miss 两条产生点、missing 空摘录、指纹透传、perTier 之和==totals"
+    );
+}

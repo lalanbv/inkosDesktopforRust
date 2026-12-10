@@ -46,8 +46,38 @@ export function buildGovernedTrace(params: {
   });
 }
 
-export function isProtectedContextSource(input: ContextPackage["selectedContext"][number]): boolean {
-  return input.protection === "protected";
+/**
+ * 保护源（不可压缩）判定：按来源字符串查保护集——与 Rust
+ * `is_protected_context_source` 1:1 同构（1828 号对齐：此前信任条目上的
+ * `protection` 键，条目缺键时恒 false，与 Rust 的按源判定分叉——旧 golden
+ * 的 protected=true 形态即 Rust 形态）。
+ */
+const PROTECTED_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
+  "runtime/chapter_memo",
+  "story/current_focus.md",
+  "story/author_intent.md",
+  "story/audit_drift.md",
+  "story/outline/story_frame.md",
+  "story/story_bible.md",
+  "story/outline/volume_map.md",
+  "story/volume_outline.md",
+  "story/parent_canon.md",
+  "story/fanfic_canon.md",
+]);
+
+const PROTECTED_CONTEXT_SOURCE_PREFIXES: ReadonlyArray<string> = [
+  "story/outline/story_frame.md#",
+  "story/story_bible.md#",
+  "story/outline/volume_map.md#",
+  "story/volume_outline.md#",
+  "story/current_state.md",
+  "story/pending_hooks.md#",
+  "runtime/hook_debt#",
+];
+
+export function isProtectedContextSource(input: { readonly source: string }): boolean {
+  if (PROTECTED_CONTEXT_SOURCES.has(input.source)) return true;
+  return PROTECTED_CONTEXT_SOURCE_PREFIXES.some((prefix) => input.source.startsWith(prefix));
 }
 
 function sumContextTokens(entries: ReadonlyArray<ContextPackage["selectedContext"][number]>): number {

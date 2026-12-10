@@ -93,6 +93,7 @@ mod tests {
                 reason: "memo".into(),
                 excerpt: Some("goal=x".into()),
                 rank: None,
+                source_fingerprint: None,
             }],
         };
         let rule_stack = RuleStack {
@@ -110,6 +111,7 @@ mod tests {
             context_tiers: TraceContextTiers::default(),
             token_budget: TraceTokenBudget::default(),
             compression: None,
+            retrieval: None,
             notes: vec![],
         };
 

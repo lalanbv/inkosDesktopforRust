@@ -636,6 +636,7 @@ pub async fn select_book_reference_context(
             reason: render_reason(&section.title, &section.uses, section.note.as_deref()),
             excerpt: Some(section.content.clone()),
             rank: None,
+            source_fingerprint: None,
         })
         .collect();
     Ok(BookReferenceContextSelection { entries, notes })

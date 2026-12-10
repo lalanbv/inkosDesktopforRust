@@ -383,6 +383,7 @@ mod tests {
             reason: "r".into(),
             excerpt: Some("主角觉醒".into()),
             rank: None,
+            source_fingerprint: None,
         };
         // intent 4 + memo 1("abcd") + entry(source 1 + reason 1 + excerpt 4 →
         // ceil(6/4)+4=6？——以函数实现为准：source+reason+excerpt 拼接 6 非CJK
