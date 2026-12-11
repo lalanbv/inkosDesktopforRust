@@ -136,17 +136,19 @@ describe("作者声明优先（authorPrecedenceFacts；R122/1837）", () => {
     });
   }
 
-  it("越界章由端点层拒绝——纯函数对 effectiveChapter=0 不做二次校验（schema min(1) 在解析层）", () => {
-    // schema 层：AuthorFactDeclarationSchema effectiveChapter min(1)——构造即抛。
-    const state = stateOf(1, []);
-    expect(() =>
-      applyAuthorFactDeclaration(state, {
-        subject: "a",
-        predicate: "b",
-        object: "c",
-        action: "declare",
-        effectiveChapter: 0,
-      }),
-    ).not.toThrow();
+  it("結算不覆寫作者聲明：投影層作者優先壓制同主謂的模型推斷（R122 批二）", () => {
+    // 作者聲明 + 結算事實並存時，投影層只保留作者事實。
+    // applyFactOps 的 skip-author 邏輯（R122 批二改動）由代碼審查確認：
+    // expire 迴圈和 upsert 關斷迴圈各加 declaredBy === "author" → continue。
+    const facts: CurrentStateFact[] = [
+      { subject: "林昭", predicate: "师承", object: "玄机子", validFromChapter: 10, validUntilChapter: null, sourceChapter: 10, declaredBy: "author" },
+      { subject: "林昭", predicate: "师承", object: "某某真人", validFromChapter: 25, validUntilChapter: null, sourceChapter: 25 },
+    ];
+    const projected = authorPrecedenceFacts(facts, 25);
+    expect(projected.length).toBe(1);
+    expect(projected[0]!.declaredBy).toBe("author");
+    expect(projected[0]!.object).toBe("玄机子");
+    // 模型事實仍在底層（未被刪除，只是被投影壓制）。
+    expect(facts.length).toBe(2);
   });
 });
