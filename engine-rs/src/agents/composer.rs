@@ -138,6 +138,9 @@ pub struct ComposeChapterInput<'a> {
     /// 963 号：项目级写法档案池目录（`<root>/.inkos/style-profiles`，340 号设计的
     /// 唯一池；None 不注入写法绑定）。
     pub style_profiles_dir: Option<&'a std::path::Path>,
+    /// R110 批二/1844 号：书级上下文预算档位（book.json `writing.contextDepth`
+    /// 原文透传；None/非法在 resolve_context_depth_profile 回落 standard）。
+    pub context_depth: Option<&'a str>,
 }
 
 /// compose 出参。对齐 TS `ComposeChapterOutput`。
@@ -188,6 +191,9 @@ pub async fn compose_governed_chapter(
     tokio::fs::create_dir_all(&runtime_dir).await?;
 
     let language = lang_from_str(input.book_language);
+    // R110 批二/1844 号：档位随书级配置解析一次（检索深度 + 安全边距）。
+    let depth_profile =
+        crate::utils::context_tier::resolve_context_depth_profile(input.context_depth);
     // R112/1828 号：检索留痕随装配带出，经 GovernedTraceParams 进 trace（Lens
     // keyword-miss 推导的数据源；语义选择未跑时为 None=无口径不推导）。
     let (mut selected_context, retrieval_trace) = collect_selected_context(
@@ -196,6 +202,7 @@ pub async fn compose_governed_chapter(
         language,
         input.outline_section_selector,
         input.memory_semantic_selector,
+        depth_profile.retrieval_search_limit,
     )
     .await;
     // 216 号：引用选段注入（TS loadReferenceContext：条目接在基础上下文之后，
@@ -258,8 +265,12 @@ pub async fn compose_governed_chapter(
         &input.plan.intent.goal,
         language,
         input.context_budget,
-        input.compiler,
-        input.on_context_compression.as_ref(),
+        // R110 批二/1844 号：安全边距随档位（标准档 0=既有行为逐字节一致）。
+        BudgetControl {
+            compiler: input.compiler,
+            on_context_compression: input.on_context_compression.as_ref(),
+            safety_margin_tokens: depth_profile.safety_margin_tokens,
+        },
     )
     .await?;
     let context_package = budgeted.context_package;
@@ -329,15 +340,27 @@ struct BudgetedPackage {
 
 /// 预算控制：保护源不可压（超限报错）；可压源经编译器产出
 /// `runtime/compiled-compressible-context` 条目并记录 TraceCompression。
+/// 预算控制载具（R110 批二/1844 号：compiler/压缩回调/安全边距有名打包——
+/// 边距随档位，缺省 0=既有行为）。
+struct BudgetControl<'a> {
+    compiler: Option<&'a dyn CompressibleContextCompiler>,
+    on_context_compression: Option<&'a CompressionCallback>,
+    safety_margin_tokens: u64,
+}
+
 async fn apply_context_budget_if_needed(
     context_package: &ContextPackage,
     chapter_number: u32,
     goal: &str,
     language: WritingLanguage,
     context_budget: Option<ContextBudget>,
-    compiler: Option<&dyn CompressibleContextCompiler>,
-    on_context_compression: Option<&CompressionCallback>,
+    control: BudgetControl<'_>,
 ) -> Result<BudgetedPackage, ComposeChapterError> {
+    let BudgetControl {
+        compiler,
+        on_context_compression,
+        safety_margin_tokens,
+    } = control;
     let Some(budget) = context_budget else {
         return Ok(BudgetedPackage {
             context_package: context_package.clone(),
@@ -355,7 +378,8 @@ async fn apply_context_budget_if_needed(
 
     let available_input_tokens = budget
         .context_window_tokens
-        .saturating_sub(budget.reserved_output_tokens);
+        .saturating_sub(budget.reserved_output_tokens)
+        .saturating_sub(safety_margin_tokens);
     let selected_context = &context_package.selected_context;
     let total_tokens = estimate_selected_context_tokens(selected_context);
     if total_tokens <= available_input_tokens {
@@ -1066,6 +1090,8 @@ async fn collect_selected_context(
     language: WritingLanguage,
     outline_section_selector: Option<&dyn OutlineSectionSelector>,
     memory_semantic_selector: Option<&dyn crate::utils::memory_retrieval::MemorySemanticSelector>,
+    // R110 批二/1844 号：检索深度随档位（缺省标准档 200）。
+    search_limit: usize,
 ) -> (
     Vec<ContextSource>,
     Option<crate::utils::memory_retrieval::MemoryRetrievalTrace>,
@@ -1129,6 +1155,7 @@ async fn collect_selected_context(
         outline_node: plan.intent.outline_node.as_deref(),
         must_keep: &retrieval_hints,
         semantic_selector: memory_semantic_selector,
+        search_limit,
     })
     .await;
 
@@ -2901,8 +2928,11 @@ mod tests {
                 context_window_tokens: 1_000_000,
                 reserved_output_tokens: 1000,
             }),
-            None,
-            None,
+            BudgetControl {
+                compiler: None,
+                on_context_compression: None,
+                safety_margin_tokens: 0,
+            },
         )
         .await
         .unwrap();
@@ -2933,8 +2963,11 @@ mod tests {
                 context_window_tokens: 100,
                 reserved_output_tokens: 10,
             }),
-            Some(&compiler),
-            Some(&callback),
+            BudgetControl {
+                compiler: Some(&compiler),
+                on_context_compression: Some(&callback),
+                safety_margin_tokens: 0,
+            },
         )
         .await
         .unwrap();
@@ -2968,6 +3001,75 @@ mod tests {
         );
     }
 
+    /// R110 批二/1844 号：安全边距随档位——边距 0=既有行为；边距 256 提前
+    /// 触发压缩（预算判定前从可用输入显式扣除）。
+    #[tokio::test]
+    async fn budget_safety_margin_shifts_available_input() {
+        let package = big_package();
+        // 边距 0：窗口 1_000_000 足够 → 不压。
+        let out = apply_context_budget_if_needed(
+            &package,
+            2,
+            "goal",
+            WritingLanguage::Zh,
+            Some(ContextBudget {
+                context_window_tokens: 1_000_000,
+                reserved_output_tokens: 1000,
+            }),
+            BudgetControl {
+                compiler: None,
+                on_context_compression: None,
+                safety_margin_tokens: crate::utils::context_tier::STANDARD_SAFETY_MARGIN_TOKENS,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.compression.is_none());
+
+        // 边界样例：窗口 100/预留 10，边距 60 全额反映在编译预算上
+        // （budget_tokens 差 == 60；绝对值随夹具 token 估算浮动，差值稳健）。
+        let run = |margin: u64| {
+            let package = big_package();
+            let compiler = MockCompiler {
+                output: "紧凑".into(),
+                fail: false,
+            };
+            async move {
+                apply_context_budget_if_needed(
+                    &package,
+                    2,
+                    "goal",
+                    WritingLanguage::Zh,
+                    Some(ContextBudget {
+                        context_window_tokens: 100,
+                        reserved_output_tokens: 10,
+                    }),
+                    BudgetControl {
+                        compiler: Some(&compiler),
+                        on_context_compression: None,
+                        safety_margin_tokens: margin,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let base = run(0).await;
+        let base_budget = base
+            .compression
+            .as_ref()
+            .expect("夹具须触发压缩")
+            .budget_tokens;
+        let margined = run(60).await;
+        let margined_budget = margined
+            .compression
+            .as_ref()
+            .expect("边距样例须触发压缩")
+            .budget_tokens;
+        assert_eq!(base_budget - margined_budget, 60, "边距须全额从预算扣除");
+        assert!(margined_budget >= 1);
+    }
+
     #[tokio::test]
     async fn budget_errors_without_compiler() {
         let error = apply_context_budget_if_needed(
@@ -2979,8 +3081,11 @@ mod tests {
                 context_window_tokens: 100,
                 reserved_output_tokens: 10,
             }),
-            None,
-            None,
+            BudgetControl {
+                compiler: None,
+                on_context_compression: None,
+                safety_margin_tokens: 0,
+            },
         )
         .await
         .unwrap_err();
@@ -3009,8 +3114,11 @@ mod tests {
                 context_window_tokens: 100,
                 reserved_output_tokens: 10,
             }),
-            Some(&compiler),
-            Some(&callback),
+            BudgetControl {
+                compiler: Some(&compiler),
+                on_context_compression: Some(&callback),
+                safety_margin_tokens: 0,
+            },
         )
         .await;
         assert!(matches!(result, Err(ComposeChapterError::Compiler(_))));
@@ -3097,6 +3205,7 @@ mod tests {
             on_context_compression: None,
             series_canon_file: None,
             style_profiles_dir: None,
+            context_depth: None,
         })
         .await
         .unwrap();
@@ -3232,6 +3341,7 @@ mod tests {
             on_context_compression: None,
             series_canon_file: None,
             style_profiles_dir: None,
+            context_depth: None,
         })
         .await
         .unwrap();
@@ -3283,6 +3393,7 @@ mod tests {
             on_context_compression: None,
             series_canon_file: None,
             style_profiles_dir: None,
+            context_depth: None,
         })
         .await
         .unwrap();

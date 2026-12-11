@@ -11,6 +11,7 @@ import {
   type SearchDocument,
   type SearchHit,
 } from "../retrieval/local-search.js";
+import { STANDARD_RETRIEVAL_SEARCH_LIMIT } from "./context-tier.js";
 export interface MemorySelection {
   readonly summaries: ReadonlyArray<ChapterSummaryRow>;
   readonly lookupSummaries: ReadonlyArray<ChapterSummaryRow>;
@@ -62,6 +63,12 @@ export async function retrieveMemorySelection(params: {
   readonly goal: string;
   readonly semanticSelector?: MemorySemanticSelector;
   readonly checkpointChapter?: number;
+  /**
+   * R110 批二/1844 号：检索深度（BM25 候选窗口；缺省=标准档 200，与既有
+   * `limit: 200` 逐字节一致）。随档位传入（快 80 / 标准 200 / 深 400，
+   * 深档由索引组件 maxLimit 放行）。
+   */
+  readonly searchLimit?: number;
 }): Promise<MemorySelection> {
   const storyDir = join(params.bookDir, "story");
   const memoryDir = params.checkpointChapter === undefined ? storyDir : join(storyDir, "snapshots", String(params.checkpointChapter));
@@ -96,7 +103,8 @@ export async function retrieveMemorySelection(params: {
     searchIndex.replaceScope(STORY_MEMORY_SCOPE, documents);
     const hits = searchIndex.search(retrievalQuery, {
       scope: STORY_MEMORY_SCOPE,
-      limit: 200,
+      limit: params.searchLimit ?? STANDARD_RETRIEVAL_SEARCH_LIMIT,
+      maxLimit: params.searchLimit ?? STANDARD_RETRIEVAL_SEARCH_LIMIT,
     });
     const hitIds = new Set(hits.map((hit) => hit.id));
     const allCandidates: SearchHit[] = [

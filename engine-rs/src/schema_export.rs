@@ -428,6 +428,7 @@ fn probe_book_writing_config() -> BookWritingConfig {
         auto_timeline_beats: None,
         scene_beats: None,
         volumes: None,
+        context_depth: None,
     }
 }
 

@@ -123,6 +123,10 @@ pub struct RetrieveMemoryParams<'a> {
     /// 241/244 号：语义精简层（TS `memorySemanticSelector`）。None/失败/候选
     /// ≤1 时跳过——BM25 候选直接按确定性优先级使用。
     pub semantic_selector: Option<&'a dyn MemorySemanticSelector>,
+    /// R110 批二/1844 号：检索深度随档位（快 80/标准 200/深 400；标准值与
+    /// TS `STANDARD_RETRIEVAL_SEARCH_LIMIT` 一致——本字段落地同时清偿 244 号
+    /// 移植镜像 TS 改造前旧值 32 的跨腿偏差）。
+    pub search_limit: usize,
 }
 
 /// 装配 planner 记忆选集：结构化状态优先 → markdown 兜底 → SQLite 加速。
@@ -257,6 +261,9 @@ pub async fn retrieve_memory_selection(params: &RetrieveMemoryParams<'_>) -> Mem
         .cloned()
         .collect();
 
+    // R110 批二/1844 号：检索深度随档位——标准 200（旧值 32 为 244 号移植镜像
+    // 的 TS b399a8d3 改造前旧形，考古本号对齐），深档 400 经 max_limit 放行。
+    let search_limit = params.search_limit;
     // Send 纪律：rusqlite Connection 非 Sync——不得跨 await 持有。
     // markdown 预读提前到 DB 打开之前，DB 分支收敛为纯同步段。
     let summaries_markdown = read_file_or_empty(&story_dir.join("chapter_summaries.md")).await;
@@ -318,7 +325,8 @@ pub async fn retrieve_memory_selection(params: &RetrieveMemoryParams<'_>) -> Mem
                     &crate::utils::local_search::SearchOptions {
                         scope: STORY_MEMORY_SCOPE,
                         kinds: &[],
-                        limit: 32,
+                        limit: search_limit,
+                        max_limit: search_limit,
                     },
                 )
             }
@@ -1185,6 +1193,7 @@ mod tests {
             outline_node: None,
             must_keep: &[],
             semantic_selector: None,
+            search_limit: crate::utils::context_tier::STANDARD_RETRIEVAL_SEARCH_LIMIT,
         })
         .await;
 
@@ -1209,6 +1218,81 @@ mod tests {
                 .iter()
                 .all(|h| h.hook_id != "H02"),
             "deferred 不进回收压力集"
+        );
+    }
+
+    /// R110 批二/1844 号：检索深度随档位穿线——search_limit 即 BM25 候选窗口
+    /// （标准 200 清偿 244 号移植旧值 32 的跨腿偏差；深档 400 经索引组件
+    /// max_limit 放行）。
+    #[tokio::test]
+    async fn retrieve_memory_selection_search_limit_follows_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let story = dir.path().join("story");
+        tokio::fs::create_dir_all(&story).await.unwrap();
+        tokio::fs::write(story.join("pending_hooks.md"), "")
+            .await
+            .unwrap();
+        // 250 行摘要：关键事件都带鉴别词「雪刃」。
+        let mut table = String::from(
+            "| 章节 | 标题 | 出场人物 | 关键事件 | 状态变化 | 伏笔动态 | 情绪基调 | 章节类型 |\n\
+             | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for i in 1..=250 {
+            table.push_str(&format!(
+                "| {i} | 第{i}章 | 林昭 | 雪刃交锋 第{i}回 | 无 | 无 | 紧张 | 正文章 |\n"
+            ));
+        }
+        tokio::fs::write(story.join("chapter_summaries.md"), &table)
+            .await
+            .unwrap();
+
+        let run = |search_limit: usize| {
+            let dir = dir.path().to_path_buf();
+            async move {
+                retrieve_memory_selection(&RetrieveMemoryParams {
+                    book_dir: &dir,
+                    chapter_number: 251,
+                    goal: "雪刃",
+                    outline_node: None,
+                    must_keep: &[],
+                    semantic_selector: None,
+                    search_limit,
+                })
+                .await
+            }
+        };
+        // 快档 80：候选恰 80。
+        assert_eq!(
+            run(80)
+                .await
+                .retrieval_trace
+                .as_ref()
+                .unwrap()
+                .candidates
+                .len(),
+            80
+        );
+        // 标准 200（共享上限内不受 max_limit 影响）。
+        assert_eq!(
+            run(crate::utils::context_tier::STANDARD_RETRIEVAL_SEARCH_LIMIT)
+                .await
+                .retrieval_trace
+                .as_ref()
+                .unwrap()
+                .candidates
+                .len(),
+            200
+        );
+        // 深档 400：max_limit 放行（文档只有 250 份 → 250）。
+        assert_eq!(
+            run(crate::utils::context_tier::DEEP_RETRIEVAL_SEARCH_LIMIT)
+                .await
+                .retrieval_trace
+                .as_ref()
+                .unwrap()
+                .candidates
+                .len(),
+            250
         );
     }
 
@@ -1250,6 +1334,7 @@ mod tests {
             outline_node: None,
             must_keep: &[],
             semantic_selector: None,
+            search_limit: crate::utils::context_tier::STANDARD_RETRIEVAL_SEARCH_LIMIT,
         })
         .await;
 
@@ -1505,6 +1590,7 @@ mod tests {
             outline_node: None,
             must_keep: &[],
             semantic_selector: None,
+            search_limit: crate::utils::context_tier::STANDARD_RETRIEVAL_SEARCH_LIMIT,
         })
         .await;
 

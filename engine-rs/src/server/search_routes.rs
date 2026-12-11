@@ -206,6 +206,7 @@ async fn search_chapters(
                     scope: &scope,
                     kinds: &[],
                     limit,
+                    max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
                 },
             );
             index.close();

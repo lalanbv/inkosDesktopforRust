@@ -61,6 +61,7 @@ fn search_order_matches_ts_golden_vectors() {
                 scope: "golden:ranking",
                 kinds: &[],
                 limit: vector.limit,
+                max_limit: inkos_engine::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         );
         let ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();

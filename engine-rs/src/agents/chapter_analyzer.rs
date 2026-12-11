@@ -157,6 +157,7 @@ pub async fn analyze_chapter(
         outline_node: find_outline_node(&volume_outline, input.chapter_number).as_deref(),
         must_keep: &[],
         semantic_selector: None,
+        search_limit: crate::utils::context_tier::STANDARD_RETRIEVAL_SEARCH_LIMIT,
     })
     .await;
     let chapter_summaries = render_summary_snapshot(&memory_selection.summaries, resolved_language);

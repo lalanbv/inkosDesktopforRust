@@ -150,6 +150,12 @@ pub struct BookWritingConfig {
     /// R49/1644 号：卷有序列表（新建/改名/重排/删卷走 PUT volumes 全量事务）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Vec<BookVolume>>,
+    /// R110 批二/1844 号：上下文预算档位（fast/standard/deep，AW8 三档上限）。
+    /// 宽松字符串键（对齐 TS `BookWritingSchema.contextDepth`）：非法/缺省在
+    /// resolve_context_depth_profile 回落 standard（非法值不毁书加载），
+    /// 枚举正验只在档位解析面。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_depth: Option<String>,
 }
 
 /// 系列归属。对齐 TS `BookSeriesSchema`（180 号 C3-a）。
@@ -338,6 +344,39 @@ mod tests {
         assert_eq!(round["autoTimelineBeats"], serde_json::json!(true));
     }
 
+    /// R110 批二/1844 号：contextDepth 宽松字符串键——合法值透传、非法值
+    /// 不毁加载（回落 standard 在档位解析面，schema 不拒绝）。
+    #[test]
+    fn writing_config_context_depth_lenient_key() {
+        let bare: BookWritingConfig = serde_json::from_str(r#"{"reviewMode":"auto"}"#).unwrap();
+        assert_eq!(bare.context_depth, None);
+        let json = serde_json::to_value(&bare).unwrap();
+        assert!(
+            json.get("contextDepth").is_none(),
+            "缺省 contextDepth 必须省略字段"
+        );
+
+        let valid: BookWritingConfig = serde_json::from_str(r#"{"contextDepth":"fast"}"#).unwrap();
+        assert_eq!(valid.context_depth.as_deref(), Some("fast"));
+
+        // 非法值（未登记档位）原样保留在配置里——解析面回落 standard，
+        // 书配置加载不受影响（trash retentionDays 同水位降级）。
+        let invalid: BookWritingConfig =
+            serde_json::from_str(r#"{"contextDepth":"quick"}"#).unwrap();
+        assert_eq!(invalid.context_depth.as_deref(), Some("quick"));
+        assert_eq!(
+            crate::utils::context_tier::resolve_context_depth_profile(
+                invalid.context_depth.as_deref()
+            )
+            .tier,
+            crate::utils::context_tier::ContextDepthTier::Standard,
+        );
+
+        // 写回保留（跨引擎写回丢键=709 家族防线）。
+        let round = serde_json::to_value(&valid).unwrap();
+        assert_eq!(round["contextDepth"], serde_json::json!("fast"));
+    }
+
     #[test]
     fn normalize_platform_aliases() {
         assert_eq!(normalize_platform_id("番茄小说"), Some(Platform::Tomato));
@@ -371,6 +410,7 @@ mod tests {
                     auto_timeline_beats: None,
                     scene_beats: None,
                     volumes: None,
+                    context_depth: None,
                 }),
                 Some(ChapterReviewModeVal::Auto)
             ),
@@ -401,6 +441,7 @@ mod tests {
                     auto_timeline_beats: None,
                     scene_beats: None,
                     volumes: None,
+                    context_depth: None,
                 }),
                 Some(RevisionGateVal::Strict)
             ),

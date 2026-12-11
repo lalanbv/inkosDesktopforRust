@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "source": "scripts/generate-context-tier-vectors.mjs（R110 批二/1844 号；期望值由本脚本的公式派生，双腿同读）",
+  "profiles": [
+    {
+      "tier": "fast",
+      "retrievalSearchLimit": 80,
+      "completeContextShare": 2,
+      "safetyMarginTokens": 256
+    },
+    {
+      "tier": "standard",
+      "retrievalSearchLimit": 200,
+      "completeContextShare": 2,
+      "safetyMarginTokens": 0
+    },
+    {
+      "tier": "deep",
+      "retrievalSearchLimit": 400,
+      "completeContextShare": 2,
+      "safetyMarginTokens": 0
+    }
+  ],
+  "searchLimitCeiling": 200,
+  "resolve": [
+    {
+      "value": null,
+      "expectedTier": "standard"
+    },
+    {
+      "expectedTier": "standard"
+    },
+    {
+      "value": "standard",
+      "expectedTier": "standard"
+    },
+    {
+      "value": "fast",
+      "expectedTier": "fast"
+    },
+    {
+      "value": "deep",
+      "expectedTier": "deep"
+    },
+    {
+      "value": "quick",
+      "expectedTier": "standard"
+    },
+    {
+      "value": " fast ",
+      "expectedTier": "standard"
+    },
+    {
+      "value": "FAST",
+      "expectedTier": "standard"
+    },
+    {
+      "value": "",
+      "expectedTier": "standard"
+    },
+    {
+      "value": 3,
+      "expectedTier": "standard"
+    }
+  ],
+  "allowance": [
+    {
+      "windowTokens": 32768,
+      "reservedOutputTokens": 8192,
+      "tier": "standard",
+      "expectedAllowance": 12288
+    },
+    {
+      "windowTokens": 32768,
+      "reservedOutputTokens": 8192,
+      "tier": "fast",
+      "expectedAllowance": 12160
+    },
+    {
+      "windowTokens": 32768,
+      "reservedOutputTokens": 8192,
+      "tier": "deep",
+      "expectedAllowance": 12288
+    },
+    {
+      "windowTokens": 8000,
+      "reservedOutputTokens": 2000,
+      "tier": "fast",
+      "expectedAllowance": 2872
+    },
+    {
+      "windowTokens": 1001,
+      "reservedOutputTokens": 0,
+      "tier": "standard",
+      "expectedAllowance": 500
+    },
+    {
+      "windowTokens": 1001,
+      "reservedOutputTokens": 0,
+      "tier": "fast",
+      "expectedAllowance": 372
+    }
+  ],
+  "budget": [
+    {
+      "windowTokens": 32768,
+      "reservedOutputTokens": 8192,
+      "marginTokens": 0,
+      "expectedAvailableInputTokens": 24576
+    },
+    {
+      "windowTokens": 32768,
+      "reservedOutputTokens": 8192,
+      "marginTokens": 256,
+      "expectedAvailableInputTokens": 24320
+    },
+    {
+      "windowTokens": 8000,
+      "reservedOutputTokens": 2000,
+      "marginTokens": 256,
+      "expectedAvailableInputTokens": 5744
+    },
+    {
+      "windowTokens": 1001,
+      "reservedOutputTokens": 0,
+      "marginTokens": 0,
+      "expectedAvailableInputTokens": 1001
+    }
+  ]
+}

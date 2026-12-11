@@ -32,6 +32,7 @@ pub mod context_filter;
 pub mod context_lens;
 pub mod context_ranker;
 pub mod context_source_tier;
+pub mod context_tier;
 pub mod crash_hook;
 pub mod db_integrity;
 pub mod db_snapshot;

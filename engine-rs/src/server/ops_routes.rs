@@ -1336,6 +1336,7 @@ pub async fn post_hybrid_search(
                     scope: &scope,
                     kinds: &[],
                     limit: k * 2,
+                    max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
                 },
             ))
         }

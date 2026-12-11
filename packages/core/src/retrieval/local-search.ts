@@ -12,6 +12,7 @@ import {
   type SearchDocument,
   type SearchHit,
 } from "./search-tokenizer.js";
+import { SEARCH_LIMIT_CEILING } from "../utils/context-tier.js";
 
 export {
   buildMatchQuery,
@@ -104,6 +105,12 @@ export class LocalSearchIndex {
     readonly scope: string;
     readonly kinds?: ReadonlyArray<string>;
     readonly limit?: number;
+    /**
+     * R110 批二/1844 号：本调用面的检索上限（缺省 = SEARCH_LIMIT_CEILING=200，
+     * 检索 API 面契约不变；深档记忆检索传 400 放行——内部调用面放宽，端点
+     * 面不传即维持 1..=200 既有契约）。
+     */
+    readonly maxLimit?: number;
   }): SearchHit[] {
     const match = buildMatchQuery(query);
     if (!match) return [];
@@ -111,7 +118,10 @@ export class LocalSearchIndex {
     const kindFilter = kinds.length > 0
       ? ` AND d.kind IN (${kinds.map(() => "?").join(", ")})`
       : "";
-    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 24)));
+    const limit = Math.max(1, Math.min(
+      Math.max(1, Math.floor(options.maxLimit ?? SEARCH_LIMIT_CEILING)),
+      Math.floor(options.limit ?? 24),
+    ));
     const rows = this.db.prepare(`
       SELECT
         d.document_id AS id,

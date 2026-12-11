@@ -287,6 +287,7 @@ async fn retrieve_skill_resources(skill_id: &str, base_dir: &str, query: &str) -
                 scope: &scope,
                 kinds: &[],
                 limit: 4,
+                max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         );
         index.close();

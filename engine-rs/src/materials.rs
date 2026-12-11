@@ -658,6 +658,7 @@ pub async fn retrieve_materials(
                 scope: MATERIAL_SCOPE,
                 kinds: &kinds,
                 limit: (MAX_LIMIT * 4).min(limit * 4),
+                max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         ))
     })

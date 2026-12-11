@@ -42,6 +42,13 @@ export const BookWritingSchema = z.object({
   sceneBeats: z.boolean().optional(),
   /** R49/1644 号：卷有序列表（新建/改名/重排/删卷走 PUT volumes 全量事务）。 */
   volumes: z.array(BookVolumeSchema).optional(),
+  /**
+   * R110 批二/1844 号：上下文预算档位（fast/standard/deep，AW8 三档上限——
+   * 检索深度随档位、安全边距有名化）。宽松字符串键：非法/缺省在
+   * resolveContextDepthProfile 回落 standard（非法值不毁书加载，trash
+   * retentionDays 同水位），枚举正验只在档位解析面。
+   */
+  contextDepth: z.string().optional(),
 });
 export type BookWriting = z.infer<typeof BookWritingSchema>;
 

@@ -42,11 +42,14 @@ pub struct SearchHit {
     pub metadata: Option<serde_json::Value>,
 }
 
-/// 检索选项（scope 恒必填；kinds 可选过滤；limit 1..=200 默认 24）。
+/// 检索选项（scope 恒必填；kinds 可选过滤；limit 1..=max_limit 默认 24；
+/// max_limit 缺省取 SEARCH_LIMIT_CEILING=200——检索 API 面契约不变，深档
+/// 记忆检索经调用方 max_limit 放行 400。R110 批二/1844 号）。
 pub struct SearchOptions<'a> {
     pub scope: &'a str,
     pub kinds: &'a [String],
     pub limit: usize,
+    pub max_limit: usize,
 }
 
 pub struct LocalSearchIndex {
@@ -317,7 +320,7 @@ impl LocalSearchIndex {
         let Some(match_query) = build_match_query(query) else {
             return Vec::new();
         };
-        let limit = options.limit.clamp(1, 200) as i64;
+        let limit = options.limit.clamp(1, options.max_limit.max(1)) as i64;
 
         let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SearchHit> {
             let metadata: Option<serde_json::Value> = row
@@ -656,6 +659,7 @@ mod tests {
                 scope: "skill:combat",
                 kinds: &[],
                 limit: 4,
+                max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         );
         assert_eq!(hits.len(), 1);
@@ -669,7 +673,8 @@ mod tests {
                 &SearchOptions {
                     scope: "skill:combat",
                     kinds: &[],
-                    limit: 4
+                    limit: 4,
+                    max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
                 }
             )
             .is_empty());
@@ -679,7 +684,8 @@ mod tests {
                 &SearchOptions {
                     scope: "skill:combat",
                     kinds: &[],
-                    limit: 4
+                    limit: 4,
+                    max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
                 }
             )
             .is_empty());
@@ -727,6 +733,7 @@ mod tests {
                     scope: "skill:combat",
                     kinds: &[],
                     limit: 10,
+                    max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
                 },
             );
             found.into_iter().map(|hit| hit.id).collect::<Vec<_>>()
@@ -752,6 +759,7 @@ mod tests {
                 scope: "s",
                 kinds: &[],
                 limit: 10,
+                max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         );
         assert!(hits.iter().all(|hit| hit.id == "a"), "{hits:?}");
@@ -895,6 +903,7 @@ mod tests {
                 scope: "chapters:b1",
                 kinds: &[],
                 limit: 10,
+                max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         );
         assert_eq!(hits.len(), 1);
@@ -943,8 +952,48 @@ mod tests {
                 scope: "chapters:b1",
                 kinds: &[],
                 limit: 10,
+                max_limit: crate::utils::context_tier::SEARCH_LIMIT_CEILING,
             },
         );
         assert_eq!(hits.len(), 1);
+    }
+
+    /// R110 批二/1844 号：max_limit 参数面——缺省 200 契约不变；调用方放大
+    /// 上限（深档 400）时放行超过 200 的窗口。
+    #[test]
+    fn search_respects_caller_max_limit() {
+        let index = LocalSearchIndex::new(":memory:").unwrap();
+        let documents: Vec<SearchDocument> = (0..250)
+            .map(|i| doc(&format!("d{i}"), "标题", &format!("雪刃 第{i}回 内容")))
+            .collect();
+        index.replace_scope("scope-x", &documents).unwrap();
+        let options = |limit: usize, max_limit: usize| SearchOptions {
+            scope: "scope-x",
+            kinds: &[],
+            limit,
+            max_limit,
+        };
+        // 缺省语义（调用方不放大）：limit 400 也被 200 上限钳住。
+        assert_eq!(
+            index
+                .search(
+                    "雪刃",
+                    &options(400, crate::utils::context_tier::SEARCH_LIMIT_CEILING)
+                )
+                .len(),
+            200
+        );
+        // 调用方放大（深档）：400 放行（文档只有 250 份 → 得 250）。
+        assert_eq!(index.search("雪刃", &options(400, 400)).len(), 250);
+        // max_limit 不放大时维持 1..=200 既有契约（检索 API 面不传即不变）。
+        assert_eq!(
+            index
+                .search(
+                    "雪刃",
+                    &options(100, crate::utils::context_tier::SEARCH_LIMIT_CEILING)
+                )
+                .len(),
+            100
+        );
     }
 }

@@ -3937,6 +3937,243 @@ async fn search_face_duel() {
     );
 }
 
+/// R110 批二/1844 号：上下文预算档位对跑——书级 `writing.contextDepth` 档位
+/// 两腿同读（fast/缺省 standard），检索深度随档位在 compose 全链真实生效：
+/// 120 行摘要夹具下 fast 档带分候选恰 80、standard 档恰 120，两腿带分候选
+/// id 序逐位相等（BM25 分数面 golden_search_ranking 已锁同核同序）。TS 的
+/// 全量候选池（未命中 -1e6 补入）为登记分歧面，不进本对跑等值断言——断言
+/// 用「带分前缀」提取（score > -9e5）。
+///
+/// 夹具：b1=缺省（standard）、b2=fast；state JSON 双树各放（结算面产物的
+/// 直放形态——walkthrough-fixture 同款）；mock LLM 按 persona 分派（TS planner
+/// 工具协议 submit_chapter_memo 工具调用形态 / Rust planner 文本形态——
+/// walkthrough-mock 714 号同款），选择器一律 "[]"（空选=确定性）。
+async fn spawn_depth_mock_llm() -> String {
+    const PLANNER: &str = "# 第 2 章 memo\n\n## 本章目标\n林昭在雪刃阁的密会对决中夺回残卷，并在冲突余波中察觉残卷的异样脉动。\n\n## 关联线索\n- H01 残卷来历\n\n## 场景与篇幅预算\n- 场景 1：雪刃阁对峙｜约 700 字\n- 场景 2：残卷异象显现｜约 1200 字\n\n## 当前任务\n林昭在雪刃阁与人对峙，当众夺回被抢走的残卷，并在冲突余波中察觉残卷深处的异样脉动。\n\n## 读者此刻在等什么\n读者正等着看林昭如何讨回残卷、迈出第一步，同时盼着残卷来历这条主线悬念被揭开一角。\n\n## 该兑现的 / 暂不掀的\n- 该兑现：残卷夺回与力量显现。\n- 暂不掀：残卷完整来历。\n\n## 日常/过渡承担什么任务\n本章无纯日常过渡；雪刃阁群像承担世界观铺陈与压迫感累积。\n\n## 关键抉择过三连问\n- 主角为什么当场夺卷：屈辱累积到顶点，退无可退。\n- 利益：残卷是修炼根基，也是身世线索。\n- 人设：藏拙坚韧，隐忍中带锋芒。\n\n## 章尾必须发生的改变\n信息改变：残卷一角真相初显。\n状态改变：林昭正式踏上修炼路，与雪刃阁结下死仇。\n\n## 本章 hook 账\nadvance:\n- H01 \"残卷\" → 推进（planted → pressured）\n\n## 不要做\n- 不要降智。\n- 不要提前掀开残卷完整来历。\n";
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let sys = body["messages"]
+                .as_array()
+                .and_then(|messages| messages.first())
+                .and_then(|message| message["content"].as_str())
+                .unwrap_or("");
+            let wants_stream = body["stream"].as_bool().unwrap_or(false);
+            let wants_memo_tool = body["tools"].as_array().is_some_and(|tools| {
+                tools.iter().any(|tool| tool["function"]["name"] == "submit_chapter_memo")
+            });
+            let sse = |chunks: &[Value]| {
+                let mut payload = String::new();
+                for chunk in chunks {
+                    payload.push_str(&format!("data: {chunk}\n\n"));
+                }
+                payload.push_str("data: [DONE]\n\n");
+                axum::response::IntoResponse::into_response((
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    payload,
+                ))
+            };
+            if wants_memo_tool {
+                // TS planner 工具协议（714 号同款）：工具调用携带 memo 全文。
+                let args = serde_json::json!({
+                    "goal": "林昭在雪刃阁的密会对决中夺回残卷，并在冲突余波中察觉残卷的异样脉动。",
+                    "body": PLANNER,
+                    "threadRefs": ["H01"],
+                });
+                let function =
+                    serde_json::json!({ "name": "submit_chapter_memo", "arguments": args.to_string() });
+                if wants_stream {
+                    let chunk = serde_json::json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "call_memo_depth_duel", "function": function }] }, "finish_reason": null }] });
+                    let finish = serde_json::json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] });
+                    let usage = serde_json::json!({ "choices": [], "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 } });
+                    return sse(&[chunk, finish, usage]);
+                }
+                return axum::response::IntoResponse::into_response(axum::Json(serde_json::json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_memo_depth_duel", "type": "function", "function": function }] },
+                        "finish_reason": "tool_calls",
+                    }],
+                    "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+                })));
+            }
+            let text = if sys.contains("创作总编") { PLANNER } else { "[]" };
+            if wants_stream {
+                let chunk = serde_json::json!({ "choices": [{ "delta": { "content": text }, "finish_reason": null }] });
+                let finish = serde_json::json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] });
+                let usage = serde_json::json!({ "choices": [], "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 } });
+                return sse(&[chunk, finish, usage]);
+            }
+            axum::response::IntoResponse::into_response(axum::Json(serde_json::json!({
+                "choices": [{ "message": { "role": "assistant", "content": text }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+            })))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// 120 行结构化摘要夹具（正文都带鉴别词「雪刃」，BM25 OR 命中全量）。
+fn write_depth_state_fixture(root: &Path, book_dir: &str) {
+    let state = root.join(book_dir).join("story").join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let mut rows = String::from("{\"rows\":[");
+    for i in 1..=120 {
+        if i > 1 {
+            rows.push(',');
+        }
+        rows.push_str(&format!(
+            r#"{{"chapter":{i},"title":"第{i}章","characters":"林昭","events":"雪刃交锋 第{i}回","stateChanges":"无","hookActivity":"无","mood":"紧张","chapterType":"正文章"}}"#
+        ));
+    }
+    rows.push_str("]}");
+    std::fs::write(state.join("chapter_summaries.json"), rows).unwrap();
+    std::fs::write(state.join("hooks.json"), r#"{"hooks":[]}"#).unwrap();
+}
+
+#[tokio::test]
+async fn context_depth_tier_duel() {
+    if !duel_enabled() {
+        eprintln!("INKOS_DUEL 未设——跳过");
+        return;
+    }
+    async fn post_json(base: &str, path: &str, body: &str) -> (u16, Value) {
+        let response = loopback_client()
+            .post(format!("{base}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("请求失败");
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        let parsed = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, parsed)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let llm = spawn_depth_mock_llm().await;
+    write_fixture_llm(&root, &llm);
+    // b1=缺省（standard）、b2=writing.contextDepth=fast。b1 走共用夹具。
+    write_fixture_book(&root, &[]);
+    let b2 = root.join("books").join("b2");
+    std::fs::create_dir_all(b2.join("chapters")).unwrap();
+    std::fs::create_dir_all(b2.join("story").join("outline")).unwrap();
+    std::fs::write(
+        b2.join("book.json"),
+        r#"{"id":"b2","title":"快档对跑书","platform":"other","genre":"xianxia","status":"active","targetChapters":100,"chapterWordCount":3000,"language":"zh","createdAt":"2026-08-17T00:00:00.000Z","updatedAt":"2026-08-17T00:00:00.000Z","writing":{"contextDepth":"fast"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        b2.join("chapters").join("0001_风起.md"),
+        "# 第1章 风起\n\n林昭睁开双眼，雪刃之气顺经脉游走。",
+    )
+    .unwrap();
+    std::fs::write(
+        b2.join("chapters").join("index.json"),
+        r#"[{"number":1,"title":"风起","status":"ready-for-review","wordCount":18,"createdAt":"2026-08-17T00:00:00.000Z","updatedAt":"2026-08-17T00:00:00.000Z","auditIssues":[],"lengthWarnings":[]}]"#,
+    )
+    .unwrap();
+    migrate_fixture_to_works(&root);
+    for (book_dir, tree_dir) in [
+        ("books/b1", "works/b1/source"),
+        ("books/b2", "works/b2/source"),
+    ] {
+        write_depth_state_fixture(&root, book_dir);
+        write_depth_state_fixture(&root, tree_dir);
+    }
+
+    let rust = spawn_rust_engine(&root, &llm).await;
+    let ts = spawn_ts_sidecar_ready(&root).await;
+    wait_ready(&rust).await;
+
+    let mut diffs: Vec<String> = Vec::new();
+    // 带分候选计数按 (档位, 腿) 收集——档位契约面=计数（序不进断言：两腿检索
+    // 查询文本构成不同〔TS=deriveRetrievalHints 拼接 / Rust=goal+outline_node+
+    // must_keep 拼接〕→ BM25 打分序不保证逐位等，登记分歧面，口径拉齐留检索
+    // 查询构成对拍轮）。
+    let mut scored_counts: std::collections::HashMap<(String, &str), usize> =
+        std::collections::HashMap::new();
+    // 双腿各 compose 一遍 fast（b2）与缺省（b1）——目标章都是 2（夹具 1 章）。
+    for (base, name) in [(&rust, "rust"), (&ts.base, "ts")] {
+        for (book_id, tier_label, expected_scored) in
+            [("b2", "fast", 80usize), ("b1", "standard", 120)]
+        {
+            let (status, body) =
+                post_json(base, &format!("/api/v1/books/{book_id}/compose"), "{}").await;
+            if status != 200 {
+                diffs.push(format!(
+                    "[{name}] compose {book_id}({tier_label}) status={status} body={body}"
+                ));
+                continue;
+            }
+            // trace 落盘读面（compose 产物 chapter-0002.trace.json）。
+            let tree = if name == "rust" {
+                format!("books/{book_id}")
+            } else {
+                format!("works/{book_id}/source")
+            };
+            let trace_path = root
+                .join(tree)
+                .join("story/runtime/chapter-0002.trace.json");
+            let raw = std::fs::read_to_string(&trace_path)
+                .unwrap_or_else(|error| panic!("读 {} 失败: {error}", trace_path.display()));
+            let trace: Value = serde_json::from_str(&raw).unwrap();
+            let candidates = trace["retrieval"]["candidates"]
+                .as_array()
+                .unwrap_or_else(|| panic!("[{name}] {tier_label} trace 无 retrieval.candidates"));
+            // 带分前缀（TS -1e6 池面不进断言——登记分歧）。
+            let scored: Vec<&Value> = candidates
+                .iter()
+                .filter(|candidate| candidate["score"].as_f64().unwrap_or(0.0) > -900_000.0)
+                .collect();
+            if scored.len() != expected_scored {
+                diffs.push(format!(
+                    "[{name}] {tier_label} 带分候选 {} != 预期 {expected_scored}（检索深度随档位未生效）",
+                    scored.len()
+                ));
+            }
+            let semantic = trace["retrieval"]["semanticSelectedIds"]
+                .as_array()
+                .map(|values| values.len())
+                .unwrap_or_default();
+            if semantic != 0 {
+                diffs.push(format!(
+                    "[{name}] {tier_label} semanticSelectedIds={semantic} 预期空选"
+                ));
+            }
+            scored_counts.insert((tier_label.to_string(), name), scored.len());
+        }
+    }
+    // 两腿计数相等（同档同夹具下检索深度同值）。
+    for tier_label in ["fast", "standard"] {
+        match (
+            scored_counts.get(&(tier_label.to_string(), "rust")),
+            scored_counts.get(&(tier_label.to_string(), "ts")),
+        ) {
+            (Some(rust_count), Some(ts_count)) if rust_count != ts_count => {
+                diffs.push(format!(
+                    "[{tier_label}] 两腿带分候选数不等 rust={rust_count}/ts={ts_count}"
+                ));
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                diffs.push(format!("[{tier_label}] 单腿缺 compose 产物"));
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "上下文档位对跑差异 {} 处：\n{}",
+        diffs.len(),
+        diffs.join("\n")
+    );
+}
+
 /// R48a/1641 号：章节结构操作写面对跑（fork 契约复活面，688 豁免记账同族
 /// ——当前双端逐位对齐的活体认证走 contract-diff 变异探针尾批 + 双端单测，
 /// 本测为 fork 契约复活面）。三操作在双端各自 root 上顺序执行同参数

@@ -1628,6 +1628,11 @@ async fn run_compose(
             on_context_compression: Some(on_context_compression),
             series_canon_file: series_canon_file.as_deref(),
             style_profiles_dir: Some(&style_profiles_dir),
+            // R110 批二/1844 号：档位随书级配置（writing.contextDepth）。
+            context_depth: book
+                .writing
+                .as_ref()
+                .and_then(|w| w.context_depth.as_deref()),
         },
     )
     .await

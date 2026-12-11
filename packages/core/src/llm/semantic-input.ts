@@ -1,5 +1,6 @@
 import type { LLMClient } from "./provider.js";
 import { estimateTextTokens } from "./provider.js";
+import { SEMANTIC_PROMPT_OVERHEAD_TOKENS } from "../utils/context-tier.js";
 
 export function semanticInputBudget(
   client: LLMClient,
@@ -7,7 +8,8 @@ export function semanticInputBudget(
 ): number | undefined {
   const contextWindow = client._piModel?.contextWindow;
   if (!contextWindow || !Number.isFinite(contextWindow)) return undefined;
-  const overhead = options.promptOverheadTokens ?? 4096;
+  // R110 批二/1844 号：既有 4096 缺省的有名化（SEMANTIC_PROMPT_OVERHEAD_TOKENS）。
+  const overhead = options.promptOverheadTokens ?? SEMANTIC_PROMPT_OVERHEAD_TOKENS;
   return Math.max(1, contextWindow - options.reservedOutputTokens - overhead);
 }
 

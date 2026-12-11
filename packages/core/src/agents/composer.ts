@@ -36,6 +36,10 @@ import { factsAt } from "../models/runtime-state.js";
 import { recordExecutionEvidence } from "../harness/execution-evidence.js";
 import { findChapterFileByNumber } from "../utils/chapter-files.js";
 import { contentFingerprint } from "../state/chapter-structure.js";
+import {
+  resolveContextDepthProfile,
+  type ContextDepthProfile,
+} from "../utils/context-tier.js";
 
 /**
  * R112 批二/1842 号：装配时新鲜度——状态行携带的来源章指纹与该章当前正文
@@ -117,12 +121,15 @@ export interface ComposeChapterOutput {
 
 export async function composeGovernedChapter(input: ComposeChapterInput): Promise<ComposeChapterOutput> {
   const storyDir = join(input.bookDir, "story");
+  // R110 批二/1844 号：检索深度随档位（writing.contextDepth，缺省标准档）。
   const baseContext = await collectSelectedContext(
     storyDir,
     input.plan,
     input.book.language,
     input.outlineSectionSelector,
     input.memorySemanticSelector,
+    undefined,
+    resolveContextDepthProfile(input.book.writing?.contextDepth).retrievalSearchLimit,
   );
   const referenceContext = await loadReferenceContext(input);
   return persistComposedContext(input, baseContext, referenceContext);
@@ -148,6 +155,8 @@ async function persistComposedContext(
     contextBudget: input.contextBudget,
     compiler: input.compressibleContextCompiler,
     onContextCompression: input.onContextCompression,
+    // R110 批二/1844 号：安全边距随档位（标准档 0=与既有行为逐字节一致）。
+    safetyMarginTokens: resolveContextDepthProfile(input.book.writing?.contextDepth).safetyMarginTokens,
   });
   const contextPackage = budgeted.contextPackage;
 
@@ -184,7 +193,9 @@ async function persistComposedContext(
   };
 }
 
-async function applyContextBudgetIfNeeded(params: {
+// 导出仅供装配测试直接咬合（R110 批二/1844 号：预算安全边距写入点咬合，
+// 同 collectSelectedContext 惯例）。
+export async function applyContextBudgetIfNeeded(params: {
   readonly contextPackage: ContextPackage;
   readonly chapterNumber: number;
   readonly goal: string;
@@ -192,6 +203,8 @@ async function applyContextBudgetIfNeeded(params: {
   readonly contextBudget?: ContextBudget;
   readonly compiler?: CompressibleContextCompiler;
   readonly onContextCompression?: ContextCompressionCallback;
+  /** R110 批二/1844 号：安全边距随档位（缺省 0=既有行为）。 */
+  readonly safetyMarginTokens?: number;
 }): Promise<{
   readonly contextPackage: ContextPackage;
   readonly notes: string[];
@@ -202,7 +215,9 @@ async function applyContextBudgetIfNeeded(params: {
     return { contextPackage: params.contextPackage, notes: [] };
   }
 
-  const availableInputTokens = budget.contextWindowTokens - Math.max(0, budget.reservedOutputTokens);
+  const availableInputTokens = budget.contextWindowTokens
+    - Math.max(0, budget.reservedOutputTokens)
+    - Math.max(0, params.safetyMarginTokens ?? 0);
   const selectedContext = params.contextPackage.selectedContext;
   const totalTokens = estimateSelectedContextTokens(selectedContext);
   if (totalTokens <= availableInputTokens) {
@@ -337,6 +352,8 @@ export class ComposerAgent extends BaseAgent {
 
   async composeChapter(input: ComposeChapterInput): Promise<ComposeChapterOutput> {
     const contextBudget = input.contextBudget ?? contextBudgetFromClient(this.ctx.client);
+    // R110 批二/1844 号：档位随书级配置（writing.contextDepth）解析一次。
+    const depthProfile = resolveContextDepthProfile(input.book.writing?.contextDepth);
     const configured: ComposeChapterInput = {
       ...input,
       contextBudget,
@@ -347,10 +364,10 @@ export class ComposerAgent extends BaseAgent {
     };
     if (contextBudget && !input.outlineSectionSelector && !input.memorySemanticSelector) {
       const reference = await loadReferenceContext(configured);
-      const complete = await this.completeContextWithinBudget(input.bookDir, input.plan, input.book.language, contextBudget, reference.entries);
+      const complete = await this.completeContextWithinBudget(input.bookDir, input.plan, input.book.language, contextBudget, reference.entries, undefined, depthProfile);
       if (complete) return persistComposedContext(configured, complete, reference);
       const selected = await collectSelectedContext(join(input.bookDir, "story"), input.plan, input.book.language,
-        configured.outlineSectionSelector, configured.memorySemanticSelector);
+        configured.outlineSectionSelector, configured.memorySemanticSelector, undefined, depthProfile.retrievalSearchLimit);
       return persistComposedContext(configured, selected, reference);
     }
     return composeGovernedChapter(configured);
@@ -395,14 +412,20 @@ export class ComposerAgent extends BaseAgent {
   private async completeContextWithinBudget(
     bookDir: string, plan: PlanChapterOutput, language: "zh" | "en", budget: ContextBudget,
     references: ContextPackage["selectedContext"] = [], checkpointChapter?: number,
+    depthProfile: ContextDepthProfile = resolveContextDepthProfile(undefined),
   ): Promise<Awaited<ReturnType<typeof collectSelectedContext>> | undefined> {
-    // Reserve the other half for the consumer's instructions, methods, current
-    // manuscript and protocol. This is a context allocation, not a prose limit.
-    const contextAllowance = Math.floor((budget.contextWindowTokens - Math.max(0, budget.reservedOutputTokens)) / 2);
+    // Reserve the other share (completeContextShare) for the consumer's
+    // instructions, methods, current manuscript and protocol. This is a context
+    // allocation, not a prose limit. R110 批二/1844 号：份额与安全边距有名化
+    // （先扣边距再按份额分）。
+    const contextAllowance = Math.floor(
+      (budget.contextWindowTokens - Math.max(0, budget.reservedOutputTokens) - Math.max(0, depthProfile.safetyMarginTokens))
+      / Math.max(1, depthProfile.completeContextShare),
+    );
     if (contextAllowance <= 0) return undefined;
     const complete = await collectSelectedContext(join(bookDir, "story"), plan, language,
       async request => request.candidates.map(candidate => candidate.source),
-      async request => request.candidates.map(candidate => candidate.id), checkpointChapter);
+      async request => request.candidates.map(candidate => candidate.id), checkpointChapter, depthProfile.retrievalSearchLimit);
     const tokens = estimateSelectedContextTokens([...complete.entries, ...references]);
     if (tokens > contextAllowance) return undefined;
     recordExecutionEvidence("context-selection", {scope:"story_context",mode:"complete",estimatedTokens:tokens,budgetTokens:contextAllowance,
@@ -624,6 +647,8 @@ export async function collectSelectedContext(
   outlineSectionSelector?: OutlineSectionSelector,
   memorySemanticSelector?: MemorySemanticSelector,
   checkpointChapter?: number,
+  /** R110 批二/1844 号：检索深度随档位（缺省=标准档 200，与既有行为一致）。 */
+  searchLimit?: number,
 ): Promise<{
   readonly entries: ContextPackage["selectedContext"];
   readonly retrievalTrace: MemoryRetrievalTrace;
@@ -718,6 +743,7 @@ export async function collectSelectedContext(
       chapterNumber: plan.intent.chapter,
       goal: retrievalHints.join("\n"),
       semanticSelector: memorySemanticSelector, checkpointChapter,
+      searchLimit,
     });
     const referencedHookEntries = await buildReferencedHookEntries(
       dirname(storyDir),

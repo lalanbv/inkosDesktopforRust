@@ -184,6 +184,7 @@ pub async fn gather_planning_materials(
         outline_node,
         must_keep,
         semantic_selector: None,
+        search_limit: crate::utils::context_tier::STANDARD_RETRIEVAL_SEARCH_LIMIT,
     })
     .await;
 

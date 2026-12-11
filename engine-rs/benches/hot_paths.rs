@@ -875,6 +875,7 @@ fn bench_book_search(c: &mut Criterion) {
                     scope: &scope,
                     kinds: &[],
                     limit: 20,
+                    max_limit: inkos_engine::utils::context_tier::SEARCH_LIMIT_CEILING,
                 },
             );
             index.close();
@@ -905,6 +906,7 @@ fn bench_book_search(c: &mut Criterion) {
                     scope: &scope,
                     kinds: &[],
                     limit: 20,
+                    max_limit: inkos_engine::utils::context_tier::SEARCH_LIMIT_CEILING,
                 },
             );
             index.close();

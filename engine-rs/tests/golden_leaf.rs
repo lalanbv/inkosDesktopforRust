@@ -551,6 +551,7 @@ fn resolve_chapter_review_mode_matches_ts() {
                 auto_timeline_beats: None,
                 scene_beats: None,
                 volumes: None,
+                context_depth: None,
             });
         let proj = c.input["projectReviewMode"].as_str().map(|s| {
             if s == "manual" {
@@ -587,6 +588,7 @@ fn resolve_revision_gate_matches_ts() {
             auto_timeline_beats: None,
             scene_beats: None,
             volumes: None,
+            context_depth: None,
         });
         let proj = c.input["projectGate"].as_str().map(|s| match s {
             "lenient" => RevisionGateVal::Lenient,

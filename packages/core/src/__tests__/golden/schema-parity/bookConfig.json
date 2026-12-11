@@ -119,6 +119,13 @@
               "null"
             ]
           },
+          "contextDepth": {
+            "description": "R110 批二/1844 号：上下文预算档位（fast/standard/deep，AW8 三档上限）。\n宽松字符串键（对齐 TS `BookWritingSchema.contextDepth`）：非法/缺省在\nresolve_context_depth_profile 回落 standard（非法值不毁书加载），\n枚举正验只在档位解析面。",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reviewMode": {
             "anyOf": [
               {
