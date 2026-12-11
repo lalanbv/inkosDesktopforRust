@@ -179,6 +179,8 @@ function applyFactOps(
 
   for (const selector of delta.factOps.expire) {
     for (const fact of nextFacts) {
+      // R122 批二/1844 号：结算不覆寫作者聲明——作者正典優先於模型推斷。
+      if (fact.declaredBy === "author") continue;
       if (isFactActiveAt(fact, delta.chapter) && sameKey(fact, selector)) fact.validUntilChapter = Math.max(0, delta.chapter - 1);
     }
   }
@@ -192,6 +194,9 @@ function applyFactOps(
     const exact = nextFacts.some((candidate) => isFactActiveAt(candidate, delta.chapter) && sameKey(candidate, fact));
     if (exact) continue;
     for (const candidate of nextFacts) {
+      // R122 批二/1844 号：同主謂的作者聲明不被結算關斷（作者事實持續開放，
+      // 投影層 authorPrecedenceFacts 壓制模型推斷）。
+      if (candidate.declaredBy === "author") continue;
       if (isFactActiveAt(candidate, delta.chapter) && candidate.subject === fact.subject && candidate.predicate === fact.predicate) {
         candidate.validUntilChapter = Math.max(0, delta.chapter - 1);
       }

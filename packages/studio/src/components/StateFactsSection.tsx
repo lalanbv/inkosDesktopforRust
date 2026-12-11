@@ -92,6 +92,38 @@ export function StateFactsSection({ bookId }: { readonly bookId: string }) {
     }
   }, [bookId, subject, predicate, object, action, effectiveChapter, chapter]);
 
+  const revokeAuthorDeclaration = useCallback(
+    async (fact: Fact): Promise<void> => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        const result = await fetchJson<{ ok: true; chapter: number; facts: ReadonlyArray<Fact> }>(
+          `/books/${bookId}/state/declare`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              subject: fact.subject,
+              predicate: fact.predicate,
+              object: fact.object,
+              action: "expire",
+              effectiveChapter: chapter,
+              revision: chapter,
+            }),
+          },
+        );
+        setChapter(result.chapter);
+        setFacts(result.facts);
+        setNotice({ text: tr("已撤銷作者聲明。", "Author declaration revoked."), error: false });
+      } catch (error) {
+        setNotice({ text: error instanceof Error ? error.message : String(error), error: true });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [bookId, chapter],
+  );
+
   const inputReady =
     subject.trim().length > 0 && predicate.trim().length > 0 && object.trim().length > 0
     && Number.isInteger(Number(effectiveChapter)) && Number(effectiveChapter) >= 1;
@@ -109,6 +141,7 @@ export function StateFactsSection({ bookId }: { readonly bookId: string }) {
             <th>{tr("生效章节", "From")}</th>
             <th>{tr("失效章节", "Until")}</th>
             <th>{tr("标记", "Marker")}</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -123,6 +156,18 @@ export function StateFactsSection({ bookId }: { readonly bookId: string }) {
                 {fact.declaredBy === "author"
                   ? tr(`作者声明 · 第 ${fact.validFromChapter} 章起`, `Author · from chapter ${fact.validFromChapter}`)
                   : tr("结算", "Settled")}
+              </td>
+              <td>
+                {fact.declaredBy === "author" && fact.validUntilChapter === null && (
+                  <button
+                    data-testid={`state-revoke-${fact.validFromChapter}`}
+                    onClick={() => void revokeAuthorDeclaration(fact)}
+                    disabled={busy}
+                    className="text-xs text-gray-400 hover:text-red-500"
+                  >
+                    {tr("撤销", "Revoke")}
+                  </button>
+                )}
               </td>
             </tr>
           ))}

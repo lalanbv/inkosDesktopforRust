@@ -441,7 +441,7 @@ fn apply_current_state_patch(
                 && alias_set.contains(&fact.predicate.to_lowercase())
                 && fact.is_active_at(delta.chapter)
         };
-        // 精确同值（同谓词同 object）且仍活跃 → 跳过（同 delta 重施零重复活跃行）。
+        // R122 批二/1844 号：結算不覆寫作者聲明——作者正典優先於模型推斷。
         let exact_active = next_facts
             .iter()
             .any(|f| slot_active(f) && f.object == value);
@@ -450,6 +450,9 @@ fn apply_current_state_patch(
         }
         for fact in next_facts.iter_mut() {
             if slot_active(fact) {
+                if fact.declared_by.as_deref() == Some("author") {
+                    continue;
+                }
                 fact.valid_until_chapter = Some(delta.chapter.saturating_sub(1));
             }
         }
